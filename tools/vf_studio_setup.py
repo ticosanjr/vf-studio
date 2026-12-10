@@ -1,0 +1,408 @@
+"""Shared package/MCP installer for the vf-studio Windows workspace."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+Runner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+class SetupError(RuntimeError):
+    """Raised when the workspace install/registration cannot proceed."""
+
+
+def workspace_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def load_registry(root: Path | None = None) -> dict[str, Any]:
+    base = root or workspace_root()
+    path = base / "mcp_registry.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SetupError(f"invalid registry: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise SetupError("mcp_registry.json must contain an object")
+    return payload
+
+
+def _extras_args(extras: Sequence[str]) -> list[str]:
+    result: list[str] = []
+    for extra in extras:
+        result.extend(["--extra", extra])
+    return result
+
+
+def _uv() -> str:
+    found = shutil.which("uv")
+    if found is None:
+        raise SetupError("uv_not_found")
+    return found
+
+
+def _runner(
+    runner: Runner | None,
+) -> Runner:
+    return runner or subprocess.run
+
+
+def sync_packages(
+    root: Path | None = None,
+    *,
+    runner: Runner | None = None,
+) -> list[list[str]]:
+    base = root or workspace_root()
+    registry = load_registry(base)
+    uv = _uv()
+    commands: list[list[str]] = []
+    for package in registry.get("packages", []):
+        project = base / str(package["path"])
+        if not project.is_dir():
+            continue
+        command = [
+            uv,
+            "sync",
+            "--project",
+            str(project),
+            *_extras_args(package.get("extras", [])),
+        ]
+        commands.append(command)
+        _runner(runner)(command, check=True)
+    return commands
+
+
+def health_packages(
+    root: Path | None = None,
+    *,
+    runner: Runner | None = None,
+) -> list[list[str]]:
+    base = root or workspace_root()
+    registry = load_registry(base)
+    uv = _uv()
+    commands: list[list[str]] = []
+    for package in registry.get("packages", []):
+        project = base / str(package["path"])
+        entry = package.get("health_entry")
+        if not project.is_dir() or not entry:
+            continue
+        command = [
+            uv,
+            "run",
+            "--project",
+            str(project),
+            *_extras_args(package.get("extras", [])),
+            str(entry),
+            "health",
+        ]
+        commands.append(command)
+        _runner(runner)(command, check=True)
+    return commands
+
+
+def _global_config_dirs() -> list[Path]:
+    roots = [(Path.home() / ".config" / "opencode").resolve()]
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        roots.append((Path(appdata) / "opencode").resolve())
+    return roots
+
+
+def _is_global(target: Path) -> bool:
+    return any(
+        target == global_dir or global_dir in target.parents
+        for global_dir in _global_config_dirs()
+    )
+
+
+def _read_config(path: Path) -> dict[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise SetupError(f"cannot read {path}: {exc}") from exc
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SetupError(f"invalid JSON in {path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise SetupError(f"{path} must contain a JSON object")
+    return payload
+
+
+def _write_config(path: Path, payload: dict[str, Any]) -> None:
+    temporary = path.with_name(f".{path.name}.tmp")
+    try:
+        temporary.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _mcp_command(root: Path, mcp: dict[str, Any]) -> list[str]:
+    project = root / str(mcp["project"])
+    return [
+        "uv",
+        "run",
+        "--project",
+        str(project),
+        *_extras_args(mcp.get("extras", [])),
+        str(mcp["entry"]),
+    ]
+
+
+def _combined_agents(
+    mcps: Sequence[dict[str, Any]],
+) -> str:
+    lines = [
+        "# VF Studio — MCPs locais",
+        "",
+        "Esta pasta reúne os MCPs do workspace vf-studio:",
+        "",
+    ]
+    for mcp in mcps:
+        lines.append(
+            f"- `{mcp['name']}` — guia em "
+            f"`MCP_GUIDES/{mcp['name']}-AGENTS.md`"
+        )
+    lines.extend(
+        [
+            "",
+            "Use os guias acima conforme a tarefa. O fluxo padrão do",
+            "`vf-captions` é `2b` sem MP4; `vf-cut` exporta NLE/MP4",
+            "conforme o guia. Nunca altere o opencode.json global.",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def register_mcps(
+    target_dir: str | Path,
+    *,
+    root: Path | None = None,
+    create: bool = False,
+    mcp_names: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    base = root or workspace_root()
+    target = Path(target_dir).expanduser().resolve()
+    if _is_global(target):
+        raise SetupError("global_config_forbidden")
+    if target.exists() and not target.is_dir():
+        raise SetupError(f"target is not a directory: {target}")
+    if not target.exists():
+        if not create:
+            raise SetupError(f"target directory does not exist: {target}")
+        target.mkdir(parents=True, exist_ok=True)
+
+    registry = load_registry(base)
+    selected = [
+        mcp
+        for mcp in registry.get("mcps", [])
+        if mcp_names is None or mcp["name"] in mcp_names
+    ]
+    available = [
+        mcp for mcp in selected if (base / str(mcp["project"])).is_dir()
+    ]
+    config_path = target / "opencode.json"
+    backup_path = target / "opencode.json.bak"
+    backup: str | None = None
+    if config_path.is_file():
+        payload = _read_config(config_path)
+        shutil.copy2(config_path, backup_path)
+        backup = str(backup_path.resolve())
+    else:
+        payload = {
+            "$schema": "https://opencode.ai/config.json",
+            "mcp": {},
+        }
+    mcp_config = payload.get("mcp")
+    if mcp_config is None:
+        mcp_config = {}
+        payload["mcp"] = mcp_config
+    if not isinstance(mcp_config, dict):
+        raise SetupError(f"mcp in {config_path} must be a JSON object")
+
+    for mcp in available:
+        existing = mcp_config.get(mcp["name"])
+        entry: dict[str, Any] = (
+            dict(existing) if isinstance(existing, dict) else {}
+        )
+        environment = entry.get("environment")
+        if isinstance(environment, dict):
+            environment = dict(environment)
+        else:
+            environment = {}
+        environment["PYTHONUTF8"] = "1"
+        environment["PYTHONIOENCODING"] = "utf-8"
+        entry.update(
+            {
+                "type": "local",
+                "command": _mcp_command(base, mcp),
+                "enabled": True,
+                "environment": environment,
+            }
+        )
+        mcp_config[mcp["name"]] = entry
+    _write_config(config_path, payload)
+
+    guides_dir = target / "MCP_GUIDES"
+    guides: list[str] = []
+    for mcp in available:
+        guide = base / str(mcp["guide"])
+        if not guide.is_file():
+            continue
+        guides_dir.mkdir(parents=True, exist_ok=True)
+        destination = guides_dir / f"{mcp['name']}-AGENTS.md"
+        shutil.copyfile(guide, destination)
+        guides.append(str(destination.resolve()))
+    agents_path = target / "AGENTS.md"
+    agents_created: str | None = None
+    if available and not agents_path.exists():
+        agents_path.write_text(
+            _combined_agents(available),
+            encoding="utf-8",
+        )
+        agents_created = str(agents_path.resolve())
+
+    return {
+        "ok": True,
+        "target_dir": str(target),
+        "opencode_json": str(config_path.resolve()),
+        "backup": backup,
+        "mcps": [mcp["name"] for mcp in available],
+        "agents_md": agents_created,
+        "guides": guides,
+        "warnings": (
+            []
+            if available
+            else ["no_mcp_present"]
+        ),
+    }
+
+
+def create_quick_test(
+    root: Path | None = None,
+) -> dict[str, Any]:
+    base = root or workspace_root()
+    target = base / "TesteRapido"
+    summary = register_mcps(target, root=base, create=True)
+    readme = target / "LEIA-ME.txt"
+    if not readme.exists():
+        readme.write_text(
+            "\n".join(
+                [
+                    "TesteRapido do vf-studio",
+                    "",
+                    "Abra o OpenCode nesta pasta para testar todos os MCPs.",
+                    "Guias: MCP_GUIDES/",
+                    "Config: opencode.json",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+    summary["quick_test_dir"] = str(target.resolve())
+    summary["readme"] = str(readme.resolve())
+    return summary
+
+
+def install_all(
+    root: Path | None = None,
+    *,
+    runner: Runner | None = None,
+    quick_test: bool = True,
+) -> dict[str, Any]:
+    base = root or workspace_root()
+    synced = sync_packages(base, runner=runner)
+    checked = health_packages(base, runner=runner)
+    summary: dict[str, Any] = {
+        "ok": True,
+        "root": str(base),
+        "synced": synced,
+        "health": checked,
+    }
+    if quick_test:
+        summary["quick_test"] = create_quick_test(base)
+    return summary
+
+
+def prepare_folder(
+    target_dir: str | Path,
+    *,
+    root: Path | None = None,
+    create: bool = False,
+    sync: bool = True,
+    runner: Runner | None = None,
+    mcp_names: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    base = root or workspace_root()
+    synced = sync_packages(base, runner=runner) if sync else []
+    summary = register_mcps(
+        target_dir,
+        root=base,
+        create=create,
+        mcp_names=mcp_names,
+    )
+    summary["synced"] = synced
+    return summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="vf-studio-setup")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    install_parser = subparsers.add_parser("install")
+    install_parser.add_argument(
+        "--no-quick-test",
+        action="store_true",
+    )
+
+    prepare_parser = subparsers.add_parser("prepare")
+    prepare_parser.add_argument("target_dir")
+    prepare_parser.add_argument("--create", action="store_true")
+    prepare_parser.add_argument("--no-sync", action="store_true")
+
+    subparsers.add_parser("quick-test")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "install":
+            summary = install_all(
+                quick_test=not args.no_quick_test,
+            )
+        elif args.command == "prepare":
+            summary = prepare_folder(
+                args.target_dir,
+                create=args.create,
+                sync=not args.no_sync,
+            )
+        else:
+            summary = create_quick_test()
+    except Exception as exc:
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": f"{type(exc).__name__}: {exc}",
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 1
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

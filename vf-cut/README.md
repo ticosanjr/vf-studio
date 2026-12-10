@@ -7,6 +7,11 @@ Projetos NLE e Recut.
 
 ## Instalação em 2 passos
 
+O fluxo oficial é o instalador unificado da raiz
+(`instalar_vf_studio.bat`), que instala `vf-core[asr]`, `vf-cut[align]` e
+`vf-captions[asr]`, valida os três e configura `TesteRapido/` com todos os
+MCPs. Os bats deste pacote são wrappers de compatibilidade.
+
 1. **Instalar o motor (uma única vez):**
    dê duplo clique em `instalar_vf_cut.bat`.
    O script instala/valida `uv`, roda `uv sync --extra align`, verifica

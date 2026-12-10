@@ -23,27 +23,36 @@ foram transportados. Veja [MIGRATION.md](MIGRATION.md).
 
 ```text
 vf-studio/
-├── vf-core/      # biblioteca compartilhada (CLI vf-core)
-├── vf-cut/       # motor de decupagem (CLI vf-cut, MCP e instaladores)
-├── vf-captions/  # legendas karaoke Kdenlive-first (CLI, MCP e instaladores)
-└── releases/     # uma pasta por versão, com no máximo 3 versões
+├── instalar_vf_studio.bat          # instalador único
+├── preparar_pasta_vf_studio.bat    # preparador único
+├── mcp_registry.json               # pacotes + MCPs disponíveis
+├── tools/vf_studio_setup.py        # motor compartilhado
+├── TesteRapido/                    # criado pelo instalador
+├── vf-core/                        # biblioteca compartilhada
+├── vf-cut/                         # motor de decupagem
+├── vf-captions/                    # legendas karaoke Kdenlive-first
+└── releases/                       # uma pasta por versão, no máximo 3
 ```
 
 ## Instalação
 
-Cada componente tem seu próprio instalador e pasta de trabalho.
+O fluxo oficial é único para todo o workspace. Os `.bat` dentro dos pacotes
+são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe `vf-core-1.0.0-windows.zip`, `vf-cut-4.4.1-windows.zip` e
-   `vf-captions-1.0.0-windows.zip` em
-   [`releases/v1.2.0/`](releases/v1.2.0/).
-2. Extraia os três no mesmo diretório pai, deixando `vf-core/` ao lado de
-   `vf-cut-4.4.1/` e `vf-captions/`.
-3. Execute `instalar_vf_core.bat`, `instalar_vf_cut.bat` e
-   `instalar_vf_captions.bat`.
-4. Prepare as pastas com `preparar_pasta_vf_core.bat`,
-   `preparar_pasta_vf_cut.bat` e `preparar_pasta_vf_captions.bat`.
+1. Baixe o bundle único `vf-studio-v1.3.0-windows.zip` em
+   [`releases/v1.3.0/`](releases/v1.3.0/) e extraia.
+2. Execute **`instalar_vf_studio.bat`** uma única vez.
+   Ele instala `vf-core[asr]`, `vf-cut[align]` e `vf-captions[asr]`, valida
+   FFmpeg/ffprobe e registra todos os MCPs.
+3. O instalador cria `TesteRapido/` já com `opencode.json`, guias e todos os
+   MCPs para teste imediato.
+4. Para outra pasta, execute:
+   ```bat
+   preparar_pasta_vf_studio.bat "C:\Caminho\Da\Sua\Pasta"
+   ```
+   Ele registra **todos** os MCPs do `mcp_registry.json` naquela pasta.
 
 ### Python wheels
 
@@ -63,10 +72,10 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v1.2.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v1.2.0):
-**vf-studio v1.2.0 — Kdenlive-first `2b` + vf-captions 1.0.0**, com
-`vf-core` 1.0.0, `vf-cut` 4.4.1 e `vf-captions` 1.0.0. Assets e checksums em
-[`releases/v1.2.0/`](releases/v1.2.0/); o histórico fica nas pastas por
+O release atual é [`v1.3.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v1.3.0):
+**vf-studio v1.3.0 — instalador único + TesteRapido**, com `vf-core` 1.0.0,
+`vf-cut` 4.4.1 e `vf-captions` 1.0.0. Assets e checksums em
+[`releases/v1.3.0/`](releases/v1.3.0/); o histórico fica nas pastas por
 versão em [`releases/`](releases/).
 
 Cada release exige um repomix novo e mantém no máximo 3 versões em

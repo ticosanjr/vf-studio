@@ -243,10 +243,11 @@ def test_module_cli_registers_local_workspace(tmp_path: Path) -> None:
     assert (target / "AGENTS.md").is_file()
 
 
-def test_installer_bat_contains_required_steps() -> None:
-    bat = (Path(__file__).resolve().parents[1] / "instalar_vf_cut.bat").read_text(
-        encoding="utf-8"
-    )
+def test_unified_installer_bat_contains_required_steps() -> None:
+    bat = (
+        Path(__file__).resolve().parents[2]
+        / "instalar_vf_studio.bat"
+    ).read_text(encoding="utf-8")
     lowered = bat.lower()
     for token in (
         "setlocal enabledelayedexpansion",
@@ -255,19 +256,19 @@ def test_installer_bat_contains_required_steps() -> None:
         'set "PYTHONIOENCODING=utf-8"',
         "where uv",
         "taskkill /F /IM vf-cut-mcp.exe",
-        "uv sync",
+        "taskkill /F /IM vf-captions-mcp.exe",
+        "vf_studio_setup.py",
+        "install",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
-        "uv run --extra align vf-cut health",
-        "preparar_pasta_vf_cut.bat",
+        "preparar_pasta_vf_studio.bat",
         "pause",
     ):
         assert token.lower() in lowered
     assert lowered.index("taskkill") < lowered.index(
-        "uv sync --extra align"
+        "vf_studio_setup.py"
     )
     assert "aligner" not in lowered
     assert "qwen-asr" not in lowered
-    assert "setup_local" not in lowered
     assert "set /p" not in lowered

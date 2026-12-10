@@ -291,27 +291,39 @@ def test_setup_local_preserves_vf_cut_and_agents(
 
 
 def test_bat_installers_and_agents_contract() -> None:
-    install = (ROOT / "instalar_vf_captions.bat").read_text(
+    workspace = ROOT.parent
+    install_wrapper = (ROOT / "instalar_vf_captions.bat").read_text(
         encoding="utf-8"
     )
-    prepare = (
+    prepare_wrapper = (
         ROOT / "preparar_pasta_vf_captions.bat"
+    ).read_text(encoding="utf-8")
+    unified_install = (
+        workspace / "instalar_vf_studio.bat"
+    ).read_text(encoding="utf-8")
+    unified_prepare = (
+        workspace / "preparar_pasta_vf_studio.bat"
     ).read_text(encoding="utf-8")
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    for text in (install, prepare):
-        lowered = text.lower()
-        assert "v1.0.0" in text
-        assert 'set "pythonutf8=1"' in lowered
-        assert 'set "pythonioencoding=utf-8"' in lowered
-    assert "uv sync" in install.lower()
-    assert "vf-captions health" in install.lower()
-    assert "taskkill /f /im vf-captions-mcp.exe" in install.lower()
-    assert "preparar_pasta_vf_captions.bat" in install.lower()
-    assert "%~1" in prepare
-    assert "set /p" in prepare.lower()
-    assert "python -m vf_captions.setup_local" in prepare.lower()
-    assert "pause" in prepare.lower()
+    for wrapper in (install_wrapper, prepare_wrapper):
+        assert "v1.0.0" in wrapper
+        assert "call" in wrapper.lower()
+    assert "instalar_vf_studio.bat" in install_wrapper.lower()
+    assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
+
+    lowered_install = unified_install.lower()
+    assert 'set "pythonutf8=1"' in lowered_install
+    assert 'set "pythonioencoding=utf-8"' in lowered_install
+    assert "taskkill /f /im vf-captions-mcp.exe" in lowered_install
+    assert "vf_studio_setup.py" in lowered_install
+    assert "install" in lowered_install
+    lowered_prepare = unified_prepare.lower()
+    assert "%~1" in unified_prepare
+    assert "set /p" in lowered_prepare
+    assert "vf_studio_setup.py" in lowered_prepare
+    assert "prepare" in lowered_prepare
+    assert "pause" in lowered_prepare
     assert len(agents.splitlines()) <= 55
     for tool in (
         "captions_health",

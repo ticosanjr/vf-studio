@@ -209,7 +209,9 @@ def test_plan_requires_trim_word_proofs(tmp_path: Path) -> None:
 
 def test_installer_requires_both_ffmpeg_and_ffprobe() -> None:
     root = Path(__file__).resolve().parents[1]
-    text = (root / "instalar_vf_cut.bat").read_text(encoding="utf-8")
+    text = (root.parent / "instalar_vf_studio.bat").read_text(
+        encoding="utf-8"
+    )
     nested = (
         "where ffmpeg >nul 2>nul\n"
         "if not errorlevel 1 (\n"
@@ -223,7 +225,7 @@ def test_installer_requires_both_ffmpeg_and_ffprobe() -> None:
 
 def test_prepare_folder_strips_trailing_backslashes() -> None:
     root = Path(__file__).resolve().parents[1]
-    text = (root / "preparar_pasta_vf_cut.bat").read_text(
+    text = (root.parent / "preparar_pasta_vf_studio.bat").read_text(
         encoding="utf-8"
     )
     assert ":strip_slash" in text

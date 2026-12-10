@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "packages": [
+    {
+      "name": "vf-core",
+      "path": "vf-core",
+      "extras": ["asr"],
+      "health_entry": "vf-core"
+    },
+    {
+      "name": "vf-cut",
+      "path": "vf-cut",
+      "extras": ["align"],
+      "health_entry": "vf-cut"
+    },
+    {
+      "name": "vf-captions",
+      "path": "vf-captions",
+      "extras": ["asr"],
+      "health_entry": "vf-captions"
+    }
+  ],
+  "mcps": [
+    {
+      "name": "vf-cut",
+      "project": "vf-cut",
+      "extras": ["align"],
+      "entry": "vf-cut-mcp",
+      "guide": "vf-cut/AGENTS.md"
+    },
+    {
+      "name": "vf-captions",
+      "project": "vf-captions",
+      "extras": ["asr"],
+      "entry": "vf-captions-mcp",
+      "guide": "vf-captions/AGENTS.md"
+    }
+  ]
+}

@@ -7,39 +7,29 @@ ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = ROOT.parent
 
 
-def test_installer_installs_only_the_engine() -> None:
+def test_installer_is_a_wrapper_for_unified_workspace_installer() -> None:
     text = (ROOT / "instalar_vf_cut.bat").read_text(encoding="utf-8")
     lowered = text.lower()
 
     assert "v4.4.1" in text
-    assert 'set "pythonutf8=1"' in lowered
-    assert 'set "pythonioencoding=utf-8"' in lowered
-    assert "taskkill /f /im vf-cut-mcp.exe" in lowered
-    assert lowered.index("taskkill") < lowered.index(
-        "uv sync --extra align"
-    )
-    assert "uv sync --extra align" in lowered
-    assert "uv run --extra align vf-cut health" in lowered
-    assert "preparar_pasta_vf_cut.bat" in lowered
-    for forbidden in (
-        "aligner",
-        "qwen-asr",
-        "setup_local",
-        "set /p",
-    ):
+    assert "instalar_vf_studio.bat" in lowered
+    assert "call" in lowered
+    assert "%*" in text
+    assert "uv sync" not in lowered
+    assert "set /p" not in lowered
+    for forbidden in ("aligner", "qwen-asr", "setup_local"):
         assert forbidden not in lowered
 
 
-def test_prepare_folder_handles_quoted_paths_with_spaces() -> None:
+def test_prepare_folder_is_a_wrapper_for_unified_preparer() -> None:
     text = (ROOT / "preparar_pasta_vf_cut.bat").read_text(encoding="utf-8")
     lowered = text.lower()
 
     assert "v4.4.1" in text
-    assert "%~1" in text
-    assert "set /p" in lowered
-    assert 'set "target_dir=%target_dir:"=%"' in lowered
-    assert 'python -m vf_cut.setup_local "%target_dir%" --create' in lowered
-    assert "pause" in lowered
+    assert "preparar_pasta_vf_studio.bat" in lowered
+    assert "call" in lowered
+    assert "%*" in text
+    assert "set /p" not in lowered
 
 
 def test_legacy_docs_acceptance_and_release_notes_are_gone() -> None:

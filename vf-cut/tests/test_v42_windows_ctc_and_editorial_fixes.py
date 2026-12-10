@@ -174,16 +174,17 @@ def test_v42_setup_local_preserves_existing_environment(
     }
 
 
-def test_v42_installer_sets_utf8_and_kills_mcp_before_sync() -> None:
-    text = (ROOT / "instalar_vf_cut.bat").read_text(encoding="utf-8")
+def test_v42_unified_installer_sets_utf8_and_kills_mcps() -> None:
+    text = (
+        ROOT.parent / "instalar_vf_studio.bat"
+    ).read_text(encoding="utf-8")
     lowered = text.lower()
 
     assert 'set "pythonutf8=1"' in lowered
     assert 'set "pythonioencoding=utf-8"' in lowered
     assert "taskkill /f /im vf-cut-mcp.exe" in lowered
-    assert lowered.index("taskkill") < lowered.index(
-        "uv sync --extra align"
-    )
+    assert "taskkill /f /im vf-captions-mcp.exe" in lowered
+    assert "vf_studio_setup.py" in lowered
 
 
 def test_v42_installers_show_version_441() -> None:

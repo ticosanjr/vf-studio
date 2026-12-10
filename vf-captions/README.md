@@ -5,15 +5,19 @@ Kdenlive-first (`2b`, sem MP4 intermediário) ou vídeos avulsos (`2C`).
 
 ## Instalação
 
-1. Instale o `vf-core` e o `vf-cut` conforme o workspace.
-2. No Windows, execute `instalar_vf_captions.bat`.
-3. Para preparar uma pasta de edição:
+O fluxo oficial é o instalador unificado da raiz
+(`instalar_vf_studio.bat`), que instala `vf-core[asr]`, `vf-cut[align]` e
+`vf-captions[asr]`, valida os três e cria `TesteRapido/` com todos os MCPs.
+Os bats deste pacote são wrappers de compatibilidade.
+
+1. No Windows, execute `instalar_vf_studio.bat` na raiz do bundle.
+2. Para preparar outra pasta de edição:
    ```bat
-   preparar_pasta_vf_captions.bat "C:\Edicao\MeuProjeto"
+   preparar_pasta_vf_studio.bat "C:\Edicao\MeuProjeto"
    ```
 
-O instalador roda `uv sync`, valida FFmpeg/ffprobe e executa
-`vf-captions health`.
+O instalador unificado roda `uv sync`, valida FFmpeg/ffprobe, executa os
+health checks e registra todos os MCPs.
 
 ## CLI
 
