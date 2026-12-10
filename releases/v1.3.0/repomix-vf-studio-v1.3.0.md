@@ -37,6 +37,30 @@ The content is organized as follows:
 
 # Directory Structure
 ````
+tools/
+  __init__.py
+  vf_studio_setup.py
+vf-captions/
+  src/
+    vf_captions/
+      __init__.py
+      ass_writer.py
+      chunker.py
+      cli.py
+      mcp_server.py
+      models.py
+      pipeline.py
+      presets.py
+      setup_local.py
+  tests/
+    test_captions_phase1_ass.py
+    test_captions_phase2_kdenlive_e2e.py
+    test_captions_phase3_mcp_cli_setup.py
+  AGENTS.md
+  instalar_vf_captions.bat
+  preparar_pasta_vf_captions.bat
+  pyproject.toml
+  README.md
 vf-core/
   src/
     vf_core/
@@ -45,16 +69,22 @@ vf-core/
       browser.py
       cli.py
       contracts.py
+      envelope.py
       ffmpeg.py
       fonts.py
+      kdenlive.py
+      melt.py
       nvenc.py
       review.py
       setup_local.py
       transcript.py
   tests/
-    test_phase1_core_media.py
-    test_phase2_transcript_and_review.py
+    test_core_phase1_media.py
+    test_core_phase2_kdenlive_and_melt.py
+    test_core_phase3_transcript_review_cli.py
+    test_core_phase4_envelope.py
     test_setup_local.py
+    test_studio_setup.py
   instalar_vf_core.bat
   preparar_pasta_vf_core.bat
   pyproject.toml
@@ -150,7 +180,7 @@ vf-cut/
     test_v41_aligner_gpu_and_inviolable_guards.py
     test_v42_windows_ctc_and_editorial_fixes.py
     test_v43_refactor_and_polish.py
-    test_v44_bridge_contract.py
+    test_v44_bridge_and_kdenlive26.py
     test_v44_concurrency_and_verify_safety.py
     test_v44_editorial_regression_guards.py
     test_v44_restart_verify_and_valleys.py
@@ -160,19 +190,947 @@ vf-cut/
   pyproject.toml
   README.md
 .gitignore
+instalar_vf_studio.bat
+mcp_registry.json
 MIGRATION.md
+PLAN-2b-vf-captions.md
+preparar_pasta_vf_studio.bat
 README.md
 ````
 
 # Files
 
-## File: vf-core/src/vf_core/__init__.py
+## File: tools/__init__.py
 ````python
-"""vf-core: shared media, transcript and review primitives."""
+"""Workspace-level tooling for vf-studio."""
+````
+
+## File: tools/vf_studio_setup.py
+````python
+"""Shared package/MCP installer for the vf-studio Windows workspace."""
+⋮----
+Runner = Callable[..., subprocess.CompletedProcess[str]]
+⋮----
+class SetupError(RuntimeError)
+⋮----
+"""Raised when the workspace install/registration cannot proceed."""
+⋮----
+def workspace_root() -> Path
+⋮----
+def load_registry(root: Path | None = None) -> dict[str, Any]
+⋮----
+base = root or workspace_root()
+path = base / "mcp_registry.json"
+⋮----
+payload = json.loads(path.read_text(encoding="utf-8"))
+⋮----
+def _extras_args(extras: Sequence[str]) -> list[str]
+⋮----
+result: list[str] = []
+⋮----
+def _uv() -> str
+⋮----
+found = shutil.which("uv")
+⋮----
+registry = load_registry(base)
+uv = _uv()
+commands: list[list[str]] = []
+⋮----
+project = base / str(package["path"])
+⋮----
+command = [
+⋮----
+entry = package.get("health_entry")
+⋮----
+def _global_config_dirs() -> list[Path]
+⋮----
+roots = [(Path.home() / ".config" / "opencode").resolve()]
+appdata = os.environ.get("APPDATA")
+⋮----
+def _is_global(target: Path) -> bool
+⋮----
+def _read_config(path: Path) -> dict[str, Any]
+⋮----
+text = path.read_text(encoding="utf-8-sig")
+⋮----
+payload = json.loads(text)
+⋮----
+def _write_config(path: Path, payload: dict[str, Any]) -> None
+⋮----
+temporary = path.with_name(f".{path.name}.tmp")
+⋮----
+def _mcp_command(root: Path, mcp: dict[str, Any]) -> list[str]
+⋮----
+project = root / str(mcp["project"])
+⋮----
+lines = [
+⋮----
+target = Path(target_dir).expanduser().resolve()
+⋮----
+selected = [
+available = [
+config_path = target / "opencode.json"
+backup_path = target / "opencode.json.bak"
+backup: str | None = None
+⋮----
+payload = _read_config(config_path)
+⋮----
+backup = str(backup_path.resolve())
+⋮----
+payload = {
+mcp_config = payload.get("mcp")
+⋮----
+mcp_config = {}
+⋮----
+existing = mcp_config.get(mcp["name"])
+entry: dict[str, Any] = (
+environment = entry.get("environment")
+⋮----
+environment = dict(environment)
+⋮----
+environment = {}
+⋮----
+guides_dir = target / "MCP_GUIDES"
+guides: list[str] = []
+⋮----
+guide = base / str(mcp["guide"])
+⋮----
+destination = guides_dir / f"{mcp['name']}-AGENTS.md"
+⋮----
+agents_path = target / "AGENTS.md"
+agents_created: str | None = None
+⋮----
+agents_created = str(agents_path.resolve())
+⋮----
+target = base / "TesteRapido"
+summary = register_mcps(target, root=base, create=True)
+readme = target / "LEIA-ME.txt"
+⋮----
+synced = sync_packages(base, runner=runner)
+checked = health_packages(base, runner=runner)
+summary: dict[str, Any] = {
+⋮----
+synced = sync_packages(base, runner=runner) if sync else []
+summary = register_mcps(
+⋮----
+def main(argv: list[str] | None = None) -> int
+⋮----
+parser = argparse.ArgumentParser(prog="vf-studio-setup")
+subparsers = parser.add_subparsers(dest="command", required=True)
+⋮----
+install_parser = subparsers.add_parser("install")
+⋮----
+prepare_parser = subparsers.add_parser("prepare")
+⋮----
+args = parser.parse_args(argv)
+⋮----
+summary = install_all(
+⋮----
+summary = prepare_folder(
+⋮----
+summary = create_quick_test()
+````
+
+## File: vf-captions/src/vf_captions/__init__.py
+````python
+"""vf-captions: selective Kdenlive karaoke captions."""
 ⋮----
 __version__ = "1.0.0"
 ⋮----
-__all__ = [
+__all__ = ["__version__"]
+````
+
+## File: vf-captions/src/vf_captions/ass_writer.py
+````python
+"""Kdenlive 26.08.2-native ASS writer and SRT sidecar."""
+⋮----
+HighlightMode = Literal["active_word", "karaoke_fill"]
+⋮----
+def escape_ass_text(text: str) -> str
+⋮----
+"""Escape ASS control characters and literal line breaks."""
+escaped = (
+⋮----
+def format_ass_time(seconds: float) -> str
+⋮----
+total_cs = int(round(max(0.0, seconds) * 100.0))
+⋮----
+def format_srt_time(seconds: float) -> str
+⋮----
+total_ms = int(round(max(0.0, seconds) * 1000.0))
+⋮----
+text = word.text.upper() if chunk.preset.uppercase else word.text
+⋮----
+groups: dict[int, list[CaptionWordTiming]] = {}
+⋮----
+events: list[tuple[float, float, str, str]] = []
+⋮----
+lines = _line_groups(chunk)
+⋮----
+rendered_lines: list[str] = []
+⋮----
+parts: list[str] = []
+⋮----
+text = _rendered_word(word, chunk)
+⋮----
+color = chunk.preset.active_ass_color
+⋮----
+color = chunk.preset.primary_ass_color
+⋮----
+start = active.start_sec
+end = max(active.end_sec, start + 0.01)
+⋮----
+lines: list[str] = []
+⋮----
+centis = max(1, int(round((word.end_sec - word.start_sec) * 100)))
+⋮----
+def _style_line(chunk: CaptionChunk, highlight_mode: HighlightMode) -> str
+⋮----
+preset = chunk.preset
+⋮----
+primary = preset.active_ass_color
+secondary = preset.primary_ass_color
+⋮----
+primary = preset.primary_ass_color
+⋮----
+bold = "-1" if preset.bold else "0"
+⋮----
+events = _karaoke_events(chunks)
+⋮----
+events = _active_word_events(chunks)
+⋮----
+presets: list[CaptionChunk] = []
+seen: set[str] = set()
+⋮----
+canvas = chunks[0].preset
+styles = "\n".join(
+default_styles = ",".join(chunk.preset.name for chunk in presets)
+dialogues = "\n".join(
+⋮----
+def render_srt(chunks: Sequence[CaptionChunk]) -> str
+⋮----
+blocks: list[str] = []
+⋮----
+lines = [
+⋮----
+def _atomic_write(path: Path, text: str) -> None
+⋮----
+target = Path(path)
+⋮----
+temporary = target.with_name(
+⋮----
+ass_text = render_ass(chunks, highlight_mode)
+srt_text = render_srt(chunks)
+⋮----
+def validate_ass_file(path: Path) -> bool
+⋮----
+text = Path(path).read_text(encoding="utf-8-sig")
+⋮----
+required = (
+````
+
+## File: vf-captions/src/vf_captions/chunker.py
+````python
+"""Selective word-range chunking for karaoke captions."""
+⋮----
+MIN_WORD_SEC = 0.06
+MIN_WORD_CS_SEC = 0.01
+⋮----
+parsed = [
+ordered = sorted(parsed, key=lambda item: item.start_sec)
+⋮----
+update: dict[str, object] = {}
+⋮----
+text = sentence.text.strip()
+⋮----
+tokens = text.split()
+total_chars = sum(len(token) for token in tokens) or 1
+start = sentence.edited_start_sec
+end = sentence.edited_end_sec
+duration = max(0.0, end - start)
+result: list[tuple[str, float, float]] = []
+elapsed = 0.0
+⋮----
+share = len(token) / total_chars * duration
+word_start = start + elapsed
+⋮----
+selected: list[tuple[str, float, float, CaptionStylePreset]] = []
+⋮----
+midpoint = (start + end) / 2.0
+chosen = _chosen_range(midpoint, ranges)
+⋮----
+style = resolve_preset(
+⋮----
+normalised: list[tuple[str, float, float, CaptionStylePreset]] = []
+previous_end = 0.0
+⋮----
+start = max(start, previous_end)
+end = max(end, start + MIN_WORD_SEC)
+⋮----
+next_start = selected[index + 1][1]
+end = min(end, max(start + MIN_WORD_CS_SEC, next_start))
+⋮----
+end = start + MIN_WORD_CS_SEC
+⋮----
+previous_end = end
+⋮----
+"""Filter transcript words by ranges and group them into caption chunks."""
+project_width = width or transcript.width
+project_height = height or transcript.height
+parsed_ranges = _normalise_ranges(ranges)
+⋮----
+parsed_ranges = [
+selected = _selected_words(
+normalised = _normalise_words(selected)
+⋮----
+chunks: list[CaptionChunk] = []
+current_words: list[CaptionWordTiming] = []
+current_style: CaptionStylePreset | None = None
+line_index = 0
+line_words = 0
+line_chars = 0
+⋮----
+def flush() -> None
+⋮----
+current_words = []
+current_style = None
+⋮----
+current_style = style
+separator = 1 if line_words > 0 else 0
+line_too_long = (
+````
+
+## File: vf-captions/src/vf_captions/cli.py
+````python
+"""Command line interface for vf-captions."""
+⋮----
+def _parse_range(raw: str) -> dict[str, Any]
+⋮----
+parts = raw.split(":")
+⋮----
+payload: dict[str, Any] = {
+⋮----
+def _print(payload: dict[str, Any]) -> int
+⋮----
+def main(argv: list[str] | None = None) -> int
+⋮----
+parser = argparse.ArgumentParser(prog="vf-captions")
+subparsers = parser.add_subparsers(dest="command", required=True)
+⋮----
+presets_parser = subparsers.add_parser("presets")
+⋮----
+generate_parser = subparsers.add_parser("generate")
+⋮----
+render_parser = subparsers.add_parser("render")
+⋮----
+args = parser.parse_args(argv)
+⋮----
+ranges = [
+⋮----
+glossary = [
+````
+
+## File: vf-captions/src/vf_captions/mcp_server.py
+````python
+"""FastMCP server for selective Kdenlive captions."""
+⋮----
+mcp = FastMCP("vf-captions", version=__version__)
+⋮----
+_FIX_HINTS = {
+⋮----
+def _error_code(exc: Exception) -> str
+⋮----
+message = str(exc)
+⋮----
+def _tool_error(fn: Callable[..., Any], exc: Exception) -> dict[str, Any]
+⋮----
+code = _error_code(exc)
+⋮----
+def tool_guard(fn: Callable[..., Any]) -> Callable[..., Any]
+⋮----
+signature = inspect.signature(fn)
+⋮----
+@wraps(fn)
+    def guarded(*args: Any, **kwargs: Any) -> dict[str, Any]
+⋮----
+guarded.__signature__ = signature  # type: ignore[attr-defined]
+⋮----
+def _health_payload() -> dict[str, Any]
+⋮----
+ffmpeg: str | None = None
+ffprobe: str | None = None
+nvenc_payload: dict[str, object] | None = None
+⋮----
+ffmpeg = find_ffmpeg()
+⋮----
+ffprobe = find_ffprobe()
+⋮----
+nvenc_payload = asdict(probe_nvenc())
+⋮----
+melt = find_melt()
+⋮----
+def run_self_check() -> dict[str, Any]
+⋮----
+"""Return the health payload used by installers and setup_local."""
+⋮----
+@tool_guard
+def captions_health_impl(work_dir: str = "") -> dict[str, Any]
+⋮----
+"""Report FFmpeg, melt, NVENC, fonts, ASR and package versions."""
+⋮----
+@mcp.tool
+def captions_health(work_dir: str = "") -> dict[str, Any]
+⋮----
+"""List the six caption presets, optionally filtered by orientation."""
+presets = list_presets(orientation)
+⋮----
+"""Generate a Kdenlive-first caption project without intermediate MP4."""
+result = generate_captions_project(
+⋮----
+"""Render a caption .kdenlive to MP4 explicitly via melt."""
+result = render_captions_kdenlive(
+⋮----
+def main(argv: list[str] | None = None) -> int
+⋮----
+parser = argparse.ArgumentParser(prog="vf-captions-mcp")
+⋮----
+args = parser.parse_args(argv)
+⋮----
+payload = run_self_check()
+````
+
+## File: vf-captions/src/vf_captions/models.py
+````python
+"""Pydantic contracts for selective caption generation."""
+⋮----
+class CaptionRange(BaseModel)
+⋮----
+model_config = ConfigDict(extra="forbid")
+⋮----
+start_sec: float = Field(ge=0.0)
+end_sec: float = Field(gt=0.0)
+preset: str = ""
+⋮----
+@model_validator(mode="after")
+    def _check_bounds(self) -> CaptionRange
+⋮----
+class CaptionWordTiming(BaseModel)
+⋮----
+text: str = Field(
+⋮----
+end_sec: float = Field(ge=0.0)
+line_index: int = Field(default=0, ge=0)
+⋮----
+@model_validator(mode="after")
+    def _check_bounds(self) -> CaptionWordTiming
+⋮----
+class CaptionChunk(BaseModel)
+⋮----
+words: list[CaptionWordTiming] = Field(min_length=1)
+⋮----
+preset: CaptionStylePreset
+⋮----
+@model_validator(mode="after")
+    def _check_bounds(self) -> CaptionChunk
+⋮----
+class CaptionPlan(BaseModel)
+⋮----
+schema_version: Literal[1] = 1
+source_video: str = ""
+width: int = Field(gt=0)
+height: int = Field(gt=0)
+fps_num: int = Field(default=30, gt=0)
+fps_den: int = Field(default=1, gt=0)
+preset: str = "auto"
+highlight_mode: Literal["active_word", "karaoke_fill"] = "active_word"
+chunks: list[CaptionChunk] = Field(default_factory=list)
+dialogue_count: int = Field(default=0, ge=0)
+⋮----
+class CaptionGenerateResult(BaseModel)
+⋮----
+kdenlive_path: str = ""
+ass_path: str = ""
+srt_path: str = ""
+manifest_path: str = ""
+job_state_path: str = ""
+caption_plan_path: str = ""
+preset_used: str = ""
+chunk_count: int = Field(default=0, ge=0)
+⋮----
+transcript_origin: str = ""
+````
+
+## File: vf-captions/src/vf_captions/pipeline.py
+````python
+"""Kdenlive-first caption pipeline with opt-in MP4 rendering."""
+⋮----
+HighlightMode = Literal["active_word", "karaoke_fill"]
+⋮----
+def _resolve_path(base: Path, raw: str) -> Path
+⋮----
+path = Path(raw).expanduser()
+⋮----
+raw = (
+⋮----
+path = _resolve_path(job_path.parent, raw)
+⋮----
+transcript = read_json_model(path, EditedTranscript)
+⋮----
+base_path = _resolve_path(
+base = read_json_model(base_path, BaseTimeline)
+⋮----
+name = project_name
+⋮----
+name = name[: -len(".kdenlive")]
+⋮----
+job = read_json_model(job_path, JobState)
+update: dict[str, str] = {}
+⋮----
+value = getattr(job, field)
+⋮----
+copied = job.model_copy(update=update)
+target = output_dir / job_path.name
+⋮----
+base = base_timeline_from_video(video_path)
+base_path = output_dir / "base_timeline.json"
+⋮----
+job = JobState(
+job_path = output_dir / "job_state.json"
+⋮----
+names: list[str] = []
+⋮----
+name = chunk.preset.name
+⋮----
+output = Path(output_dir)
+⋮----
+job_path = _prepare_job_copy(
+⋮----
+video = Path(str(video_path)).expanduser().resolve()
+⋮----
+chunks = build_caption_chunks(
+stem = _project_stem(job, project_name)
+kdenlive_path = output / f"{stem}.kdenlive"
+ass_path = Path(str(kdenlive_path) + ".ass")
+srt_path = output / f"{stem}.srt"
+⋮----
+total_dialogues = dialogue_count(chunks, highlight_mode)
+first_start = chunks[0].start_sec
+last_end = chunks[-1].end_sec
+caption_plan = CaptionPlan(
+plan_path = output / "assets" / "captions" / "captions_plan.json"
+⋮----
+manifest = StageManifest(
+manifest_path = output / "manifests" / "captions.json"
+⋮----
+project = Path(kdenlive_path)
+output = (
+````
+
+## File: vf-captions/src/vf_captions/presets.py
+````python
+"""Caption style presets for 16:9 and 9:16 Kdenlive projects."""
+⋮----
+ASS_COLOR_PATTERN = r"^&H[0-9A-Fa-f]{8}$"
+⋮----
+class CaptionStylePreset(BaseModel)
+⋮----
+model_config = ConfigDict(extra="forbid", frozen=True)
+⋮----
+name: str = Field(min_length=1)
+orientation: Literal["16:9", "9:16"]
+width: int = Field(gt=0)
+height: int = Field(gt=0)
+font_name: str = Field(min_length=1)
+font_size: int = Field(gt=0)
+bold: bool = False
+uppercase: bool = False
+primary_ass_color: str = Field(pattern=ASS_COLOR_PATTERN)
+active_ass_color: str = Field(pattern=ASS_COLOR_PATTERN)
+back_ass_color: str = Field(
+border_style: int = Field(default=1, ge=1, le=3)
+outline: float = Field(default=2.0, ge=0.0)
+shadow: float = Field(default=1.0, ge=0.0)
+alignment: int = Field(default=2, ge=1, le=9)
+margin_v: int = Field(default=76, ge=0)
+margin_l: int = Field(default=140, ge=0)
+margin_r: int = Field(default=140, ge=0)
+max_words_per_line: int = Field(default=6, gt=0)
+max_lines: int = Field(default=2, gt=0)
+max_chars_per_line: int = Field(default=42, gt=0)
+⋮----
+PRESETS: dict[str, CaptionStylePreset] = {
+⋮----
+presets = list(PRESETS.values())
+⋮----
+_FONT_ALIASES = {
+⋮----
+def _font_roots() -> list[Path]
+⋮----
+home = Path.home()
+⋮----
+def _installed_font_keys() -> set[str]
+⋮----
+keys: set[str] = set()
+⋮----
+def _font_available(name: str, installed: set[str]) -> bool
+⋮----
+key = name.casefold().replace(" ", "").replace("-", "")
+aliases = _FONT_ALIASES.get(key, (key,))
+⋮----
+def preset_fonts_status() -> dict[str, bool]
+⋮----
+installed = _installed_font_keys()
+names = {"Arial", "Segoe UI", "Impact"}
+````
+
+## File: vf-captions/src/vf_captions/setup_local.py
+````python
+"""Register vf-captions in a local OpenCode workspace, never globally."""
+⋮----
+class SetupError(RuntimeError)
+⋮----
+"""Raised when local caption registration cannot proceed safely."""
+⋮----
+def _global_config_dirs() -> list[Path]
+⋮----
+roots = [(Path.home() / ".config" / "opencode").resolve()]
+appdata = os.environ.get("APPDATA")
+⋮----
+def _project_root() -> Path | None
+⋮----
+pyproject = parent / "pyproject.toml"
+⋮----
+text = pyproject.read_text(encoding="utf-8")
+⋮----
+def _mcp_command() -> list[str]
+⋮----
+root = _project_root()
+⋮----
+def _guide_source() -> Path
+⋮----
+repository_guide = Path(__file__).resolve().parents[2] / "AGENTS.md"
+⋮----
+packaged_guide = Path(__file__).resolve().parent / "AGENTS.md"
+⋮----
+def _read_config(path: Path) -> dict[str, Any]
+⋮----
+text = path.read_text(encoding="utf-8-sig")
+⋮----
+payload = json.loads(text)
+⋮----
+def _write_config(path: Path, payload: dict[str, Any]) -> None
+⋮----
+"""Register the vf-captions MCP server in ``target_dir/opencode.json``."""
+target = Path(target_dir).expanduser().resolve()
+⋮----
+config_path = target / "opencode.json"
+backup_path = target / "opencode.json.bak"
+warnings: list[str] = []
+backup: str | None = None
+⋮----
+payload = _read_config(config_path)
+mcp_config = payload.get("mcp")
+⋮----
+mcp_config = {}
+⋮----
+backup = str(backup_path.resolve())
+⋮----
+payload = {
+mcp_config = payload["mcp"]
+⋮----
+existing = mcp_config.get("vf-captions")
+entry: dict[str, Any] = (
+environment = entry.get("environment")
+⋮----
+environment = dict(environment)
+⋮----
+environment = {}
+⋮----
+guide_source = _guide_source()
+agents_path = target / "AGENTS.md"
+guide_path = target / "VF_CAPTIONS_GUIDE.md"
+agents_created: str | None = None
+guide_created: str | None = None
+⋮----
+agents_created = str(agents_path.resolve())
+⋮----
+guide_created = str(guide_path.resolve())
+⋮----
+check = run_self_check() if self_check else None
+⋮----
+def main(argv: list[str] | None = None) -> int
+⋮----
+parser = argparse.ArgumentParser(prog="vf-captions-setup-local")
+⋮----
+args = parser.parse_args(argv)
+⋮----
+summary = run(
+````
+
+## File: vf-captions/tests/test_captions_phase1_ass.py
+````python
+edited_words = [
+sentence = EditedSentence(
+⋮----
+def test_caption_models_and_range_validation() -> None
+⋮----
+valid = CaptionRange(start_sec=1.0, end_sec=2.0)
+⋮----
+def test_presets_exact_values_and_auto() -> None
+⋮----
+bold = PRESETS["yt_bold_karaoke"]
+⋮----
+short = PRESETS["short_opus_yellow"]
+⋮----
+box = PRESETS["yt_minimal_box"]
+⋮----
+status = preset_fonts_status()
+⋮----
+def test_captions_do_not_import_vf_cut() -> None
+⋮----
+source_dir = Path(vf_captions.__file__).parent
+⋮----
+tree = ast.parse(path.read_text(encoding="utf-8"))
+⋮----
+modules: list[str] = []
+⋮----
+modules = [alias.name for alias in node.names]
+⋮----
+modules = [node.module]
+⋮----
+def test_range_selectivity_and_preset_override() -> None
+⋮----
+transcript = _transcript(
+chunks = build_caption_chunks(
+words = [
+⋮----
+overridden = build_caption_chunks(
+preset_names = {
+⋮----
+overridden_words = {
+⋮----
+def _dialogue_rows(ass_text: str) -> list[list[str]]
+⋮----
+def _ass_seconds(value: str) -> float
+⋮----
+def test_active_word_events_are_sequential_and_kdenlive_ready() -> None
+⋮----
+ass_text = render_ass(chunks, "active_word")
+rows = _dialogue_rows(ass_text)
+⋮----
+def test_karaoke_fill_preserves_accents_and_srt() -> None
+⋮----
+transcript = _transcript(words)
+⋮----
+ass_text = render_ass(chunks, "karaoke_fill")
+⋮----
+srt_text = render_srt(chunks)
+⋮----
+def test_escape_and_empty_events(tmp_path: Path) -> None
+⋮----
+transcript = _transcript([("{chaves}", 1.0, 1.5)])
+chunks = build_caption_chunks(transcript, preset="yt_clean")
+ass_text = render_ass(chunks)
+⋮----
+outside = build_caption_chunks(
+⋮----
+ass_path = tmp_path / "empty.ass"
+srt_path = tmp_path / "empty.srt"
+⋮----
+def test_long_timestamps_and_write_validation(tmp_path: Path) -> None
+⋮----
+transcript = _transcript([("ok", 0.0, 0.5)])
+⋮----
+ass_path = tmp_path / "captions.ass"
+srt_path = tmp_path / "captions.srt"
+⋮----
+raw = ass_path.read_bytes()
+⋮----
+invalid = tmp_path / "invalid.ass"
+⋮----
+def test_minimum_word_duration_and_fallback_distribution() -> None
+⋮----
+transcript = _transcript([("curta", 1.0, 1.0)])
+⋮----
+word = chunks[0].words[0]
+⋮----
+fallback_sentence = EditedSentence(
+fallback = EditedTranscript(
+fallback_chunks = build_caption_chunks(
+fallback_words = [
+````
+
+## File: vf-captions/tests/test_captions_phase2_kdenlive_e2e.py
+````python
+ffmpeg = find_ffmpeg()
+⋮----
+sentence = EditedSentence(
+⋮----
+duration = 60
+profile = KdenliveProfile(
+asset = KdenliveAsset(
+clips = [
+⋮----
+video = _make_video(
+work = tmp_path / "work 2b"
+⋮----
+base = _base_timeline(video)
+base_path = work / "base_timeline.json"
+⋮----
+words = [
+transcript = _transcript(
+transcript_path = work / "edited_transcript.json"
+⋮----
+job = JobState(
+job_path = work / "job_state.json"
+⋮----
+raw = tmp_path / f"frame-{seconds:.2f}.rgb"
+⋮----
+data = np.frombuffer(raw.read_bytes(), dtype=np.uint8)
+⋮----
+diff = np.abs(
+⋮----
+result = generate_captions_project(
+⋮----
+report = validate_kdenlive_file(Path(result.kdenlive_path))
+⋮----
+plan = read_json_model(
+⋮----
+selected = {
+⋮----
+job = read_json_model(Path(result.job_state_path), JobState)
+⋮----
+original = read_json_model(work / "job_state.json", JobState)
+⋮----
+generated_job = read_json_model(
+baseline_job = JobState(
+baseline_job_path = tmp_path / "baseline_job.json"
+⋮----
+baseline_project = compile_envelope_kdenlive(
+baseline_mp4 = tmp_path / "baseline.mp4"
+caption_mp4 = tmp_path / "captions_render.mp4"
+⋮----
+baseline_duration = probe_media(baseline_mp4).duration_sec
+⋮----
+outside = (0.4, 3.6)
+inside = (1.5, 2.5)
+⋮----
+baseline_frame = _extract_rgb(
+caption_frame = _extract_rgb(
+⋮----
+word_one = _extract_rgb(
+word_two = _extract_rgb(
+⋮----
+transcript_path = tmp_path / "vertical_transcript.json"
+⋮----
+output = tmp_path / "vertical out"
+⋮----
+ass_text = Path(result.ass_path).read_text(encoding="utf-8")
+⋮----
+rendered = render_captions_kdenlive(
+````
+
+## File: vf-captions/AGENTS.md
+````markdown
+# vf-captions v1.0 — Legendas karaoke Kdenlive-first
+
+Você opera o `vf-captions` via MCP. O padrão é **modo `2b`**: trabalhe sobre
+`job_state.json` + `edited_transcript.json` e **não gere MP4**.
+
+## Pergunta única no início
+
+Confirme apenas: pasta do projeto (`job_state.json`) ou vídeo avulso, ranges
+seletivos (`1.0:3.0`, opcional `:preset`), orientação (16:9/9:16) e se quer
+`active_word` (padrão) ou `karaoke_fill`.
+
+## Fluxo obrigatório
+
+1. `captions_health`: confira FFmpeg/ffprobe, `melt_ok`, fontes e ASR.
+2. `captions_presets`: escolha `yt_*` (16:9) ou `short_*` (9:16). Use `auto`
+   quando não houver preferência.
+3. `captions_generate`:
+   - modo `2b`: informe `job_state_path`;
+   - vídeo avulso: informe `video_path` (e `transcript_path` se existir);
+   - `ranges` seletivos; fora deles nenhuma legenda é emitida;
+   - `highlight_mode="active_word"` ou `"karaoke_fill"`;
+   - `preset="auto"`, `max_words_per_line`/`max_lines`/`uppercase` opcionais.
+4. Confira no retorno: `kdenlive_path`, `ass_path`, `srt_path`,
+   `preset_used`, `chunk_count`, `dialogue_count` e `job_state_path`.
+5. Só gere MP4 se o usuário pedir explicitamente:
+   `captions_render` com `mode="preview"` ou `"final"` e `use_nvenc`.
+
+## Regras
+
+- **Nunca** chame `captions_render` no fluxo normal; `2b` não cria `.mp4`.
+- Legenda é seletiva por `ranges`; não invente ranges sem o usuário pedir.
+- 16:9: `yt_clean`, `yt_bold_karaoke`, `yt_minimal_box`.
+- 9:16: `short_opus_yellow`, `short_opus_green`, `short_clean_white`.
+- Não sobrescreva `AGENTS.md` existente do `vf-cut`; use o guia local.
+- Preserve `opencode.json` local; nunca altere o config global.
+- `captions_generate` atualiza `job_state.json` adicionando `captions` sem
+  remover `cut`/`broll`/outros manifestos.
+- Em erro, use `error_code`/`fix_hint`; não apague artefatos.
+- Ao terminar, mostre paths gerados, preset, ranges, contagem de chunks e
+  diálogos, e se o render foi opt-in.
+````
+
+## File: vf-captions/pyproject.toml
+````toml
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "vf-captions"
+version = "1.0.0"
+description = "Kdenlive-native selective karaoke captions for VF Studio"
+requires-python = ">=3.11"
+dependencies = [
+    "fastmcp>=2.12,<3",
+    "numpy>=1.26",
+    "pydantic>=2.8",
+    "vf-core",
+]
+
+[project.optional-dependencies]
+asr = ["vf-core[asr]"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[project.scripts]
+vf-captions = "vf_captions.cli:main"
+vf-captions-mcp = "vf_captions.mcp_server:main"
+
+[tool.uv.sources]
+vf-core = { path = "../vf-core", editable = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vf_captions"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"AGENTS.md" = "vf_captions/AGENTS.md"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "integration: tests that require melt or long media jobs",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["vf_captions"]
 ````
 
 ## File: vf-core/src/vf_core/audio.py
@@ -244,295 +1202,136 @@ relative = (
 found = shutil.which(name)
 ````
 
-## File: vf-core/src/vf_core/cli.py
+## File: vf-core/src/vf_core/envelope.py
 ````python
-"""vf-core command line interface."""
+"""Cumulative Kdenlive envelope compiler for staged assets."""
 ⋮----
-def _health(work_dir: Path | None) -> dict[str, object]
-⋮----
-ffmpeg_path: str | None = None
-ffprobe_path: str | None = None
-nvenc_payload: dict[str, object] | None = None
-⋮----
-ffmpeg_path = find_ffmpeg()
-⋮----
-ffprobe_path = find_ffprobe()
-⋮----
-nvenc_payload = asdict(probe_nvenc())
-⋮----
-nvenc_payload = None
-⋮----
-fonts_ok = False
-temporary: tempfile.TemporaryDirectory | None = None
-⋮----
-temporary = tempfile.TemporaryDirectory()
-font_root = Path(temporary.name)
-⋮----
-font_root = Path(work_dir)
-⋮----
-fonts_ok = True
-⋮----
-browser = find_windows_browser()
-asr_available = importlib.util.find_spec("faster_whisper") is not None
-ok = bool(ffmpeg_path and ffprobe_path and fonts_ok)
-⋮----
-def _check_transcript(args: argparse.Namespace) -> int
-⋮----
-video = Path(args.video)
-transcript_path = (
-⋮----
-output = (
-html_path = build_transcript_check_html(
-payload = {
-⋮----
-def main(argv: list[str] | None = None) -> int
-⋮----
-parser = argparse.ArgumentParser(prog="vf-core")
-subparsers = parser.add_subparsers(dest="command", required=True)
-⋮----
-health_parser = subparsers.add_parser("health")
-⋮----
-check_parser = subparsers.add_parser("check-transcript")
-⋮----
-args = parser.parse_args(argv)
-⋮----
-payload = _health(
-````
-
-## File: vf-core/src/vf_core/contracts.py
-````python
-"""Universal Pydantic contracts and atomic JSON I/O."""
-⋮----
-T = TypeVar("T", bound=BaseModel)
-⋮----
-class EditedWord(BaseModel)
+class BaseTimeline(BaseModel)
 ⋮----
 model_config = ConfigDict(extra="forbid")
 ⋮----
-word: str
-edited_start_sec: float = Field(ge=0.0)
-edited_end_sec: float = Field(ge=0.0)
-source_start_sec: float = Field(ge=0.0)
-source_end_sec: float = Field(ge=0.0)
-clip_id: str = ""
-prob: float = Field(default=1.0, ge=0.0, le=1.0)
-⋮----
-@model_validator(mode="after")
-    def _check_bounds(self) -> EditedWord
-⋮----
-class EditedSentence(BaseModel)
-⋮----
-id: int = Field(ge=0)
-⋮----
-text: str
-words: list[EditedWord] = Field(default_factory=list)
-⋮----
-@model_validator(mode="after")
-    def _check_bounds(self) -> EditedSentence
-⋮----
-class EditedTranscript(BaseModel)
-⋮----
 schema_version: Literal[1] = 1
-origin: Literal["vf_cut", "fallback_asr"] = "vf_cut"
-language: str = "pt"
 source_video: str = Field(min_length=1)
-edited_video: str = ""
-fps_num: int = Field(gt=0)
-fps_den: int = Field(gt=0)
-width: int = Field(gt=0)
-height: int = Field(gt=0)
 edited_duration_sec: float = Field(ge=0.0)
-sentences: list[EditedSentence] = Field(default_factory=list)
+profile: KdenliveProfile
+assets: list[KdenliveAsset] = Field(default_factory=list)
+tracks: list[KdenliveTrackSpec] = Field(default_factory=list)
 ⋮----
-class AssetEntry(BaseModel)
+def base_timeline_from_video(video_path: Path) -> BaseTimeline
 ⋮----
-asset_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
-stage: Literal["captions", "broll", "motion", "audio", "shorts"]
-kind: Literal["video", "image", "card", "audio", "music", "sfx", "subtitle"]
-path: str = Field(min_length=1)
-start_sec: float = Field(ge=0.0)
-end_sec: float = Field(gt=0.0)
-duration_sec: float = Field(gt=0.0)
-z_hint: int = Field(default=10, ge=0, le=50)
-has_alpha: bool = False
-provider: str = "local"
-license: str = "unknown"
-source_url: str = ""
-approved: bool = True
-meta: dict[str, Any] = Field(default_factory=dict)
+"""Build a two-track timeline preserving the whole source video."""
+video = Path(video_path).expanduser().resolve()
+probe = probe_media(video)
 ⋮----
-@model_validator(mode="after")
-    def _check_range(self) -> AssetEntry
+duration_frames = probe.total_frames
+profile = KdenliveProfile(
+asset = KdenliveAsset(
+clip = KdenliveClipItem(
+audio_clips = [clip] if probe.has_audio else []
 ⋮----
-class StageManifest(BaseModel)
+"""Write a stage manifest and merge it into an existing JobState."""
+job_path = Path(job_state_path)
+manifest_file = Path(manifest_path)
 ⋮----
-base_video: str = Field(min_length=1)
-assets: list[AssetEntry] = Field(default_factory=list)
-preview_path: str = ""
-created_at_utc: str = Field(min_length=1)
+job = read_json_model(job_path, JobState)
+completed = list(job.completed_stages)
 ⋮----
-class JobState(BaseModel)
+manifests = dict(job.manifests)
 ⋮----
-job_id: str = Field(min_length=1)
-project_dir: str = Field(min_length=1)
+update: dict[str, Any] = {
 ⋮----
-base_video: str = ""
-edited_transcript_path: str = ""
-completed_stages: list[str] = Field(default_factory=list)
-skipped_stages: list[str] = Field(default_factory=list)
-manifests: dict[str, str] = Field(default_factory=dict)
+updated = job.model_copy(update=update)
 ⋮----
-class ReviewItem(BaseModel)
+def _resolve_from_job(job_path: Path, raw: str) -> Path
 ⋮----
-kind: Literal["video", "image", "audio", "card"]
-local_path: str = Field(min_length=1)
+path = Path(raw).expanduser()
 ⋮----
-spoken_context: str = ""
-title: str = ""
-note: str = ""
-license: str = ""
-provider: str = ""
+def _load_base_timeline(job: JobState, job_path: Path) -> BaseTimeline
 ⋮----
-target = Path(path)
+source = job.base_video or job.source_video
 ⋮----
-payload = (
-temporary = target.with_name(
+def _frame_at(seconds: float, profile: KdenliveProfile) -> int
 ⋮----
-def read_json_model(path: Path, model_cls: type[T]) -> T
+def _unique_id(raw: str, used: set[str]) -> str
 ⋮----
-text = Path(path).read_text(encoding="utf-8-sig")
-````
-
-## File: vf-core/src/vf_core/ffmpeg.py
-````python
-"""Safe FFmpeg/ffprobe primitives and media probing."""
+candidate = raw
+index = 2
 ⋮----
-FFMPEG_INSTALL_HINT = (
+candidate = f"{raw}_{index}"
 ⋮----
-class CoreMediaError(RuntimeError)
+start = _frame_at(entry.start_sec, profile)
+end = _frame_at(entry.end_sec, profile)
 ⋮----
-"""Raised when a media tool or media file cannot be used."""
+def _meta_int(meta: dict[str, Any], key: str, default: int = 0) -> int
 ⋮----
-@dataclass(frozen=True)
-class MediaProbe
+raw = meta.get("transform_keyframes") or []
 ⋮----
-path: str
-duration_sec: float
-width: int
-height: int
-fps_num: int
-fps_den: int
-sample_rate: int
-channels: int
-has_audio: bool
-total_frames: int
+raw = meta.get("volume_keyframes") or []
 ⋮----
-def find_ffmpeg() -> str
+meta = entry.meta
 ⋮----
-path = shutil.which("ffmpeg")
+video_index = -1
+audio_index = _meta_int(meta, "audio_index", 0)
 ⋮----
-def find_ffprobe() -> str
+video_index = 0
+audio_index = -1
 ⋮----
-path = shutil.which("ffprobe")
+video_index = _meta_int(meta, "video_index", 0)
+audio_index = _meta_int(meta, "audio_index", 1)
 ⋮----
-def _command_preview(argv: list[str], limit: int = 500) -> str
+source_in = max(0, _meta_int(meta, "source_in_frame", 0))
+av_group_key = str(meta.get("av_group_key") or entry.asset_id)
 ⋮----
-text = " ".join(argv)
+def _next_track_number(existing: set[str], prefix: str) -> int
 ⋮----
-def _stderr_tail(text: str, lines: int = 15) -> str
+numbers = [
 ⋮----
-def _with_stdin_guards(argv: list[str]) -> list[str]
+buckets: list[tuple[KdenliveTrackSpec, list[tuple[int, int]]]] = []
 ⋮----
-command = list(argv)
-executable = Path(command[0]).name.lower()
-guards = ["-nostdin", "-hide_banner", "-nostats"]
+asset_id = _unique_id(
+entry_kind = _asset_kind(entry) or kind
 ⋮----
-guards = ["-hide_banner"]
-missing = [guard for guard in guards if guard not in command]
+end = start + duration
+clip = _clip_from_entry(
+target: KdenliveTrackSpec | None = None
 ⋮----
-def _kill_process_tree(process: subprocess.Popen[str]) -> None
+target = track
 ⋮----
-command = _with_stdin_guards(argv)
-preview = _command_preview(command)
-popen_kwargs: dict[str, object] = {
+number = _next_track_number(existing_names, prefix)
+name = f"{prefix}{number}"
 ⋮----
-process = subprocess.Popen(
+target = KdenliveTrackSpec(
 ⋮----
-**popen_kwargs,  # type: ignore[arg-type]
+def _asset_kind(entry: AssetEntry) -> Literal["video", "audio", "image"] | None
 ⋮----
-deadline = time.monotonic() + timeout
-stdout = ""
-stderr = ""
+"""Compile a cumulative Kdenlive project from a JobState envelope."""
 ⋮----
-remaining = deadline - time.monotonic()
+base = _load_base_timeline(job, job_path)
+assets = [asset.model_copy(deep=True) for asset in base.assets]
+tracks = [track.model_copy(deep=True) for track in base.tracks]
+used_asset_ids = {asset.asset_id for asset in assets}
+existing_names = {track.name for track in tracks}
+subtitle_ass_path = ""
+video_entries: list[tuple[str, AssetEntry]] = []
+audio_entries: list[tuple[str, AssetEntry]] = []
 ⋮----
-completed = subprocess.CompletedProcess(
+manifest_path = _resolve_from_job(job_path, raw_manifest)
 ⋮----
-tail = _stderr_tail(completed.stderr or "")
+manifest = read_json_model(manifest_path, StageManifest)
+stage = manifest.stage
+approved = [
 ⋮----
-@lru_cache(maxsize=1)
-def _supports_filter_complex_file() -> bool
+subtitle = next(
 ⋮----
-ffmpeg = find_ffmpeg()
+subtitle_ass_path = str(
 ⋮----
-completed = run_ffmpeg_safe(
+assets_out: list[KdenliveAsset] = []
+audio_tracks = _allocate_tracks(
 ⋮----
-directory = Path(work_dir)
+assets_out = []
+video_tracks = _allocate_tracks(
 ⋮----
-script_path = directory / name
-temporary = script_path.with_name(
-⋮----
-source = Path(tmp_path)
-target = Path(target_path)
-⋮----
-candidates = [target]
-⋮----
-def _as_float(value: object, default: float = 0.0) -> float
-⋮----
-parsed = float(value)  # type: ignore[arg-type]
-⋮----
-def _as_int(value: object, default: int = 0) -> int
-⋮----
-return int(value)  # type: ignore[arg-type]
-⋮----
-def _parse_rate(value: object) -> tuple[int, int]
-⋮----
-text = str(value or "").strip()
-⋮----
-numerator = _as_int(numerator_text)
-denominator = _as_int(denominator_text, 1)
-⋮----
-numerator = _as_int(text)
-⋮----
-def probe_media(path: str | Path) -> MediaProbe
-⋮----
-source = Path(path).resolve()
-⋮----
-ffprobe = find_ffprobe()
-⋮----
-payload = json.loads(completed.stdout)
-⋮----
-streams = payload.get("streams", [])
-format_info = payload.get("format", {})
-⋮----
-format_info = {}
-video = next(
-⋮----
-audio = next(
-duration = _as_float(format_info.get("duration"))
-⋮----
-duration = _as_float(video.get("duration"))
-⋮----
-width = _as_int(video.get("width"))
-height = _as_int(video.get("height"))
-⋮----
-sample_rate = _as_int(audio.get("sample_rate"), 0) if audio else 0
-⋮----
-sample_rate = 48000
-channels = _as_int(audio.get("channels"), 0) if audio else 0
-total_frames = _as_int(video.get("nb_frames"))
-⋮----
-total_frames = int(round(duration * fps_num / fps_den))
+spec = KdenliveProjectSpec(
 ````
 
 ## File: vf-core/src/vf_core/fonts.py
@@ -561,79 +1360,72 @@ source = available.get(key)
 destination = target_dir / source.name
 ````
 
-## File: vf-core/src/vf_core/nvenc.py
+## File: vf-core/src/vf_core/melt.py
 ````python
-"""NVENC capability probing and encoder argument builders."""
+"""Locate and run the Kdenlive ``melt`` renderer."""
 ⋮----
-@dataclass(frozen=True)
-class NvencProbe
+class MeltRenderResult(BaseModel)
 ⋮----
-available: bool
-encoder: str
-aq: bool
-reason: str
+model_config = ConfigDict(extra="forbid")
 ⋮----
-def _short_reason(error: BaseException, limit: int = 300) -> str
+project_path: str = Field(min_length=1)
+output_path: str = Field(min_length=1)
+mode: Literal["preview", "final"]
+codec: str = Field(min_length=1)
+duration_sec: float = Field(ge=0.0)
+total_frames: int = Field(ge=0)
+nvenc: bool = False
+warning: str | None = None
 ⋮----
-text = " ".join(str(error).split())
+def find_melt() -> Path | None
 ⋮----
-@lru_cache(maxsize=1)
-def probe_nvenc() -> NvencProbe
+"""Find melt in the override, PATH or usual Kdenlive locations."""
+override = os.environ.get("VF_MELT_PATH")
 ⋮----
-ffmpeg = find_ffmpeg()
-base = [
+candidate = Path(override).expanduser()
 ⋮----
-args = [
+found = shutil.which(name)
 ⋮----
-crf = (
-````
-
-## File: vf-core/src/vf_core/review.py
-````python
-"""Static HTML review and transcript-sync check pages."""
+roots = [
 ⋮----
-def _format_clock(seconds: float) -> str
+preview = _command_preview(argv)
+popen_kwargs: dict[str, object] = {
 ⋮----
-total = max(0, int(round(seconds)))
+process = subprocess.Popen(
 ⋮----
-def _asset_uri(path: Path, base_dir: Path) -> str
+**popen_kwargs,  # type: ignore[arg-type]
 ⋮----
-resolved = path.resolve()
-base = base_dir.resolve()
+deadline = time.monotonic() + timeout
+stderr = ""
 ⋮----
-relative = os.path.relpath(resolved, base)
+remaining = deadline - time.monotonic()
 ⋮----
-validated: list[tuple[ReviewItem, Path]] = []
+def _profile_fps(project_path: Path) -> tuple[int, int]
 ⋮----
-item = ReviewItem.model_validate(raw)
-local = Path(item.local_path)
+profile = ET.parse(project_path).getroot().find("profile")
 ⋮----
-local = project_dir / local
+fps_num = int(profile.get("frame_rate_num", "25"))
+fps_den = int(profile.get("frame_rate_den", "1"))
 ⋮----
-uri = html.escape(_asset_uri(local_path, project_dir), quote=True)
+probe = probe_nvenc()
 ⋮----
-base = Path(project_dir).resolve()
-validated = _validated_items(base, items)
-cards: list[str] = []
+"""Render a validated Kdenlive project to MP4 through melt."""
+project = Path(project_path).resolve()
+validation = validate_kdenlive_file(project)
 ⋮----
-clock = (
-context = (
-metadata = " · ".join(
-asset_id = html.escape(item.asset_id, quote=True)
+melt = find_melt()
 ⋮----
-document = f"""<!doctype html>
-output = base / output_name
+output = Path(output_path)
 ⋮----
-video = Path(video_path)
+total_frames = int(validation["total_frames"])
+expected_duration = (
 ⋮----
-transcript = read_json_model(
-output = Path(output_html)
+temporary = output.parent / f".tmp.{uuid4().hex}.mp4"
+command = [
+environment = os.environ.copy()
 ⋮----
-video_uri = html.escape(
-rows: list[str] = []
-⋮----
-clock = _format_clock(sentence.edited_start_sec)
-words = " ".join(
+probe = probe_media(temporary)
+tolerance = max(2.0 * fps_den / fps_num, 0.20)
 ````
 
 ## File: vf-core/src/vf_core/setup_local.py
@@ -670,205 +1462,189 @@ args = parser.parse_args(argv)
 summary = run(args.target_dir, create=args.create)
 ````
 
-## File: vf-core/src/vf_core/transcript.py
-````python
-"""Transcript discovery and dual 2C resolution."""
-⋮----
-path = Path(explicit_path)
-⋮----
-video = Path(video_path)
-candidates = (
-⋮----
-def _clamp(value: float, lower: float, upper: float) -> float
-⋮----
-duration = float(probe.duration_sec)
-sentences: list[EditedSentence] = []
-last_end = 0.0
-⋮----
-start = _clamp(
-start = max(start, last_end)
-end = _clamp(
-words: list[EditedWord] = []
-last_word_end = start
-⋮----
-word_start = _clamp(
-word_start = max(word_start, last_word_end)
-word_end = _clamp(
-probability = getattr(word, "probability", 1.0)
-⋮----
-last_word_end = word_end
-⋮----
-last_end = end
-⋮----
-found = discover_transcript_path(video, transcript_path)
-⋮----
-probe = probe_media(video)
-⋮----
-model = model_factory()
-⋮----
-model = WhisperModel(
-⋮----
-wav_path = Path(handle.name)
-⋮----
-ffmpeg = find_ffmpeg()
-⋮----
-prompt = ", ".join(glossary) if glossary else None
-result = model.transcribe(
-segments = result[0] if isinstance(result, tuple) else result
-transcript = _build_transcript(
-⋮----
-output = (
-````
-
-## File: vf-core/tests/test_phase1_core_media.py
-````python
-def _transcript() -> EditedTranscript
-⋮----
-word = EditedWord(
-sentence = EditedSentence(
-⋮----
-def test_contracts_validation_and_atomic_io(tmp_path: Path) -> None
-⋮----
-transcript = _transcript()
-⋮----
-target = tmp_path / "nested" / "edited_transcript.json"
-⋮----
-bom_path = target.parent / "bom.json"
-⋮----
-job = JobState(
-⋮----
-manifest = StageManifest(
-⋮----
-def _make_mp4(tmp_path: Path) -> Path
-⋮----
-ffmpeg = find_ffmpeg()
-output = tmp_path / "sample.mp4"
-⋮----
-source = _make_mp4(tmp_path)
-probe = probe_media(source)
-⋮----
-short_args = build_filter_complex_args(
-⋮----
-long_graph = "null" * 2000
-long_args = build_filter_complex_args(
-⋮----
-temporary = tmp_path / "temporary.mp4"
-target = tmp_path / "target.mp4"
-⋮----
-original_replace = os.replace
-⋮----
-def locked_replace(source_path: object, target_path: object) -> None
-⋮----
-temporary = tmp_path / "temporary_2.mp4"
-⋮----
-temporary = tmp_path / "temporary_3.mp4"
-⋮----
-def test_run_ffmpeg_safe_timeout(tmp_path: Path) -> None
-⋮----
-def test_nvenc_and_source_has_no_procedural_audio() -> None
-⋮----
-probe = probe_nvenc()
-⋮----
-args = nvenc_args(probe, quality="preview")
-⋮----
-source_dir = Path(vf_core.__file__).parent
-text = "\n".join(
-⋮----
-time = np.arange(int(seconds * sample_rate), dtype=np.float64)
-signal = amplitude * np.sin(2.0 * np.pi * frequency * time / sample_rate)
-⋮----
-raw = (signal * 32767.0).astype("<i2").tobytes()
-⋮----
-values = np.clip(
-raw = b"".join(
-⋮----
-def test_loudness_and_wav_readers(tmp_path: Path) -> None
-⋮----
-source = tmp_path / "source.wav"
-normalized = tmp_path / "normalized.wav"
-⋮----
-result = normalize_loudness_2pass(
-⋮----
-wav24 = tmp_path / "source24.wav"
-⋮----
-same_path = tmp_path / "same.wav"
-⋮----
-def test_fonts_and_browser(tmp_path: Path) -> None
-⋮----
-fonts_dir = prepare_isolated_fonts_dir(tmp_path / "work")
-fonts = list(fonts_dir.glob("*.ttf"))
-⋮----
-browser = find_windows_browser()
-````
-
-## File: vf-core/tests/test_phase2_transcript_and_review.py
+## File: vf-core/tests/test_core_phase3_transcript_review_cli.py
 ````python
 ROOT = Path(__file__).resolve().parents[1]
 ⋮----
-def _make_mp4(tmp_path: Path, *, audio: bool = True) -> Path
-⋮----
 ffmpeg = find_ffmpeg()
-output = tmp_path / ("source.mp4" if audio else "silent.mp4")
+output = tmp_path / name
 command = [
 ⋮----
-word = EditedWord(
+def _transcript(video: Path, *, text: str = "ola mundo") -> EditedTranscript
+⋮----
+words = [
 sentence = EditedSentence(
 ⋮----
-def test_discover_transcript_path_priority(tmp_path: Path) -> None
+def test_discover_transcript_path_precedence(tmp_path: Path) -> None
 ⋮----
 video = tmp_path / "clip.mp4"
 ⋮----
-generic = tmp_path / "edited_transcript.json"
 specific = tmp_path / "clip_edited_transcript.json"
+generic = tmp_path / "edited_transcript.json"
 work = tmp_path / "work" / "edited_transcript.json"
+⋮----
+explicit = tmp_path / "explicit.json"
 ⋮----
 transcript = _transcript(video)
 path = tmp_path / "clip_edited_transcript.json"
 ⋮----
 def unexpected_factory() -> object
 ⋮----
-def test_resolve_transcript_errors(tmp_path: Path) -> None
+def test_resolve_transcript_error_contracts(tmp_path: Path) -> None
 ⋮----
 invalid = tmp_path / "clip_edited_transcript.json"
 ⋮----
 class _FakeModel
 ⋮----
-def transcribe(self, audio_path: str, **kwargs: object)
+def __init__(self) -> None
 ⋮----
-words = [
 segment = SimpleNamespace(
 ⋮----
 video = _make_mp4(tmp_path)
+model = _FakeModel()
 work = tmp_path / "work"
 ⋮----
-loaded = read_json_model(path, EditedTranscript)
+words = transcript.sentences[0].words
 ⋮----
-with_audio = _make_mp4(tmp_path)
+with_audio = _make_mp4(tmp_path, name="with_audio.mp4")
 ⋮----
-silent = _make_mp4(tmp_path, audio=False)
+silent = _make_mp4(tmp_path, name="silent.mp4", audio=False)
 ⋮----
 project = tmp_path / "project"
 ⋮----
 items = [
-⋮----
 output = build_review_html(project, items)
 text = output.read_text(encoding="utf-8")
 ⋮----
+clip = project / "clip.mp4"
+⋮----
+def _raise_relpath(*args: object, **kwargs: object) -> str
+⋮----
+output = build_review_html(
+⋮----
 transcript = _transcript(
-transcript_path = tmp_path / "clip_edited_transcript.json"
+transcript_path = tmp_path / "source_edited_transcript.json"
 ⋮----
-output = tmp_path / "transcript_check.html"
-⋮----
+output = tmp_path / "checks" / "transcript_check.html"
 result = build_transcript_check_html(
 text = result.read_text(encoding="utf-8")
+⋮----
+def test_public_api_reexports() -> None
 ⋮----
 health = subprocess.run(
 ⋮----
 health_payload = json.loads(health.stdout)
 ⋮----
+output = tmp_path / "transcript_check.html"
 check = subprocess.run(
 ⋮----
 payload = json.loads(check.stdout)
+⋮----
+def test_cli_check_transcript_error_code(tmp_path: Path) -> None
+⋮----
+result = subprocess.run(
+⋮----
+payload = json.loads(result.stdout)
+⋮----
+def test_cli_render_kdenlive_invalid_project(tmp_path: Path) -> None
+⋮----
+source = tmp_path / "source.mp4"
+⋮----
+spec = KdenliveProjectSpec(
+output = compile_kdenlive_project(
+````
+
+## File: vf-core/tests/test_core_phase4_envelope.py
+````python
+def _profile() -> KdenliveProfile
+⋮----
+def _base_timeline(tmp_path: Path) -> tuple[BaseTimeline, Path]
+⋮----
+source = tmp_path / "source.mp4"
+⋮----
+profile = _profile()
+asset = KdenliveAsset(
+clips = [
+timeline = BaseTimeline(
+path = tmp_path / "base_timeline.json"
+⋮----
+def _ass_file(tmp_path: Path) -> Path
+⋮----
+path = tmp_path / "captions.ass"
+⋮----
+job = JobState(
+path = tmp_path / "job_state.json"
+⋮----
+path = tmp_path / "manifests" / name
+⋮----
+def _make_mp4(tmp_path: Path, name: str = "video.mp4") -> Path
+⋮----
+ffmpeg = find_ffmpeg()
+output = tmp_path / name
+⋮----
+def _make_audio_only(tmp_path: Path) -> Path
+⋮----
+path = tmp_path / "audio.wav"
+⋮----
+video = _make_mp4(tmp_path)
+timeline = base_timeline_from_video(video)
+⋮----
+source = Path(str(_timeline.source_video))
+ass = _ass_file(tmp_path)
+manifest = _manifest(
+manifest_path = _write_manifest(
+⋮----
+output = tmp_path / "envelope.kdenlive"
+⋮----
+report = validate_kdenlive_file(output)
+⋮----
+root = ET.parse(output).getroot()
+main_bin = root.find("playlist[@id='main_bin']")
+⋮----
+sequence = next(
+groups = sequence.find(
+⋮----
+output = tmp_path / "fallback.kdenlive"
+⋮----
+source = Path(timeline.source_video)
+broll_path = tmp_path / "manifests" / "broll.json"
+⋮----
+manifest_path = tmp_path / "manifests" / "captions.json"
+kdenlive_path = tmp_path / "captions.kdenlive"
+updated = upsert_stage_manifest(
+⋮----
+again = upsert_stage_manifest(
+⋮----
+ignored = tmp_path / "ignored.mp4"
+⋮----
+approved = tmp_path / "approved.mp4"
+⋮----
+broll = _manifest(
+captions = _manifest(
+broll_path = _write_manifest(tmp_path, "broll.json", broll)
+captions_path = _write_manifest(
+⋮----
+output = tmp_path / "filtered.kdenlive"
+⋮----
+output = tmp_path / "empty_captions.kdenlive"
+⋮----
+first = tmp_path / "first.mp4"
+⋮----
+second = tmp_path / "second.mp4"
+⋮----
+third = tmp_path / "third.mp4"
+⋮----
+audio_path = tmp_path / "music.wav"
+⋮----
+audio = _manifest(
+⋮----
+audio_manifest_path = _write_manifest(
+⋮----
+output = tmp_path / "layered.kdenlive"
+⋮----
+services = {
+⋮----
+def test_public_envelope_api() -> None
 ````
 
 ## File: vf-core/tests/test_setup_local.py
@@ -886,170 +1662,63 @@ def test_setup_local_requires_create(tmp_path) -> None
 def test_setup_local_refuses_global_opencode_config() -> None
 ````
 
-## File: vf-core/instalar_vf_core.bat
-````batch
-@echo off
-setlocal enabledelayedexpansion
-chcp 65001 >nul
-cd /d "%~dp0"
-set "PYTHONUTF8=1"
-set "PYTHONIOENCODING=utf-8"
-
-echo ============================================
-echo  vf-core v1.0.0 - instalador do core
-echo ============================================
-
-where uv >nul 2>nul
-if errorlevel 1 (
-    echo [1/5] uv nao encontrado. Instalando...
-    powershell -NoProfile -ExecutionPolicy ByPass -Command "irm https://astral.sh/uv/install.ps1 | iex"
-    if errorlevel 1 (
-        echo ERRO: falha ao instalar o uv.
-        pause
-        exit /b 1
-    )
-    set "PATH=!USERPROFILE!\.local\bin;!PATH!"
-    where uv >nul 2>nul
-    if errorlevel 1 (
-        echo ERRO: uv foi instalado, mas nao esta no PATH desta sessao.
-        echo Feche e abra este instalador novamente.
-        pause
-        exit /b 1
-    )
-) else (
-    echo [1/5] uv encontrado.
-)
-
-echo [2/5] Sincronizando dependencias do vf-core...
-uv sync --extra asr
-if errorlevel 1 (
-    echo ERRO: uv sync --extra asr falhou.
-    echo Verifique rede e espaco em disco.
-    pause
-    exit /b 1
-)
-
-where ffmpeg >nul 2>nul
-if not errorlevel 1 (
-    where ffprobe >nul 2>nul
-    if not errorlevel 1 goto :ffmpeg_ready
-)
-
-echo [3/5] FFmpeg/ffprobe nao encontrados. Tentando instalar com winget...
-where winget >nul 2>nul
-if errorlevel 1 (
-    echo ERRO: winget indisponivel.
-    echo Instale manualmente com: winget install Gyan.FFmpeg
-    pause
-    exit /b 1
-)
-winget install Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements --silent
-if errorlevel 1 (
-    echo ERRO: winget nao conseguiu instalar o FFmpeg.
-    echo Instale manualmente com: winget install Gyan.FFmpeg
-    pause
-    exit /b 1
-)
-set "PATH=!LOCALAPPDATA!\Microsoft\WinGet\Links;!PATH!"
-where ffmpeg >nul 2>nul
-if errorlevel 1 (
-    echo FFmpeg foi instalado, mas nao esta no PATH desta sessao.
-    echo Feche e abra este instalador novamente.
-    pause
-    exit /b 1
-)
-where ffprobe >nul 2>nul
-if errorlevel 1 (
-    echo ffprobe nao encontrado apos instalar o FFmpeg.
-    pause
-    exit /b 1
-)
-
-:ffmpeg_ready
-echo [3/5] FFmpeg e ffprobe encontrados.
-
-echo [4/5] Validando o core com vf-core health...
-uv run --extra asr vf-core health
-if errorlevel 1 (
-    echo ERRO: o health check do vf-core falhou.
-    pause
-    exit /b 1
-)
-
-echo [5/5] Core instalado.
-echo.
-echo Para preparar uma pasta de trabalho do vf-core, execute:
-echo   preparar_pasta_vf_core.bat "C:\Caminho\Da\Sua\Pasta"
-echo.
-pause
-endlocal
-exit /b 0
-````
-
-## File: vf-core/preparar_pasta_vf_core.bat
-````batch
-@echo off
-setlocal enabledelayedexpansion
-chcp 65001 >nul
-cd /d "%~dp0"
-
-echo ============================================
-echo  vf-core v1.0.0 - preparar pasta de trabalho
-echo ============================================
-
-where uv >nul 2>nul
-if errorlevel 1 (
-    echo ERRO: uv nao encontrado. Rode instalar_vf_core.bat primeiro.
-    pause
-    exit /b 1
-)
-
-set "TARGET_DIR=%~1"
-if not defined TARGET_DIR (
-    set /p "TARGET_DIR=Digite o caminho completo da pasta do vf-core: "
-)
-if not defined TARGET_DIR (
-    echo ERRO: caminho da pasta vazio.
-    pause
-    exit /b 1
-)
-set "TARGET_DIR=%TARGET_DIR:"=%"
-:strip_slash
-if "%TARGET_DIR:~-1%"=="\" if not "%TARGET_DIR:~-2%"==":\" (
-    set "TARGET_DIR=%TARGET_DIR:~0,-1%"
-    goto :strip_slash
-)
-
-echo Preparando a pasta "%TARGET_DIR%"...
-uv run --extra asr python -m vf_core.setup_local "%TARGET_DIR%" --create
-if errorlevel 1 (
-    echo ERRO: a preparacao da pasta do vf-core falhou.
-    pause
-    exit /b 1
-)
-
-echo Validando o workspace com vf-core health...
-uv run --extra asr vf-core health --work-dir "%TARGET_DIR%\work"
-if errorlevel 1 (
-    echo ERRO: o health check do workspace falhou.
-    pause
-    exit /b 1
-)
-
-echo.
-echo Concluido.
-echo Estrutura criada:
-echo   "%TARGET_DIR%\work"
-echo   "%TARGET_DIR%\output"
-echo   "%TARGET_DIR%\vf_core.json"
-echo   "%TARGET_DIR%\VF_CORE_GUIDE.md"
-echo.
-echo Para conferir a sincronia de um video:
-echo   vf-core check-transcript "video.mp4" --transcript "edited_transcript.json"
-echo.
-pause
-endlocal
-exit /b 0
+## File: vf-core/tests/test_studio_setup.py
+````python
+REPO_ROOT = Path(__file__).resolve().parents[2]
+⋮----
+from tools import vf_studio_setup  # noqa: E402
+⋮----
+def _fake_workspace(tmp_path: Path) -> Path
+⋮----
+root = tmp_path / "vf-studio"
+⋮----
+project = root / name
+⋮----
+guide_path = root / guide
+⋮----
+def test_registry_has_all_packages_and_mcps() -> None
+⋮----
+registry = vf_studio_setup.load_registry(REPO_ROOT)
+package_names = {
+⋮----
+extras = {
+⋮----
+def test_sync_and_health_commands_cover_all_packages() -> None
+⋮----
+commands: list[list[str]] = []
+⋮----
+sync_commands = [
+health_commands = [
+⋮----
+home = tmp_path / "home"
+⋮----
+workspace = _fake_workspace(tmp_path)
+target = tmp_path / "project"
+⋮----
+summary = vf_studio_setup.register_mcps(
+⋮----
+payload = json.loads(
+⋮----
+entry = payload["mcp"]["vf-captions"]
+⋮----
+second = vf_studio_setup.register_mcps(
+⋮----
+summary = vf_studio_setup.create_quick_test(workspace)
+⋮----
+result = vf_studio_setup.install_all(
+⋮----
+global_dir = home / ".config" / "opencode"
+⋮----
+def test_unified_bats_and_wrappers_contract() -> None
+⋮----
+installer = (REPO_ROOT / "instalar_vf_studio.bat").read_text(
+preparer = (
+lowered = installer.lower()
+⋮----
+prepared = preparer.lower()
+⋮----
+install_wrapper = (
+prepare_wrapper = (
 ````
 
 ## File: vf-core/pyproject.toml
@@ -1098,53 +1767,6 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["vf_core"]
-````
-
-## File: vf-core/README.md
-````markdown
-# vf-core v1.0.0
-
-Biblioteca compartilhada de primitivas de mídia, contratos de transcrição e
-revisão para as ferramentas VF.
-
-## Instalação e preparação
-
-O `vf-core` é instalado e preparado separadamente do `vf-cut`.
-
-1. **Instalar o core (uma única vez):**
-   dê duplo clique em `instalar_vf_core.bat`.
-   O script instala/valida `uv`, roda `uv sync --extra asr`, verifica
-   FFmpeg/ffprobe e executa `vf-core health`.
-
-2. **Preparar uma pasta de trabalho:**
-   ```bat
-   preparar_pasta_vf_core.bat "C:\Edicao\MeuProjetoCore"
-   ```
-   A pasta recebe `work/`, `output/`, `vf_core.json` e
-   `VF_CORE_GUIDE.md`. O script não registra MCP e não altera
-   `~/.config/opencode/`.
-
-## Escopo
-
-- Contratos Pydantic universais (`EditedTranscript`, `StageManifest`, `JobState`)
-- FFmpeg/ffprobe seguros, NVENC, fontes isoladas, loudness e leitura WAV
-- Transcrição dual `2C`, `review.html` e verificador visual de sincronia
-- CLI `vf-core`
-
-## Comandos
-
-```bash
-vf-core health
-vf-core check-transcript video.mp4 --transcript edited_transcript.json
-```
-
-## Desenvolvimento
-
-```bash
-uv sync --group dev
-uv run ruff check src tests
-uv run pytest -q
-```
 ````
 
 ## File: vf-cut/src/vf_cut/__init__.py
@@ -2384,448 +3006,6 @@ kind=kind,  # type: ignore[arg-type]
 flags=flags,  # type: ignore[arg-type]
 ````
 
-## File: vf-cut/src/vf_cut/mcp_server.py
-````python
-"""FastMCP server exposing the four vf-cut tools."""
-⋮----
-Aggressiveness = Literal["relaxed", "balanced", "tight"]
-CutMode = Literal["hard", "j_cut", "l_cut"]
-ExportTarget = Literal[
-⋮----
-EXPORT_TARGETS: tuple[ExportTarget, ...] = (
-⋮----
-mcp = FastMCP("vf-cut", version=__version__)
-_PROGRESS_LOCK = threading.Lock()
-⋮----
-def _safe_stderr(message: str) -> None
-⋮----
-def _write_progress(work: Path, stage: str, current: int, total: int) -> None
-⋮----
-percent = round(100.0 * current / total, 1) if total > 0 else 0.0
-payload = {
-⋮----
-temporary = work / ".progress.tmp"
-⋮----
-ProgressCallback = Callable[[str, int, int], None]
-⋮----
-future = asyncio.run_coroutine_threadsafe(
-⋮----
-loop = asyncio.get_running_loop()
-⋮----
-def progress(stage: str, current: int, total: int) -> None
-⋮----
-_FIX_HINTS = {
-⋮----
-def _tool_error(fn: Callable[..., dict[str, object]], exc: Exception) -> dict[str, object]
-⋮----
-code = exc.code or "media_error"
-payload: dict[str, object] = {
-⋮----
-value = getattr(exc, key, None)
-⋮----
-code = "file_not_found"
-⋮----
-code = "output_file_locked"
-⋮----
-code = "validation_error"
-⋮----
-code = "internal_error"
-⋮----
-signature = inspect.signature(fn, eval_str=True)
-⋮----
-signature = inspect.signature(fn)
-⋮----
-hints = get_type_hints(fn, include_extras=True)
-⋮----
-hints = {}
-⋮----
-def tool_guard(fn: Callable[..., Any]) -> Callable[..., Any]
-⋮----
-@wraps(fn)
-        async def async_guarded(*args: object, **kwargs: object) -> object
-⋮----
-async_guarded.__signature__ = signature  # type: ignore[attr-defined]
-⋮----
-@wraps(fn)
-    def guarded(*args: object, **kwargs: object) -> dict[str, object]
-⋮----
-guarded.__signature__ = signature  # type: ignore[attr-defined]
-⋮----
-def _write_json(path: Path, payload: object) -> None
-⋮----
-def _write_json_atomic(path: Path, payload: object) -> None
-⋮----
-def _transcript_sha256(work: Path) -> str
-⋮----
-def _clip_ids_from_transcript(transcript: dict[str, object]) -> set[int]
-⋮----
-clips = transcript.get("clips")
-⋮----
-ids: set[int] = set()
-⋮----
-clip_id = clip.get("clip_id")
-⋮----
-def _read_state(work: Path) -> dict[str, object] | None
-⋮----
-path = work / "read_state.json"
-⋮----
-payload = json.loads(path.read_text(encoding="utf-8-sig"))
-⋮----
-def _state_read_ids(state: dict[str, object] | None) -> set[int]
-⋮----
-raw = state.get("read_clip_ids", [])
-⋮----
-ids = _clip_ids_from_transcript(transcript)
-state: dict[str, object] = {
-⋮----
-all_ids = _clip_ids_from_transcript(transcript)
-sha = _transcript_sha256(work)
-state = _read_state(work)
-⋮----
-read_ids: set[int] = set()
-⋮----
-read_ids = _state_read_ids(state) & all_ids
-⋮----
-updated: dict[str, object] = {
-⋮----
-transcript = _load_transcript(work)
-⋮----
-missing = sorted(all_ids - read_ids)
-⋮----
-ordered = sorted(all_ids)
-next_offset = ordered.index(missing[0])
-⋮----
-expected_prompt_hash = prompt_sha256 or hashlib.sha256(
-manifest_path = work / "manifest.json"
-required = (
-⋮----
-manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-⋮----
-stat = video.stat()
-⋮----
-def _load_transcript(work: Path) -> dict[str, object]
-⋮----
-path = work / "transcript.json"
-⋮----
-def _av_start_offset_sec(info: object) -> float
-⋮----
-cache_path = work / "raw_clips.json"
-key = _raw_clips_cache_key(
-⋮----
-payload = json.loads(
-raw = payload.get("clips") if isinstance(payload, dict) else None
-⋮----
-clips = detect_atomic_clips(
-⋮----
-video = Path(video_path).resolve()
-⋮----
-work = Path(work_dir).resolve()
-⋮----
-glossary_terms = [term for term in (glossary or []) if term.strip()]
-resolved_prompt = initial_prompt.strip()
-hotwords_used = build_hotwords(glossary_terms, topic)
-prompt_sha256 = hashlib.sha256(
-⋮----
-analysis_path = work / "analysis.json"
-⋮----
-assets = ensure_analysis_assets(video, work, force=force)
-info = assets.media
-audio = load_wav_16k_float32(assets.wav_path)
-rms = np.load(assets.rms_path, allow_pickle=False)
-av_offset = _av_start_offset_sec(info)
-clips = _load_or_detect_raw_clips(
-sample = sample_clips_for_glossary(
-⋮----
-clips_payload = transcript.get("clips", [])
-⋮----
-clips_payload = []
-analysis_payload: dict[str, object] = {}
-⋮----
-loaded = json.loads(
-⋮----
-analysis_payload = loaded
-⋮----
-analysis_payload = {}
-device_used = str(
-speech_count = sum(
-⋮----
-transcription = transcribe_clips(
-clips_out = transcription.clips
-clips_payload = [
-speech_count = sum(clip.kind == "speech" for clip in clips_out)
-editorial_counts = transcription.editorial_counts
-transcript = {
-⋮----
-analysis_payload = json.loads(
-⋮----
-def _compact_clip_words(clip: dict[str, object]) -> list[dict[str, object]]
-⋮----
-words = clip.get("words", [])
-⋮----
-compact: list[dict[str, object]] = []
-⋮----
-_NUMBERED_WORD_FLAGS = frozenset(
-_NUMBERED_WORDS_MAX = 80
-⋮----
-def _numbered_words(clip: dict[str, object]) -> str
-⋮----
-parts: list[str] = []
-⋮----
-text = str(word.get("text", "")).strip()
-⋮----
-index = word.get("index", position)
-⋮----
-index = position
-⋮----
-overlap = min(5, max(0, limit - 1))
-⋮----
-clips_payload = transcript.get("clips")
-⋮----
-total = len(clips_payload)
-page = clips_payload[offset : offset + limit]
-next_offset = (
-compact_clips: list[dict[str, object]] = []
-filler_count = 0
-⋮----
-flags = clip.get("flags", [])
-⋮----
-flags = []
-⋮----
-start_sample = int(clip.get("start_sample", 0))
-end_sample = int(clip.get("end_sample", start_sample))
-⋮----
-words = []
-compact_clip: dict[str, object] = {
-⋮----
-numbered = _numbered_words(clip)
-⋮----
-next_step = None
-⋮----
-next_step = (
-page_ids = [
-read_progress = _record_read_state(work, transcript, page_ids)
-⋮----
-def _validate_trim_word_proofs(trims: Sequence[ClipTrim]) -> None
-⋮----
-summary = plan.verify_summary
-⋮----
-confirmed = set(plan.confirm_verify_clip_ids)
-pending: list[dict[str, object]] = []
-⋮----
-clip_ids = item.get("clip_ids")
-⋮----
-clip_ids = []
-⋮----
-def _verify_passed(plan: CutPlan) -> bool
-⋮----
-def _verify_gate_payload(plan: CutPlan) -> dict[str, object] | None
-⋮----
-pending_repetitions = _unconfirmed_verify_repetitions(plan)
-⋮----
-pending_dead = list(summary.dead_silences)
-⋮----
-pending_dead = []
-⋮----
-blocked = _incomplete_read_payload(work)
-⋮----
-ranges = (
-trim_models = (
-add_trim_models = [
-⋮----
-plan = planner.build_cut_plan(
-next_steps: list[str] = []
-⋮----
-status = "needs_confirmation"
-⋮----
-status = "needs_review"
-⋮----
-status = "ok"
-⋮----
-status = "needs_cleanup"
-⋮----
-def _load_plan(work: Path) -> CutPlan
-⋮----
-plan_path = work / "cut_plan.json"
-⋮----
-def _export_error_payload(target: str, exc: Exception) -> dict[str, object]
-⋮----
-code = exc.code or "recut_error"
-⋮----
-_PREFIX_OUTPUT_NAMES: dict[ExportTarget, str] = {
-_DEFAULT_OUTPUT_SUFFIXES: dict[ExportTarget, str] = {
-_TARGET_EXTENSIONS: dict[ExportTarget, str] = {
-⋮----
-name = output_names[target]
-⋮----
-# A prefix replaces the video stem, preserving the v1.3+ override.
-name = f"{filename_prefix}{_PREFIX_OUTPUT_NAMES[target]}"
-⋮----
-name = f"{stem}{_DEFAULT_OUTPUT_SUFFIXES[target]}"
-candidate = Path(name)
-⋮----
-name = f"{filename_prefix}{name}"
-⋮----
-name = f"{name}{_TARGET_EXTENSIONS[target]}"
-⋮----
-source = (
-name = _resolve_output_name(
-source_dir = Path(source).expanduser().resolve().parent
-⋮----
-def _resolve_recut_source(plan: CutPlan, work: Path) -> Path | None
-⋮----
-candidate = Path(raw).expanduser()
-⋮----
-candidate = work / candidate
-⋮----
-work_transcript = work / "edited_transcript.json"
-result = {
-⋮----
-primary = next(
-⋮----
-primary_path = Path(str(primary["path"])).resolve()
-transcript = read_json_model(work_transcript, EditedTranscript)
-transcript = transcript.model_copy(
-⋮----
-out_transcript = (
-⋮----
-job_path = output / f"{primary_path.stem}_job_state.json"
-job = JobState(
-⋮----
-plan = _load_plan(work)
-stem = Path(plan.source_path).stem
-⋮----
-verify_gate = _verify_gate_payload(plan)
-⋮----
-selected = list(dict.fromkeys(targets or EXPORT_TARGETS))
-unknown = set(selected).difference(EXPORT_TARGETS)
-⋮----
-outputs: list[dict[str, object]] = []
-⋮----
-output = Path(output_dir).resolve() if output_dir else work / "exports"
-⋮----
-def emit(stage: str, current: int, total: int) -> None
-⋮----
-path = _resolve_output_path(
-render_stats: dict[str, object] = {}
-render_work = work / "_render" / f"{target}_{stem}"
-⋮----
-path = render.render_mp4(
-info = probe_media(path)
-stream = render.probe_stream_info(path)
-target_fps = _target_fps(plan, target, preview_fps)
-expected_frames = int(
-checks = {
-⋮----
-source_override = _resolve_recut_source(plan, work)
-path = _resolve_recut_path(
-path = recut.export_recut_project(
-validation_payload = recut.validate_recut_file(path)
-⋮----
-notes: list[str] = []
-⋮----
-recut_output: dict[str, object] = {
-⋮----
-kind = "resolve"
-⋮----
-kind = "premiere"
-⋮----
-kind = "kdenlive"
-⋮----
-validation = nle.validate_nle_file(
-⋮----
-kind,  # type: ignore[arg-type]
-⋮----
-validation_payload = asdict(validation)
-⋮----
-bridge = _bridge_export_artifacts(
-⋮----
-def _executable_version(executable: str) -> str
-⋮----
-completed = run_ffmpeg_safe(
-first_line = (completed.stdout or "").splitlines()
-⋮----
-def _code_mtime() -> str
-⋮----
-source_dir = Path(__file__).resolve().parent
-mtimes = [
-⋮----
-def _rms_db_from_audio(audio_16k: np.ndarray) -> np.ndarray
-⋮----
-audio = np.asarray(audio_16k, dtype=np.float64)
-frame = 160
-usable = (audio.size // frame) * frame
-⋮----
-frames = audio[:usable].reshape(-1, frame)
-rms = np.sqrt(np.mean(frames * frames, axis=1))
-db = 20.0 * np.log10(np.maximum(rms, 1e-9))
-⋮----
-audio_path = temp_dir / "health_vad.wav"
-⋮----
-audio = load_wav_16k_float32(audio_path)
-⋮----
-sample_rate = 16000
-duration = 1.5
-times = np.arange(int(sample_rate * duration)) / sample_rate
-carrier = (
-envelope = 0.5 * (1.0 - np.cos(2.0 * np.pi * 4.0 * times))
-audio = (carrier * (0.2 + 0.8 * envelope)).astype(np.float32)
-⋮----
-aligner_payload = aligner.aligner_status()
-probe: dict[str, object] | None = None
-⋮----
-probe = aligner.probe_aligner()
-⋮----
-result: dict[str, object] = {
-⋮----
-temp_root: Path | None = None
-temporary_dir: Path | None = None
-⋮----
-probe_file = work / ".vf_cut_health.tmp"
-⋮----
-temp_root = work
-⋮----
-temp_root = Path(tempfile.mkdtemp(prefix="vf-cut-health-"))
-⋮----
-ffmpeg = find_ffmpeg()
-⋮----
-ffprobe = find_ffprobe()
-⋮----
-probe = probe_nvenc()
-⋮----
-temporary_dir = Path(
-vad_status: dict[str, object] = {"ok": False}
-⋮----
-rms = _rms_db_from_audio(vad_audio)
-started = time.perf_counter()
-vad_clips = detect_atomic_clips(
-inference_ms = (time.perf_counter() - started) * 1000.0
-active_frames = sum(
-vad_status = {
-⋮----
-sample = temporary_dir / "health.mp4"
-⋮----
-elapsed = time.perf_counter() - started
-⋮----
-def run_self_check() -> dict[str, object]
-⋮----
-"""Extract media, detect atomic clips and transcribe only speech."""
-⋮----
-"""Return a compact transcript with 40-clip pages by default."""
-effective_overlap = min(overlap, max(0, limit - 1))
-⋮----
-"""Build cut_plan.json and cut_audit.md from the analyzed transcript."""
-⋮----
-"""Render MP4s and write/validate Resolve, Premiere, Kdenlive and Recut."""
-⋮----
-"""Prove that FFmpeg, ffprobe, NVENC and the MCP subprocess path work."""
-⋮----
-def main(argv: list[str] | None = None) -> int
-⋮----
-parser = argparse.ArgumentParser(prog="vf-cut-mcp")
-⋮----
-args = parser.parse_args(argv)
-````
-
 ## File: vf-cut/src/vf_cut/media.py
 ````python
 """FFmpeg/ffprobe helpers, RMS analysis and loudness normalization."""
@@ -3437,193 +3617,6 @@ audio_shift = (
 ⋮----
 last = self.segments[-1]
 expected_total = frame_to_sample(last.timeline_out_frame, fps_num, fps_den)
-````
-
-## File: vf-cut/src/vf_cut/nle.py
-````python
-"""NLE interchange writers for Resolve, Premiere and Kdenlive."""
-⋮----
-NleKind = Literal["resolve", "premiere", "kdenlive"]
-⋮----
-class NleError(RuntimeError)
-⋮----
-"""Raised when an NLE file cannot be written or validated."""
-⋮----
-@dataclass(frozen=True)
-class NleValidation
-⋮----
-kind: NleKind
-path: str
-video_clips: int
-audio_clips: int
-quarantine_clips: int
-audio_offset_detected: bool
-ok: bool = True
-⋮----
-def _format_fcpxml_time(value: Fraction) -> str
-⋮----
-def fcpxml_frames(frame: int, fps_num: int, fps_den: int) -> str
-⋮----
-def fcpxml_samples(sample: int) -> str
-⋮----
-def _parse_time(value: str | None) -> float
-⋮----
-text = value.strip()
-⋮----
-text = text[:-1]
-⋮----
-def _timebase(plan: CutPlan) -> int
-⋮----
-def _ntsc(plan: CutPlan) -> str
-⋮----
-def pathurl(path: str | Path) -> str
-⋮----
-"""Build an XMEML pathurl, including Windows drive encoding."""
-text = str(path).replace("\\", "/")
-drive = re.match(r"^([A-Za-z]):/(.*)$", text)
-⋮----
-encoded = quote("/" + drive.group(2), safe="/")
-⋮----
-posix = Path(path).resolve().as_posix()
-⋮----
-posix = "/" + posix
-⋮----
-def _source_uri(path: str | Path) -> str
-⋮----
-def _write_xml(root: ET.Element, output: Path, doctype: str | None = None) -> Path
-⋮----
-header = '<?xml version="1.0" encoding="UTF-8"?>\n'
-⋮----
-def _segment_video_frames(segment: CutSegment) -> int
-⋮----
-def _samples_to_frames(sample: int, plan: CutPlan) -> int
-⋮----
-def _append_rate(parent: ET.Element, plan: CutPlan) -> ET.Element
-⋮----
-rate = ET.SubElement(parent, "rate")
-⋮----
-file_element = ET.SubElement(parent, "file", id=file_id)
-⋮----
-media = ET.SubElement(file_element, "media")
-video = ET.SubElement(media, "video")
-video_characteristics = ET.SubElement(video, "samplecharacteristics")
-⋮----
-audio = ET.SubElement(media, "audio")
-audio_characteristics = ET.SubElement(audio, "samplecharacteristics")
-⋮----
-link = ET.SubElement(parent, "link")
-⋮----
-def write_resolve(plan: CutPlan, output_path: str | Path) -> Path
-⋮----
-fps_num = plan.media.fps_num
-fps_den = plan.media.fps_den
-output = Path(output_path)
-⋮----
-root = ET.Element("fcpxml", version="1.10")
-resources = ET.SubElement(root, "resources")
-⋮----
-asset = ET.SubElement(
-⋮----
-library = ET.SubElement(root, "library")
-event = ET.SubElement(library, "event", name="vf-cut")
-project = ET.SubElement(event, "project", name="vf-cut")
-sequence = ET.SubElement(
-spine = ET.SubElement(sequence, "spine")
-⋮----
-clip = ET.SubElement(
-⋮----
-volume = ET.SubElement(clip, "adjust-volume", amount="0dB")
-duration = Fraction(
-⋮----
-fade_out_start = max(
-⋮----
-def write_premiere(plan: CutPlan, output_path: str | Path) -> Path
-⋮----
-root = ET.Element("xmeml", version="4")
-sequence = ET.SubElement(root, "sequence", id="sequence-1")
-⋮----
-media = ET.SubElement(sequence, "media")
-video = ET.SubElement(media, "video", explodedTracks="true")
-video_format = ET.SubElement(video, "format")
-video_characteristics = ET.SubElement(video_format, "samplecharacteristics")
-⋮----
-video_track = ET.SubElement(video, "track")
-⋮----
-audio = ET.SubElement(media, "audio", explodedTracks="true")
-audio_format = ET.SubElement(audio, "format")
-audio_characteristics = ET.SubElement(audio_format, "samplecharacteristics")
-⋮----
-audio_track = ET.SubElement(audio, "track")
-⋮----
-video_duration = segment.timeline_out_frame - segment.timeline_in_frame
-video_clip = ET.SubElement(
-⋮----
-audio_start = _samples_to_frames(
-audio_end = _samples_to_frames(
-audio_in = _samples_to_frames(segment.audio_source_in_sample, plan)
-audio_out = _samples_to_frames(segment.audio_source_out_sample, plan)
-⋮----
-audio_end = audio_start + 1
-⋮----
-audio_out = audio_in + 1
-⋮----
-audio_clip = ET.SubElement(
-⋮----
-source_track = ET.SubElement(audio_clip, "sourcetrack")
-⋮----
-fade_frames = max(
-transition = ET.SubElement(audio_track, "transitionitem")
-⋮----
-effect = ET.SubElement(transition, "effect")
-⋮----
-def _aspect(width: int, height: int) -> tuple[int, int]
-⋮----
-divisor = math.gcd(width, height)
-⋮----
-prop = ET.SubElement(parent, "property", name=name)
-⋮----
-def write_kdenlive(plan: CutPlan, output_path: str | Path) -> Path
-⋮----
-root = ET.Element(
-⋮----
-chain = ET.SubElement(root, "chain", id="chain0", out=str(plan.media.total_frames - 1))
-⋮----
-video_playlist = ET.SubElement(root, "playlist", id="playlist0")
-⋮----
-audio_playlist = ET.SubElement(root, "playlist", id="playlist1")
-⋮----
-total_frames = plan.segments[-1].timeline_out_frame
-filter_element = ET.SubElement(
-⋮----
-tractor = ET.SubElement(
-⋮----
-mix = ET.SubElement(tractor, "transition", id="transition0")
-⋮----
-blend = ET.SubElement(tractor, "transition", id="transition1")
-⋮----
-main_bin = ET.SubElement(root, "playlist", id="main_bin")
-⋮----
-clips = root.findall(".//spine/asset-clip")
-video_clips = [clip for clip in clips if clip.get("lane") in (None, "0")]
-quarantine = [clip for clip in clips if clip.get("lane") == "1"]
-audio_clips = len(video_clips)
-threshold = 0.0 if expect_audio_offset is True else 1e-4
-detected = any(
-⋮----
-video_items = root.findall(".//video/track/clipitem")
-audio_items = root.findall(".//audio/track/clipitem")
-threshold = 0 if expect_audio_offset is True else 1
-⋮----
-playlists = {
-video_playlist = playlists.get("playlist0")
-audio_playlist = playlists.get("playlist1")
-⋮----
-video_entries = video_playlist.findall("entry")
-audio_entries = audio_playlist.findall("entry")
-⋮----
-file_path = Path(path)
-⋮----
-root = ET.parse(file_path).getroot()
 ````
 
 ## File: vf-cut/src/vf_cut/planner_build.py
@@ -4453,175 +4446,6 @@ trailing_particle = (
 single_punctuation = (
 ⋮----
 word_index = _word_index_for_token_index(left, start)
-````
-
-## File: vf-cut/src/vf_cut/planner_reports.py
-````python
-"""Markdown/CSV report rendering and artifact writers for cut planning."""
-⋮----
-RISKY_CUT_MARGIN_DB = 20.0
-RISKY_CUT_ABSOLUTE_FLOOR_DB = -28.0
-RISKY_CUT_MARGIN_CAP_DB = 65.0
-⋮----
-@dataclass(frozen=True)
-class JoinDecision
-⋮----
-index: int
-boundary_sample: int
-requested: CutMode
-applied: CutMode
-delta_samples: int
-reason: str
-⋮----
-@dataclass
-class PlanBuild
-⋮----
-plan: CutPlan
-decisions: list[JoinDecision]
-clips: list[AtomicClip] = field(default_factory=list)
-auto_retake_ids: list[int] = field(default_factory=list)
-⋮----
-def _clamp_seconds(value: float, upper: float) -> float
-⋮----
-dropped = set(plan.dropped_clip_ids)
-kept = [
-duration = plan.edited_duration_sec
-sentences: list[EditedSentence] = []
-last_word_end = 0.0
-last_sentence_end = 0.0
-sentence_id = 0
-⋮----
-segment_source_in = segment.audio_source_in_sample
-segment_source_out = segment.audio_source_out_sample
-offset_samples = (
-⋮----
-clipped_clip_start = max(
-clipped_clip_end = min(
-⋮----
-words: list[EditedWord] = []
-⋮----
-clipped_start = max(
-clipped_end = min(
-⋮----
-midpoint = (
-⋮----
-clipped_start = midpoint
-clipped_end = max(
-edited_start = _clamp_seconds(
-edited_end = _clamp_seconds(
-edited_end = max(edited_start, edited_end)
-⋮----
-edited_start = last_word_end
-⋮----
-last_word_end = edited_end
-⋮----
-sentence_start = _clamp_seconds(
-sentence_end = _clamp_seconds(
-sentence_end = max(sentence_start, sentence_end)
-⋮----
-sentence_start = last_sentence_end
-⋮----
-text = (
-⋮----
-last_sentence_end = sentence_end
-⋮----
-transcript = build_edited_transcript(
-⋮----
-def _clip_edge_word(clip: AtomicClip, edge: str) -> str
-⋮----
-tokens = _clip_text_tokens(clip.text)
-⋮----
-"""List cut edges whose source energy is above the noise floor margin.
-
-    This is a read-only audit: it never mutates segments, removed segments or
-    the edited duration.
-    """
-⋮----
-rms = np.asarray(rms_db_10ms, dtype=np.float64)
-⋮----
-floor = (
-threshold = max(floor + margin_db, RISKY_CUT_ABSOLUTE_FLOOR_DB)
-fps_num = plan.media.fps_num
-fps_den = plan.media.fps_den
-sample_rate = plan.media.sample_rate
-bin_samples = max(1, sample_rate // 100)
-total_frames = plan.media.total_frames
-⋮----
-risky: list[RiskyCut] = []
-⋮----
-edges = (
-⋮----
-source_sample = frame_to_sample(
-index = source_sample // bin_samples
-⋮----
-edge_db = float(rms[index])
-⋮----
-edit_sample = frame_to_sample(
-matched = _nearest_clip(clips, source_sample) if clips else None
-⋮----
-clip_id = f"C{matched.clip_id}"
-nearby_word = _clip_edge_word(matched, edge)
-⋮----
-clip_id = segment.clip_id
-nearby_word = ""
-⋮----
-def _format_seconds(sample: int) -> str
-⋮----
-def _render_audit(build: PlanBuild) -> str
-⋮----
-plan = build.plan
-stats = plan.stats
-lines = [
-⋮----
-gaps = sorted(
-⋮----
-duration = (
-⋮----
-def _mmss_d(seconds: float) -> str
-⋮----
-tenths = max(0, int(round(seconds * 10.0)))
-⋮----
-plan_path = work_dir / "cut_plan.json"
-audit_path = work_dir / "cut_audit.md"
-⋮----
-kept = {
-⋮----
-visual = gap.visual_kind
-⋮----
-visual = f"{visual} ({gap.visual_motion_score:.3f})"
-⋮----
-source_in = frame_to_sample(
-source_out = frame_to_sample(
-timeline_in = frame_to_sample(
-timeline_out = frame_to_sample(
-members = [
-⋮----
-text = _clip_text_in_range(clip, source_in, source_out)
-⋮----
-non_speech = [
-⋮----
-stutters = [
-⋮----
-empty_asr = [
-⋮----
-restarts = [
-⋮----
-word = risky.nearby_word or "[sem palavra próxima]"
-⋮----
-ordered = sorted(clips, key=lambda item: item.start_sample)
-next_by_id: dict[int, AtomicClip | None] = {}
-⋮----
-diff_lines = [
-⋮----
-next_clip = next_by_id.get(clip.clip_id)
-next_text = (
-labels: list[str] = []
-⋮----
-reason = " + ".join(labels) if labels else "descartado manualmente"
-⋮----
-def _write_clip_csv(work_dir: Path, plan: CutPlan) -> None
-⋮----
-writer = csv.DictWriter(
 ````
 
 ## File: vf-cut/src/vf_cut/planner_trims.py
@@ -6339,166 +6163,6 @@ raw = line.removeprefix("file '").removesuffix("'")
 def test_duration_gate_rejects_mismatch() -> None
 ````
 
-## File: vf-cut/tests/test_phase4_nle_and_mcp.py
-````python
-def _media() -> models.MediaInfo
-⋮----
-def _plan(cut_mode: models.CutMode = "j_cut") -> models.CutPlan
-⋮----
-media = _media()
-clips = [
-⋮----
-def test_nle_writers_emit_expected_clips_and_offsets(tmp_path: Path) -> None
-⋮----
-plan = _plan("j_cut")
-resolve = nle.write_resolve(plan, tmp_path / "resolve.fcpxml")
-premiere = nle.write_premiere(plan, tmp_path / "premiere.xml")
-kdenlive = nle.write_kdenlive(plan, tmp_path / "kdenlive.kdenlive")
-⋮----
-resolve_validation = nle.validate_nle_file(
-⋮----
-premiere_validation = nle.validate_nle_file(
-⋮----
-kdenlive_validation = nle.validate_nle_file(
-⋮----
-resolve_root = ET.parse(resolve).getroot()
-⋮----
-premiere_root = ET.parse(premiere).getroot()
-⋮----
-video_items = premiere_root.findall(".//video/track/clipitem")
-audio_items = premiere_root.findall(".//audio/track/clipitem")
-⋮----
-kdenlive_root = ET.parse(kdenlive).getroot()
-⋮----
-def test_nle_hard_cut_has_no_audio_offset(tmp_path: Path) -> None
-⋮----
-plan = _plan("hard")
-⋮----
-validation = nle.validate_nle_file(
-⋮----
-path,  # type: ignore[arg-type]
-kind,  # type: ignore[arg-type]
-⋮----
-def test_nle_validator_rejects_wrong_clip_count(tmp_path: Path) -> None
-⋮----
-def test_pathurl_encodes_windows_drive_and_spaces() -> None
-⋮----
-def test_tools_are_registered() -> None
-⋮----
-tools = asyncio.run(mcp_server.mcp.get_tools())
-⋮----
-def test_check_flag_prints_json_and_exits_zero() -> None
-⋮----
-completed = subprocess.run(
-⋮----
-payload = json.loads(completed.stdout)
-⋮----
-def test_agents_md_is_compact_and_covers_flow() -> None
-⋮----
-path = Path(__file__).resolve().parents[1] / "AGENTS.md"
-text = path.read_text(encoding="utf-8")
-⋮----
-def test_tool_guard_returns_error_json(tmp_path: Path) -> None
-⋮----
-async def _call() -> dict
-⋮----
-result = await client.call_tool(
-⋮----
-data = asyncio.run(_call())
-⋮----
-def _make_speech_video(ffmpeg: str, path: Path) -> None
-⋮----
-audio_sources = [
-command = [
-filter_parts = []
-labels = []
-⋮----
-@pytest.mark.integration
-def test_e2e_four_tools_j_cut(tmp_path: Path, ffmpeg: str) -> None
-⋮----
-video = tmp_path / "entrada com espaços.mp4"
-⋮----
-work = tmp_path / "work"
-exports = tmp_path / "exports"
-⋮----
-async def _run() -> tuple[dict, dict, dict, dict, dict, dict]
-⋮----
-analyze = await client.call_tool(
-cached = await client.call_tool(
-page = await client.call_tool(
-transcript = await client.call_tool(
-plan = await client.call_tool(
-export = await client.call_tool(
-⋮----
-progress = json.loads((work / "progress.json").read_text(encoding="utf-8"))
-⋮----
-stem = "entrada com espaços"
-````
-
-## File: vf-cut/tests/test_phase5_setup_local.py
-````python
-SOURCE_AGENTS = Path(__file__).resolve().parents[1] / "AGENTS.md"
-⋮----
-target = tmp_path / "projeto com espaços"
-⋮----
-summary = setup_local.run(target, create=True, self_check=False)
-⋮----
-config_path = target / "opencode.json"
-raw = config_path.read_bytes()
-⋮----
-config = json.loads(raw.decode("utf-8"))
-⋮----
-vf_cut = config["mcp"]["vf-cut"]
-⋮----
-target = tmp_path / "projeto"
-⋮----
-config = json.loads(config_path.read_text(encoding="utf-8"))
-⋮----
-repo = tmp_path / "repo"
-⋮----
-config = json.loads(
-⋮----
-def test_preserve_bom_other_mcp_and_existing_agents(tmp_path: Path) -> None
-⋮----
-original = {
-original_bytes = b"\xef\xbb\xbf" + json.dumps(
-⋮----
-summary = setup_local.run(target, self_check=False)
-⋮----
-updated = json.loads((target / "opencode.json").read_text(encoding="utf-8"))
-⋮----
-guide = target / "VF_CUT_GUIDE.md"
-⋮----
-def test_missing_target_requires_create(tmp_path: Path) -> None
-⋮----
-target = tmp_path / "nao-existe"
-⋮----
-def test_refuses_global_config_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
-⋮----
-home = tmp_path / "home"
-⋮----
-global_dir = home / ".config" / "opencode"
-⋮----
-sentinel = global_dir / "sentinel.txt"
-⋮----
-before = sorted(path.name for path in global_dir.iterdir())
-⋮----
-after = sorted(path.name for path in global_dir.iterdir())
-⋮----
-def test_invalid_existing_json_fails_closed(tmp_path: Path) -> None
-⋮----
-def test_module_cli_registers_local_workspace(tmp_path: Path) -> None
-⋮----
-target = tmp_path / "cli"
-completed = subprocess.run(
-payload = json.loads(completed.stdout)
-⋮----
-def test_installer_bat_contains_required_steps() -> None
-⋮----
-bat = (Path(__file__).resolve().parents[1] / "instalar_vf_cut.bat").read_text(
-lowered = bat.lower()
-````
-
 ## File: vf-cut/tests/test_smoke.py
 ````python
 def test_version() -> None
@@ -8184,43 +7848,6 @@ result = asr.sample_clips_for_glossary(
 def test_sample_clips_for_glossary_without_speech() -> None
 ````
 
-## File: vf-cut/tests/test_v33_installers_and_cleanup.py
-````python
-ROOT = Path(__file__).resolve().parents[1]
-REPO_ROOT = ROOT.parent
-⋮----
-def test_installer_installs_only_the_engine() -> None
-⋮----
-text = (ROOT / "instalar_vf_cut.bat").read_text(encoding="utf-8")
-lowered = text.lower()
-⋮----
-def test_prepare_folder_handles_quoted_paths_with_spaces() -> None
-⋮----
-text = (ROOT / "preparar_pasta_vf_cut.bat").read_text(encoding="utf-8")
-⋮----
-def test_legacy_docs_acceptance_and_release_notes_are_gone() -> None
-⋮----
-removed_in_package = (
-⋮----
-old_specs = list(REPO_ROOT.glob("especificacao-vf-cut-v*.md"))
-old_plans = list(REPO_ROOT.glob("plano-implementacao-vf-cut-v*.md"))
-⋮----
-def test_pyproject_has_no_aligner_extra_or_qwen() -> None
-⋮----
-payload = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-raw = (ROOT / "pyproject.toml").read_text(encoding="utf-8").lower()
-⋮----
-optional = payload["project"].get("optional-dependencies", {})
-⋮----
-def test_source_has_no_dead_qwen_references() -> None
-⋮----
-text = path.read_text(encoding="utf-8").lower()
-⋮----
-def test_readme_documents_v33_and_both_installers() -> None
-⋮----
-text = (ROOT / "README.md").read_text(encoding="utf-8")
-````
-
 ## File: vf-cut/tests/test_v33_mechanics_and_trims.py
 ````python
 def _clip(clip_id: int, start: float, end: float) -> models.AtomicClip
@@ -8410,52 +8037,6 @@ clips = _sample_clips(2, duration=5.0, first_duration=5.0)
 clips = _sample_clips(1)
 ⋮----
 def _factory(model_size: str, *, device: str, compute_type: str)
-````
-
-## File: vf-cut/tests/test_v34_gate_guards_caches_and_bats.py
-````python
-def _clip() -> models.AtomicClip
-⋮----
-def _result(clip: models.AtomicClip) -> asr.ClipTranscriptionResult
-⋮----
-video = make_mp4("glossary.mp4", seconds=2.0, size="320x180")
-work = tmp_path / "work"
-clip = _clip()
-captured: dict[str, object] = {}
-⋮----
-def _transcribe(clips, audio, **kwargs)
-⋮----
-result = mcp_server._analyze_impl(
-⋮----
-manifest = (work / "manifest.json").read_text(encoding="utf-8")
-⋮----
-video = make_mp4("raw-cache.mp4", seconds=2.0, size="320x180")
-⋮----
-calls = 0
-⋮----
-def _detect(*args, **kwargs)
-⋮----
-video = make_mp4("raw-cache-invalidate.mp4", seconds=2.0, size="320x180")
-⋮----
-def test_plan_requires_trim_word_proofs(tmp_path: Path) -> None
-⋮----
-def test_installer_requires_both_ffmpeg_and_ffprobe() -> None
-⋮----
-root = Path(__file__).resolve().parents[1]
-text = (root / "instalar_vf_cut.bat").read_text(encoding="utf-8")
-nested = (
-⋮----
-def test_prepare_folder_strips_trailing_backslashes() -> None
-⋮----
-text = (root / "preparar_pasta_vf_cut.bat").read_text(
-⋮----
-def test_agents_documents_v34_trim_proof_and_retakes() -> None
-⋮----
-text = (root / "AGENTS.md").read_text(encoding="utf-8")
-⋮----
-def test_readme_documents_sample_cache_behavior() -> None
-⋮----
-text = (root / "README.md").read_text(encoding="utf-8")
 ````
 
 ## File: vf-cut/tests/test_v34_planner_bugs_and_trims.py
@@ -10027,183 +9608,6 @@ def fail_loader(model_id: str, device: str)
 def test_v41_unload_aligner_models_clears_cache() -> None
 ````
 
-## File: vf-cut/tests/test_v42_windows_ctc_and_editorial_fixes.py
-````python
-ROOT = Path(__file__).resolve().parents[1]
-⋮----
-def test_v42_version_and_cache_version() -> None
-⋮----
-def test_v42_aligner_source_has_no_autoprocessor_or_kenlm() -> None
-⋮----
-source = Path(aligner.__file__).read_text(encoding="utf-8")
-⋮----
-def test_v42_pyproject_has_no_pyctcdecode_or_kenlm() -> None
-⋮----
-raw = (ROOT / "pyproject.toml").read_text(encoding="utf-8").lower()
-⋮----
-calls: dict[str, object] = {}
-⋮----
-class FakeFeatureExtractor
-⋮----
-@classmethod
-        def from_pretrained(cls, model_id: str) -> str
-⋮----
-class FakeTokenizer
-⋮----
-class FakeProcessor
-⋮----
-class FakeModel
-⋮----
-def __init__(self) -> None
-⋮----
-def to(self, device: str)
-⋮----
-def eval(self)
-⋮----
-class FakeAutoModel
-⋮----
-@classmethod
-        def from_pretrained(cls, model_id: str) -> FakeModel
-⋮----
-class FakeAutoProcessor
-⋮----
-@classmethod
-        def from_pretrained(cls, model_id: str) -> object
-⋮----
-fake_transformers = types.ModuleType("transformers")
-⋮----
-target = tmp_path / "projeto"
-⋮----
-config = json.loads(
-⋮----
-config_path = target / "opencode.json"
-⋮----
-config = json.loads(config_path.read_text(encoding="utf-8"))
-vf_cut = config["mcp"]["vf-cut"]
-⋮----
-def test_v42_installer_sets_utf8_and_kills_mcp_before_sync() -> None
-⋮----
-text = (ROOT / "instalar_vf_cut.bat").read_text(encoding="utf-8")
-lowered = text.lower()
-⋮----
-def test_v42_installers_show_version_441() -> None
-⋮----
-text = (ROOT / name).read_text(encoding="utf-8")
-⋮----
-tokens = text.split()
-words = [
-⋮----
-def _gate(clips, rms_db_10ms=None)
-⋮----
-clip = models.AtomicClip(
-rms = np.full(200, -60.0, dtype=np.float64)
-⋮----
-def test_v42_aligned_tail_never_recuts_inside_kept_word() -> None
-⋮----
-legacy = planner._tail_protected_cut(
-fixed = planner._tail_protected_cut(
-⋮----
-def test_v42_aligned_tail_floor_without_audio() -> None
-⋮----
-def test_v42_apply_clip_trims_respects_aligned_floor() -> None
-⋮----
-def test_v42_group_coverage_uses_kept_union_within_90s() -> None
-⋮----
-group = [
-kept = [
-dropped_ids = {clip.clip_id for clip in group}
-⋮----
-warnings = planner._destructive_drop_warnings(
-⋮----
-def test_v42_coverage_window_default_is_90s() -> None
-⋮----
-near = _drop_clip(1, "palavra", start=80.0)
-far = _drop_clip(2, "palavra", start=100.0)
-⋮----
-def test_v42_long_aborted_clip_is_inviolable() -> None
-⋮----
-text = (
-clip = _drop_clip(76, text, flags=["ABORTED"])
-⋮----
-manual = planner._destructive_drop_warnings(
-confirmed = planner._destructive_drop_warnings(
-⋮----
-def test_v42_anaphoric_subject_guard_blocks_c77() -> None
-⋮----
-dropped = _drop_clip(77, "As empresas de IA,", start=0.0)
-kept = _drop_clip(78, "Elas chegaram no limite", start=2.0)
-⋮----
-def test_v42_anaphoric_subject_guard_ignores_known_subject() -> None
-⋮----
-previous = _drop_clip(
-dropped = _drop_clip(77, "As empresas de IA,", start=2.0)
-kept = _drop_clip(78, "Elas chegaram no limite", start=4.0)
-⋮----
-def test_v42_anaphoric_subject_guard_ignores_non_anaphoric_start() -> None
-⋮----
-kept = _drop_clip(78, "O mercado chegou no limite", start=2.0)
-⋮----
-def test_v42_anaphoric_subject_guard_ignores_repeated_content() -> None
-⋮----
-dropped = _drop_clip(99, "ele entende o treino", start=0.0)
-kept = _drop_clip(
-⋮----
-def test_v42_discourse_tag_echo_blocks_c40() -> None
-⋮----
-left = _drop_clip(
-right = _drop_clip(
-⋮----
-residuals = _gate([left, right])
-echo = next(
-⋮----
-def test_v42_discourse_tag_echo_ignores_c72_c73() -> None
-⋮----
-def test_v42_single_word_c3_still_drops_left() -> None
-⋮----
-left = _drop_clip(3, "Absurdo.", start=0.0)
-right = _drop_clip(4, "Absurdo, né gente?", start=2.0)
-⋮----
-def test_v42_short_exact_prefix_blocks_c56() -> None
-⋮----
-left = _drop_clip(56, "O que faz?", start=0.0)
-⋮----
-def test_v42_short_exact_prefix_blocks_que_e() -> None
-⋮----
-left = _drop_clip(41, "que é", start=0.0)
-right = _drop_clip(42, "que é isso", start=2.0)
-⋮----
-def test_v42_verify_short_prefix_blocks() -> None
-⋮----
-items = verify._junction_text_repetitions(
-⋮----
-def test_v42_verify_short_boundary_echo_blocks() -> None
-⋮----
-left = _drop_clip(41, "vai que é", start=0.0)
-⋮----
-def test_v42_content_overlap_14_24_blocks_c98_c101() -> None
-⋮----
-def test_v42_verify_content_overlap_14_24_blocks() -> None
-⋮----
-def test_v42_trailing_preposition_trims_last_word() -> None
-⋮----
-clip = _drop_clip(
-following = _drop_clip(32, "próximo passo", start=2.2)
-rms = np.full(600, -20.0, dtype=np.float64)
-⋮----
-residuals = _gate([clip, following], rms_db_10ms=rms)
-item = next(
-⋮----
-def test_v42_force_only_without_safe_valley() -> None
-⋮----
-action = {
-safe_rms = np.full(100, -20.0, dtype=np.float64)
-⋮----
-flat_rms = np.full(100, -20.0, dtype=np.float64)
-⋮----
-safe = planner._ensure_trim_force(
-flat = planner._ensure_trim_force(
-````
-
 ## File: vf-cut/tests/test_v43_refactor_and_polish.py
 ````python
 tokens = text.split()
@@ -10302,67 +9706,6 @@ union = planner._union_window_coverage(
 def test_v43_long_ellipsis_prefers_trim_tail() -> None
 ⋮----
 residuals = planner._aborted_clip_residuals([clip], set())
-````
-
-## File: vf-cut/tests/test_v44_bridge_contract.py
-````python
-tokens = text.split()
-step = (end_sec - start_sec) / max(1, len(tokens))
-words = [
-⋮----
-def _fake_media(tmp_path: Path) -> models.MediaInfo
-⋮----
-source = tmp_path / "source.mp4"
-⋮----
-payload = {
-⋮----
-info = media.probe_media(source)
-clips = [
-work = tmp_path / f"work_{source.stem}"
-⋮----
-plan = planner.build_cut_plan(
-⋮----
-info = _fake_media(tmp_path)
-⋮----
-plan = planner.build_plan(
-⋮----
-transcript = planner_reports.build_edited_transcript(plan, clips)
-⋮----
-source = make_mp4("dry.mp4", seconds=1.0)
-⋮----
-work = tmp_path / "work_dry"
-⋮----
-source = make_mp4("source.mp4", seconds=1.0)
-⋮----
-output = tmp_path / "exports"
-payload = mcp_server._export_impl(
-⋮----
-preview = next(
-mp4_path = Path(str(preview["path"])).resolve()
-transcript_path = Path(
-job_path = Path(str(payload["job_state_path"]))
-⋮----
-transcript = read_json_model(transcript_path, EditedTranscript)
-⋮----
-job = read_json_model(job_path, JobState)
-⋮----
-html_path = tmp_path / "transcript_check.html"
-result = build_transcript_check_html(
-text = result.read_text(encoding="utf-8")
-⋮----
-source_a = make_mp4("a.mp4", seconds=1.2)
-source_b = make_mp4("b.mp4", seconds=1.0)
-⋮----
-shared_output = tmp_path / "shared"
-⋮----
-def export(work: Path) -> dict[str, object]
-⋮----
-payloads = list(executor.map(export, [work_a, work_b]))
-⋮----
-transcript_paths = {
-job_paths = {
-⋮----
-transcript = read_json_model(
 ````
 
 ## File: vf-cut/tests/test_v44_concurrency_and_verify_safety.py
@@ -10602,156 +9945,6 @@ Padrão do usuário: `aggressiveness="tight"`, `cut_mode="hard"`; Retakes: remov
 - Ao terminar, mostre `profile_used`, flags, gate, `applied_trims`, `long_silent_gaps`, `verify_summary`, avisos e saídas.
 ````
 
-## File: vf-cut/instalar_vf_cut.bat
-````batch
-@echo off
-setlocal enabledelayedexpansion
-chcp 65001 >nul
-cd /d "%~dp0"
-set "PYTHONUTF8=1"
-set "PYTHONIOENCODING=utf-8"
-
-echo ============================================
-echo  vf-cut v4.4.1 - instalador do motor
-echo ============================================
-
-where uv >nul 2>nul
-if errorlevel 1 (
-    echo [1/5] uv nao encontrado. Instalando...
-    powershell -NoProfile -ExecutionPolicy ByPass -Command "irm https://astral.sh/uv/install.ps1 | iex"
-    if errorlevel 1 (
-        echo ERRO: falha ao instalar o uv.
-        pause
-        exit /b 1
-    )
-    set "PATH=!USERPROFILE!\.local\bin;!PATH!"
-    where uv >nul 2>nul
-    if errorlevel 1 (
-        echo ERRO: uv foi instalado, mas nao esta no PATH desta sessao.
-        echo Feche e abra este instalador novamente.
-        pause
-        exit /b 1
-    )
-) else (
-    echo [1/5] uv encontrado.
-)
-
-echo [2/5] Encerrando MCP antigo e sincronizando dependencias...
-taskkill /F /IM vf-cut-mcp.exe >nul 2>nul
-uv sync --extra align
-if errorlevel 1 (
-    echo ERRO: uv sync --extra align falhou.
-    echo Verifique rede e espaco em disco.
-    pause
-    exit /b 1
-)
-
-where ffmpeg >nul 2>nul
-if not errorlevel 1 (
-    where ffprobe >nul 2>nul
-    if not errorlevel 1 goto :ffmpeg_ready
-)
-
-echo [3/5] FFmpeg/ffprobe nao encontrados. Tentando instalar com winget...
-where winget >nul 2>nul
-if errorlevel 1 (
-    echo ERRO: winget indisponivel.
-    echo Instale manualmente com: winget install Gyan.FFmpeg
-    pause
-    exit /b 1
-)
-winget install Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements --silent
-if errorlevel 1 (
-    echo ERRO: winget nao conseguiu instalar o FFmpeg.
-    echo Instale manualmente com: winget install Gyan.FFmpeg
-    pause
-    exit /b 1
-)
-set "PATH=!LOCALAPPDATA!\Microsoft\WinGet\Links;!PATH!"
-where ffmpeg >nul 2>nul
-if errorlevel 1 (
-    echo FFmpeg foi instalado, mas nao esta no PATH desta sessao.
-    echo Feche e abra este instalador novamente.
-    pause
-    exit /b 1
-)
-where ffprobe >nul 2>nul
-if errorlevel 1 (
-    echo ffprobe nao encontrado apos instalar o FFmpeg.
-    pause
-    exit /b 1
-)
-
-:ffmpeg_ready
-echo [3/5] FFmpeg e ffprobe encontrados.
-
-echo [4/5] Validando o motor com vf-cut health...
-uv run --extra align vf-cut health
-if errorlevel 1 (
-    echo ERRO: o health check do vf-cut falhou.
-    pause
-    exit /b 1
-)
-
-echo [5/5] Motor instalado.
-echo.
-echo Para preparar uma pasta de edicao, execute:
-echo   preparar_pasta_vf_cut.bat "C:\Caminho\Da\Sua\Pasta"
-echo.
-pause
-endlocal
-exit /b 0
-````
-
-## File: vf-cut/preparar_pasta_vf_cut.bat
-````batch
-@echo off
-setlocal enabledelayedexpansion
-chcp 65001 >nul
-cd /d "%~dp0"
-
-echo ============================================
-echo  vf-cut v4.4.1 - preparar pasta de edicao
-echo ============================================
-
-where uv >nul 2>nul
-if errorlevel 1 (
-    echo ERRO: uv nao encontrado. Rode instalar_vf_cut.bat primeiro.
-    pause
-    exit /b 1
-)
-
-set "TARGET_DIR=%~1"
-if not defined TARGET_DIR (
-    set /p "TARGET_DIR=Digite o caminho completo da pasta de edicao: "
-)
-if not defined TARGET_DIR (
-    echo ERRO: caminho da pasta de edicao vazio.
-    pause
-    exit /b 1
-)
-set "TARGET_DIR=%TARGET_DIR:"=%"
-:strip_slash
-if "%TARGET_DIR:~-1%"=="\" if not "%TARGET_DIR:~-2%"==":\" (
-    set "TARGET_DIR=%TARGET_DIR:~0,-1%"
-    goto :strip_slash
-)
-
-echo Registrando o MCP em "%TARGET_DIR%\opencode.json"...
-uv run --extra align python -m vf_cut.setup_local "%TARGET_DIR%" --create
-if errorlevel 1 (
-    echo ERRO: o registro local falhou.
-    pause
-    exit /b 1
-)
-
-echo Concluido.
-echo Abra o OpenCode dentro de "%TARGET_DIR%" e reinicie a sessao.
-pause
-endlocal
-exit /b 0
-````
-
 ## File: vf-cut/pyproject.toml
 ````toml
 [build-system]
@@ -10834,6 +10027,2521 @@ select = ["E", "F", "I", "UP", "B"]
 known-first-party = ["vf_cut"]
 ````
 
+## File: instalar_vf_studio.bat
+````batch
+@echo off
+setlocal enabledelayedexpansion
+chcp 65001 >nul
+cd /d "%~dp0"
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+
+echo ============================================
+echo  vf-studio v1.3.0 - instalador unificado
+echo ============================================
+
+where uv >nul 2>nul
+if errorlevel 1 (
+    echo [1/5] uv nao encontrado. Instalando...
+    powershell -NoProfile -ExecutionPolicy ByPass -Command "irm https://astral.sh/uv/install.ps1 | iex"
+    if errorlevel 1 (
+        echo ERRO: falha ao instalar o uv.
+        pause
+        exit /b 1
+    )
+    set "PATH=!USERPROFILE!\.local\bin;!PATH!"
+    where uv >nul 2>nul
+    if errorlevel 1 (
+        echo ERRO: uv foi instalado, mas nao esta no PATH desta sessao.
+        echo Feche e abra este instalador novamente.
+        pause
+        exit /b 1
+    )
+) else (
+    echo [1/5] uv encontrado.
+)
+
+echo [2/5] Encerrando MCPs antigos...
+taskkill /F /IM vf-cut-mcp.exe >nul 2>nul
+taskkill /F /IM vf-captions-mcp.exe >nul 2>nul
+
+where ffmpeg >nul 2>nul
+if not errorlevel 1 (
+    where ffprobe >nul 2>nul
+    if not errorlevel 1 goto :ffmpeg_ready
+)
+
+echo [3/5] FFmpeg/ffprobe nao encontrados. Tentando instalar com winget...
+where winget >nul 2>nul
+if errorlevel 1 (
+    echo ERRO: winget indisponivel.
+    echo Instale manualmente com: winget install Gyan.FFmpeg
+    pause
+    exit /b 1
+)
+winget install Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements --silent
+if errorlevel 1 (
+    echo ERRO: winget nao conseguiu instalar o FFmpeg.
+    echo Instale manualmente com: winget install Gyan.FFmpeg
+    pause
+    exit /b 1
+)
+set "PATH=!LOCALAPPDATA!\Microsoft\WinGet\Links;!PATH!"
+where ffmpeg >nul 2>nul
+if errorlevel 1 (
+    echo FFmpeg foi instalado, mas nao esta no PATH desta sessao.
+    echo Feche e abra este instalador novamente.
+    pause
+    exit /b 1
+)
+where ffprobe >nul 2>nul
+if errorlevel 1 (
+    echo ffprobe nao encontrado apos instalar o FFmpeg.
+    pause
+    exit /b 1
+)
+
+:ffmpeg_ready
+echo [3/5] FFmpeg e ffprobe encontrados.
+
+echo [4/5] Sincronizando vf-core, vf-cut e vf-captions...
+uv run --no-project python "%~dp0tools\vf_studio_setup.py" install
+if errorlevel 1 (
+    echo ERRO: a instalacao unificada falhou.
+    pause
+    exit /b 1
+)
+
+echo [5/5] Workspace instalado e TesteRapido configurado.
+echo.
+echo Para preparar outra pasta de edicao, execute:
+echo   preparar_pasta_vf_studio.bat "C:\Caminho\Da\Sua\Pasta"
+echo.
+pause
+endlocal
+exit /b 0
+````
+
+## File: mcp_registry.json
+````json
+{
+  "schema_version": 1,
+  "packages": [
+    {
+      "name": "vf-core",
+      "path": "vf-core",
+      "extras": ["asr"],
+      "health_entry": "vf-core"
+    },
+    {
+      "name": "vf-cut",
+      "path": "vf-cut",
+      "extras": ["align"],
+      "health_entry": "vf-cut"
+    },
+    {
+      "name": "vf-captions",
+      "path": "vf-captions",
+      "extras": ["asr"],
+      "health_entry": "vf-captions"
+    }
+  ],
+  "mcps": [
+    {
+      "name": "vf-cut",
+      "project": "vf-cut",
+      "extras": ["align"],
+      "entry": "vf-cut-mcp",
+      "guide": "vf-cut/AGENTS.md"
+    },
+    {
+      "name": "vf-captions",
+      "project": "vf-captions",
+      "extras": ["asr"],
+      "entry": "vf-captions-mcp",
+      "guide": "vf-captions/AGENTS.md"
+    }
+  ]
+}
+````
+
+## File: PLAN-2b-vf-captions.md
+````markdown
+## TL;DR
+
+* **Objetivo:** Evoluir o workspace `vf-studio` (`vf-core` + `vf-cut`) para operar 100% em **modo `2b` Kdenlive-first sem MP4 intermediário** (clipes brutos recortados em V1/A1 + compilador cumulativo `envelope.py` + `AVSplit` 0-based) e implementar o novo pacote irmão **`vf-captions` v1.0** (legendas karaoke `.ass` seletivas 16:9/9:16 nativas do Kdenlive 26.08.2, MCP + CLI + instaladores locais).
+
+
+* **Plano:** 5 fases em ordem sequencial (`Fase 1` -> `Fase 5`).
+* **Critério global de pronto:** `ruff check src tests` e `pytest -q` com exit code `0` e `0 failed` nos três pacotes (`vf-core`, `vf-cut`, `vf-captions`), sem geração automática de `.mp4` no fluxo normal, com provas reais via `melt.exe` nos testes automatizados.
+
+## Protocolo de Execução (OpenCode | DeepSeek V4.1 Flash 1017)
+
+* Execute 1 fase por sessão limpa, respeitando estritamente a ordem numérica (`Fase 1` -> `Fase 5`).
+* Leia SOMENTE os arquivos listados em `LER` e `EDITAR` da fase atual antes de editar.
+* **Proibido:** tocar arquivos fora da lista; truncar código (`...`, `TODO`, `pass`, placeholders); silenciar exceções; desativar, pular ou enfraquecer testes/linters; adicionar dependências não listadas; implementar qualquer síntese procedural de áudio/SFX/música; mockar `ffmpeg`/`ffprobe`/`melt` nos testes de mídia; escrever o nome proibido de flag NVENC com underscore em qualquer arquivo sob `src/`; tocar no `opencode.json` global (`~/.config/opencode/` ou `%APPDATA%\opencode`); criar abstrações fora do especificado.
+* **Qualidade obrigatória no escopo tocado:** funções curtas e coesas, *early returns*, DRY, tipagem estrita, remoção de código morto e imports não usados.
+* **Circuit Breaker:** Execute a validação exata ao final da fase. Em falha, faça no máximo 2 tentativas de correção focada. Persistindo o erro, PARE imediatamente e retorne: arquivo, linha, causa provável e output bruto do erro.
+
+## Fase 1: `vf-core` — Fix `AVSplit` 0-based, `BaseTimeline`, `envelope.py` e Limpeza [P0]
+
+### TL;DR
+
+Corrige os índices `AVSplit` de `1`-based para `0`-based em `vf-core/src/vf_core/kdenlive.py`, adiciona `BaseTimeline` e o compilador cumulativo de Pasta-Envelope (`envelope.py`) suportando trilhas cortadas (`2b`, sem MP4 intermediário) e `.mp4` avulso (`2C`), e remove duplicatas obsoletas de testes/docs.
+
+**Arquivos:**
+
+| Ação | Caminho | Motivo / Delta |
+| --- | --- | --- |
+| LER | `vf-core/src/vf_core/kdenlive.py` | Inspecionar construção de `groups` (`AVSplit`), `KdenliveProjectSpec`, `compile_kdenlive_project` |
+| LER | `vf-core/src/vf_core/contracts.py` | Inspecionar `JobState`, `StageManifest`, `AssetEntry`, `write_json_atomic`, `read_json_model` |
+| LER | `vf-core/src/vf_core/ffmpeg.py` | Usar `probe_media` no fallback `.mp4` avulso |
+| LER | `vf-core/tests/test_core_phase1_media.py` | Conferir cobertura antes de remover duplicata |
+| LER | `vf-core/tests/test_phase1_core_media.py` | Verificar se há algum teste único a migrar antes de remover |
+| LER | `vf-core/tests/test_core_phase2_kdenlive_and_melt.py` | Conferir asserções atuais de `groups` (`AVSplit`) |
+| LER | `vf-core/tests/test_core_phase3_transcript_review_cli.py` | Conferir cobertura antes de remover duplicata |
+| LER | `vf-core/tests/test_phase2_transcript_and_review.py` | Verificar se há algum teste único a migrar antes de remover |
+| EDITAR | `vf-core/src/vf_core/contracts.py` | Adicionar `base_timeline_path: str = ""` em `JobState` |
+| EDITAR | `vf-core/src/vf_core/kdenlive.py` | Corrigir `track_index` de `AVSplit` para `0`-based (mantendo `b_track` `1`-based nas `<transition>`) |
+| CRIAR | `vf-core/src/vf_core/envelope.py` | `BaseTimeline`, `base_timeline_from_video`, `upsert_stage_manifest`, `compile_envelope_kdenlive` |
+| EDITAR | `vf-core/src/vf_core/__init__.py` | Reexportar `BaseTimeline`, `base_timeline_from_video`, `upsert_stage_manifest`, `compile_envelope_kdenlive` |
+| EDITAR | `vf-core/tests/test_core_phase2_kdenlive_and_melt.py` | Atualizar/travar asserção `AVSplit` 0-based (`"0:<frame>:-1"` áudio e `"1:<frame>:-1"` vídeo) |
+| CRIAR | `vf-core/tests/test_core_phase4_envelope.py` | Testes de `BaseTimeline` multi-clipe (sem MP4 intermediário), fallback `.mp4` avulso, mesclagem de manifestos (`captions`, `broll`, `audio`) e preservação de estágios |
+| REMOVER | `vf-core/tests/test_phase1_core_media.py` | Duplicata integral de `test_core_phase1_media.py` (migrar antes qualquer caso único se existir) |
+| REMOVER | `vf-core/tests/test_phase2_transcript_and_review.py` | Duplicata integral de `test_core_phase3_transcript_review_cli.py` (migrar antes qualquer caso único se existir) |
+| REMOVER | `PLAN.md` | Plano legado de layout pacote único na raiz, divergente do layout `vf-core/` + `vf-cut/` |
+| NÃO TOCAR | `vf-cut/*` | Alterações no `vf-cut` ficam isoladas na Fase 2 |
+
+**Contratos e Invariantes:**
+
+* **`AVSplit` 0-based em `vf-core/src/vf_core/kdenlive.py`:** No `Sequence Tractor`, `kdenlive:sequenceproperties.groups` referencia trilhas com índice `0`-based na ordem das trilhas ordenadas (`0..A-1` para trilhas de áudio, `A..A+V-1` para trilhas de vídeo), ex.: com 1 áudio + 1 vídeo, `"0:<timeline_in>:-1"` (áudio) e `"1:<timeline_in>:-1"` (vídeo). As `<transition>` mantêm `a_track="0"` (`black_track`) e `b_track="1".."A+V"`.
+
+
+* **`JobState` (`vf-core/src/vf_core/contracts.py`):** adicionar campo retrocompatível `base_timeline_path: str = ""` (mantendo `extra="forbid"`).
+* **`vf-core/src/vf_core/envelope.py`:**
+* `BaseTimeline(BaseModel)` (`ConfigDict(extra="forbid")`): `schema_version: Literal[1] = 1`, `source_video: str = Field(min_length=1)`, `edited_duration_sec: float = Field(ge=0.0)`, `profile: KdenliveProfile`, `assets: list[KdenliveAsset]`, `tracks: list[KdenliveTrackSpec]`.
+* `base_timeline_from_video(video_path: Path) -> BaseTimeline`: executa `probe_media(video_path)`, falha fail-closed com `CoreMediaError(code="invalid_video")` se `not probe.has_video or probe.total_frames <= 0`, e monta `BaseTimeline` com 1 asset e trilhas `A1` (se `probe.has_audio`, senão trilha `A1` vazia para cumprir invariante de `KdenliveProjectSpec`) + `V1` com 1 clipe integral `[0, total_frames)`.
+* `upsert_stage_manifest(job_state_path: Path, manifest: StageManifest, manifest_path: Path, *, kdenlive_path: Path | None = None) -> JobState`: grava `manifest` atomicamente em `manifest_path`, lê `JobState`, adiciona `manifest.stage` em `completed_stages` sem duplicatas, registra `manifests[manifest.stage] = str(manifest_path.resolve())`, atualiza `kdenlive_path` se informado (preservando `source_video`, `base_video`, `base_timeline_path`, `edited_transcript_path` e todos os outros manifestos), e grava `JobState` atomicamente.
+* `compile_envelope_kdenlive(job_state_path: Path, output_kdenlive_path: Path, *, sequence_name: str = "Sequence 1", use_relative_inside_root: bool = False) -> Path`:
+1. Lê `JobState` em `job_state_path`.
+2. Carrega `BaseTimeline` de `job_state.base_timeline_path` quando preenchido (modo `2b`: mantém todos os clipes individuais do vídeo bruto em `V1`/`A1`, sem exigir `base_video` `.mp4`); se `base_timeline_path` for vazio, usa `base_timeline_from_video(Path(job_state.base_video or job_state.source_video))`.
+3. Lê cada `StageManifest` listado em `job_state.manifests` (ignorando assets com `approved is False`, falhando fail-closed com `FileNotFoundError("manifest_missing")` se o caminho listado em `job_state.manifests` não existir):
+* `stage == "captions"`: seleciona o `AssetEntry` com `kind == "subtitle"` e extensão `.ass` como `subtitle_ass_path`.
+* `stage in {"broll", "motion"}`: adiciona novos `KdenliveAsset` (`video` ou `image`) + clipes em trilhas de vídeo adicionais ordenadas por `z_hint` (`V2`, `V3`, ...), aplicando `meta.get("transform_keyframes")` e fades se presentes.
+* `stage == "audio"`: adiciona novos `KdenliveAsset` (`audio`) + clipes em trilhas de áudio adicionais (`A2`, `A3`, ...) aplicando `meta.get("volume_keyframes")` e fades se presentes.
+
+
+4. Compila atomicamente via `compile_kdenlive_project(spec, output_kdenlive_path, use_relative_inside_root=use_relative_inside_root)`.
+
+
+
+
+
+**Passos (ordem estrita):**
+
+1. Ler os 8 arquivos listados em `LER`; se `test_phase1_core_media.py` ou `test_phase2_transcript_and_review.py` tiver algum teste único ausente nos equivalentes `test_core_phase*`, migrar esse teste antes da remoção.
+2. Editar `vf-core/src/vf_core/contracts.py` adicionando `base_timeline_path: str = ""` em `JobState`.
+3. Editar `vf-core/src/vf_core/kdenlive.py` corrigindo o índice `AVSplit` para `0`-based.
+4. Criar `vf-core/src/vf_core/envelope.py` e atualizar `vf-core/src/vf_core/__init__.py`.
+5. Remover `vf-core/tests/test_phase1_core_media.py`, `vf-core/tests/test_phase2_transcript_and_review.py` e `PLAN.md`.
+6. Atualizar `vf-core/tests/test_core_phase2_kdenlive_and_melt.py` (travar `AVSplit` 0-based) e criar `vf-core/tests/test_core_phase4_envelope.py` validando: modo `2b` com `BaseTimeline` de 2 cortes e `base_video=""` + manifesto `captions` gerando `.kdenlive` v1.1 válido; modo `.mp4` avulso com `base_timeline_path=""`; `upsert_stage_manifest` preservando estágios prévios (`cut`, `broll`) ao adicionar `captions`; rejeição de `manifest_missing` e assets `approved=False` ignorados.
+
+**Edge Cases e Erros Previstos:**
+
+* `JobState` com `base_timeline_path=""` e `base_video=""` apontando para `source_video` inexistente -> `FileNotFoundError` / `CoreMediaError` fail-closed.
+* `StageManifest` de `captions` com `assets=[]` -> compila `.kdenlive` válido com `subtitle_ass_path=""`.
+* Dois `AssetEntry` no mesmo `z_hint` com tempos sobrepostos -> alocar automaticamente em nova trilha de vídeo superior ou falhar com `kdenlive_track_overlap` somente quando na mesma trilha explícita.
+* Isolamento AST: `vf-core` continua com `0` imports de `vf_cut`.
+
+**Validação (PASS/FAIL):**
+
+* **Comando:** `cd vf-core && uv sync --group dev && uv run ruff check src tests && uv run pytest -q`
+* **PASS:** Exit code `0`, `All checks passed!` no `ruff` e `0 failed` em toda a suíte `vf-core`.
+
+## Fase 2: Ponte `2b` Sem MP4 no `vf-cut` (`base_timeline.json` + `job_state.json`) [P0]
+
+### TL;DR
+
+Refatora `vf-cut/src/vf_cut/nle.py` para expor `build_kdenlive_spec()` e `build_base_timeline()` sem duplicação (DRY) e atualiza `mcp_server.py` para emitir `<stem>_base_timeline.json`, `<stem>_edited_transcript.json` e `<stem>_job_state.json` em `output_dir` mesmo quando `cut_export` rodar apenas `targets=["kdenlive"]` (sem gerar `.mp4`).
+
+**Arquivos:**
+
+| Ação | Caminho | Motivo / Delta |
+| --- | --- | --- |
+| LER | `vf-core/src/vf_core/envelope.py` | Usar `BaseTimeline` e `compile_envelope_kdenlive` |
+| LER | `vf-cut/src/vf_cut/nle.py` | Extrair `build_kdenlive_spec` e `build_base_timeline` (DRY) |
+| LER | `vf-cut/src/vf_cut/mcp_server.py` | Inspecionar `_bridge_export_artifacts` e `_export_impl` |
+| LER | `vf-cut/tests/test_v44_bridge_and_kdenlive26.py` | Verificar testes existentes de ponte e `AVSplit` |
+| LER | `vf-cut/tests/test_v44_bridge_contract.py` | Verificar se há algum teste único antes de consolidar duplicata |
+| LER | `vf-cut/tests/test_phase4_nle_and_mcp.py` | Conferir asserções de Kdenlive |
+| EDITAR | `vf-cut/src/vf_cut/nle.py` | Adicionar `build_kdenlive_spec(plan)` e `build_base_timeline(plan)` usados por `write_kdenlive()` |
+| EDITAR | `vf-cut/src/vf_cut/mcp_server.py` | Em `_bridge_export_artifacts()`, emitir `base_timeline.json`, `edited_transcript.json` e `job_state.json` em `output_dir` e `work/` mesmo sem alvo MP4 (`targets=["kdenlive"]` ou `["kdenlive", "recut"]`) |
+| EDITAR | `vf-cut/tests/test_v44_bridge_and_kdenlive26.py` | Atualizar asserção `AVSplit` 0-based e adicionar teste E2E `2b` (`targets=["kdenlive"]` sem MP4 -> `job_state.json` + `base_timeline.json` -> recompilação por `vf_core.envelope.compile_envelope_kdenlive` + render real via `melt.exe`) |
+| REMOVER | `vf-cut/tests/test_v44_bridge_contract.py` | Consolidar qualquer teste único em `test_v44_bridge_and_kdenlive26.py` para eliminar duplicação |
+| NÃO TOCAR | `vf-cut/src/vf_cut/{asr,aligner,clips,acoustic,verify,render,recut,planner,planner_trims,planner_gates,planner_build,planner_reports,setup_local}.py` | Motor de decupagem, render e Recut preservados intactos |
+| NÃO TOCAR | `vf-cut/AGENTS.md`, `vf-cut/README.md`, `vf-cut/*.bat` | Protegidos por testes contratuais v3.3/v4.2 |
+
+**Contratos e Invariantes:**
+
+* `vf_cut.nle.build_kdenlive_spec(plan: CutPlan) -> KdenliveProjectSpec`: constrói `KdenliveProjectSpec` com `profile` real do vídeo, asset `source` absoluto e trilhas `A1` + `V1` (reaproveitando `_kdenlive_audio_clips` e `_kdenlive_video_clips`). `write_kdenlive(plan, output_path)` apenas delega para `compile_kdenlive_project(build_kdenlive_spec(plan), Path(output_path), use_relative_inside_root=False)`.
+* `vf_cut.nle.build_base_timeline(plan: CutPlan) -> BaseTimeline`: deriva de `build_kdenlive_spec(plan)` com `source_video=str(Path(plan.source_path).expanduser().resolve())` e `edited_duration_sec=plan.edited_duration_sec`.
+* `_bridge_export_artifacts()` em `vf-cut/src/vf_cut/mcp_server.py`:
+* Determina o prefixo seguro por vídeo (sem colisão em exports concorrentes no mesmo `output_dir`): se existir `primary` MP4 (`final` ou `preview`), usa `primary_path.stem`; senão, se existir alvo `kdenlive` com `ok == True`, usa `Path(kdenlive["path"]).stem`; senão usa `Path(plan.source_path).stem`.
+* Quando `(work / "edited_transcript.json").is_file()`:
+* Grava `work / "base_timeline.json"` e `output / f"{artifact_stem}_base_timeline.json"` via `write_json_atomic(build_base_timeline(plan))`;
+* Grava `output / f"{artifact_stem}_edited_transcript.json"` (atualizando `edited_video` se houver `primary` MP4, ou mantendo `edited_video=""` quando não houver MP4);
+* Grava `work / "job_state.json"` e `output / f"{artifact_stem}_job_state.json"` com `completed_stages=["cut"]`, `source_video`, `base_video` (`""` quando sem MP4), `base_timeline_path`, `edited_transcript_path` e `kdenlive_path`;
+* Retorna no payload de `_export_impl` as chaves `"edited_transcript_path"`, `"base_timeline_path"` e `"job_state_path"` (mantendo 100% das chaves já existentes).
+
+
+
+
+
+**Passos (ordem estrita):**
+
+1. Ler os 6 arquivos listados em `LER`; migrar qualquer teste único de `test_v44_bridge_contract.py` para `test_v44_bridge_and_kdenlive26.py`.
+2. Editar `vf-cut/src/vf_cut/nle.py` adicionando `build_kdenlive_spec()` e `build_base_timeline()`.
+3. Editar `vf-cut/src/vf_cut/mcp_server.py` atualizando `_bridge_export_artifacts()` para o modo `2b` sem MP4.
+4. Remover `vf-cut/tests/test_v44_bridge_contract.py` e atualizar `vf-cut/tests/test_v44_bridge_and_kdenlive26.py` cobrindo:
+* `AVSplit` 0-based (`"0:..."` e `"1:..."`);
+* `cut_export(..., targets=["kdenlive"])` sem gerar nenhum `.mp4` em `output_dir`, confirmando existência e validade de `<stem>_base_timeline.json`, `<stem>_edited_transcript.json` e `<stem>_job_state.json` com `base_video == ""`;
+* Recompilação desse `job_state.json` via `vf_core.envelope.compile_envelope_kdenlive()` + render real via `melt.exe` confirmando duração editada correta;
+* Exports concorrentes no mesmo `output_dir` (com MP4 e apenas `targets=["kdenlive"]`) sem colisão de arquivos.
+
+
+
+**Edge Cases e Erros Previstos:**
+
+* `cut_export(targets=["recut"])` sem `kdenlive` nem MP4 -> ainda grava `base_timeline.json` e `job_state.json` válidos sem falhar.
+* `cut_export(dry_run=True)` -> não grava `base_timeline.json`, `edited_transcript.json` nem `job_state.json`.
+* `test_v44_concurrency_and_verify_safety.py`, `test_v15_recut_payload.py` e `test_phase4_nle_and_mcp.py` -> devem continuar 100% verdes.
+
+**Validação (PASS/FAIL):**
+
+* **Comando:** `cd vf-cut && uv sync --extra align && uv run ruff check src tests && uv run pytest -q`
+* **PASS:** Exit code `0`, `All checks passed!` no `ruff` e `0 failed` em 100% da suíte `vf-cut`.
+
+## Fase 3: Criar `vf-captions` v1.0 — Pacote, Presets 16:9 / 9:16 e Motor Karaoke `.ass` [P0]
+
+### TL;DR
+
+Cria o pacote irmão `vf-captions/` (conectado ao `../vf-core` editável), seus contratos Pydantic, os 6 presets 16:9/9:16 com fontes nativas Windows, o chunker seletivo por faixas de tempo (`ranges`) e o escritor `.ass` no formato exato do Kdenlive 26.08.2 (`[Kdenlive Extradata]`) + `.srt`.
+
+**Arquivos:**
+
+| Ação | Caminho | Motivo / Delta |
+| --- | --- | --- |
+| LER | `vf-core/src/vf_core/contracts.py` | Alinhar campos exatos de `EditedTranscript`, `EditedSentence`, `EditedWord` |
+| LER | `vf-core/pyproject.toml` | Espelhar configuração `hatchling`, `ruff` e `pytest` do workspace |
+| CRIAR | `vf-captions/pyproject.toml` | Pacote `vf-captions` (`vf-core` editável `../vf-core`, `fastmcp>=2.12,<3`, `numpy>=1.26`, `pydantic>=2.8`; extra `asr = ["vf-core[asr]"]`; dev `pytest`, `ruff`) |
+| CRIAR | `vf-captions/src/vf_captions/__init__.py` | Exportar `__version__ = "1.0.0"` |
+| CRIAR | `vf-captions/src/vf_captions/models.py` | Schemas `ConfigDict(extra="forbid")`: `CaptionRange`, `CaptionWordTiming`, `CaptionChunk`, `CaptionPlan`, `CaptionGenerateResult` |
+| CRIAR | `vf-captions/src/vf_captions/presets.py` | 6 presets (3 horizontal 16:9, 3 vertical 9:16 com safe zone `margin_v=420`), checagem de fontes instaladas no SO e `resolve_preset("auto", w, h)` |
+| CRIAR | `vf-captions/src/vf_captions/chunker.py` | Filtro seletivo de `ranges` + agrupamento em `list[CaptionChunk]` com normalização monotônica |
+| CRIAR | `vf-captions/src/vf_captions/ass_writer.py` | Escritor `.ass` nativo do Kdenlive 26.08.2 (`[Kdenlive Extradata]`, `active_word` e `karaoke_fill`) + `.srt` + `validate_ass_file()` |
+| CRIAR | `vf-captions/tests/test_captions_phase1_ass.py` | Testes de modelos, presets, isolamento AST (`0` imports de `vf_cut`), seletividade de `ranges`, modos `active_word`/`karaoke_fill`, acentos PT-BR, escape ASS e fail-closed |
+| NÃO TOCAR | `vf-core/*`, `vf-cut/*` | Pacotes irmãos congelados nesta fase |
+
+**Contratos e Invariantes:**
+
+* **Isolamento AST:** `vf-captions/src/vf_captions/` importa apenas stdlib, `pydantic`, `numpy`, `fastmcp` e `vf_core` (`0` imports de `vf_cut`).
+* **Scripts em `vf-captions/pyproject.toml`:** `vf-captions = "vf_captions.cli:main"` e `vf-captions-mcp = "vf_captions.mcp_server:main"` (criados na Fase 5).
+* **`presets.py`** — 6 presets com cores ASS `&HAABBGGRR` validadas por regex `^&H[0-9A-Fa-f]{8}$` e fontes padrão presentes no Windows (`Arial` / `Segoe UI` / `Impact`):
+* 16:9 (`1920x1080`, `alignment=2`, `margin_v=76`, `margin_l=140`, `margin_r=140`):
+* `yt_clean`: `Arial`, `font_size=56`, `bold=False`, `uppercase=False`, primária `&H00FFFFFF`, ativa `&H0000D7FF`, `border_style=1`, `outline=2.5`, `shadow=1.0`, `max_words_per_line=6`, `max_lines=2`, `max_chars_per_line=42`.
+* `yt_bold_karaoke`: `Arial`, `font_size=66`, `bold=True`, `uppercase=True`, primária `&H00FFFFFF`, ativa `&H0000E5FF`, `border_style=1`, `outline=3.5`, `shadow=1.5`, `max_words_per_line=4`, `max_lines=1`, `max_chars_per_line=26`.
+* `yt_minimal_box`: `Segoe UI`, `font_size=52`, `bold=False`, `uppercase=False`, primária `&H00FFFFFF`, ativa `&H0000D7FF`, `back_ass_color=&H80000000`, `border_style=3`, `outline=6.0`, `shadow=0.0`, `max_words_per_line=6`, `max_lines=2`, `max_chars_per_line=42`.
+
+
+* 9:16 (`1080x1920`, `alignment=2`, `margin_v=420`, `margin_l=90`, `margin_r=90`):
+* `short_opus_yellow`: `Arial`, `font_size=84`, `bold=True`, `uppercase=True`, primária `&H00FFFFFF`, ativa `&H0000E5FF`, `border_style=1`, `outline=4.0`, `shadow=2.0`, `max_words_per_line=3`, `max_lines=2`, `max_chars_per_line=18`.
+* `short_opus_green`: `Arial`, `font_size=84`, `bold=True`, `uppercase=True`, primária `&H00FFFFFF`, ativa `&H0055FF33`, `border_style=1`, `outline=4.0`, `shadow=2.0`, `max_words_per_line=3`, `max_lines=2`, `max_chars_per_line=18`.
+* `short_clean_white`: `Segoe UI`, `font_size=72`, `bold=True`, `uppercase=False`, primária `&H00FFFFFF`, ativa `&H00F8BD38`, `border_style=1`, `outline=3.0`, `shadow=1.5`, `max_words_per_line=4`, `max_lines=2`, `max_chars_per_line=22`.
+
+
+* `resolve_preset(preset_name: str, width: int, height: int) -> CaptionStylePreset`: `"auto"` -> `short_opus_yellow` se `height > width`, senão `yt_bold_karaoke`; desconhecido -> `ValueError("unknown_caption_preset")`.
+
+
+* **`chunker.py::build_caption_chunks(...)`:** 
+* `ranges == ()`: cobre `[0.0, transcript.edited_duration_sec]`.
+* `ranges != ()`: rejeita sobreposição (`ValueError("overlapping_caption_ranges")`), ordena por `start_sec`, inclui **somente** palavras cujo ponto médio `(edited_start_sec + edited_end_sec) / 2` cai dentro de algum `[r.start_sec, r.end_sec]`, aplicando `r.preset` se informado.
+* Fallback quando `sentence.words == []` e `sentence.text.strip()`: distribui `[edited_start_sec, edited_end_sec]` linearmente entre `text.split()` proporcional ao comprimento de caracteres.
+* Garante `word.end_sec >= word.start_sec + 0.06` (clampado ao início da próxima palavra) e `chunk[i+1].start_sec >= chunk[i].end_sec` (zero sobreposição de `Dialogue`).
+
+
+* **`ass_writer.py`** — cabeçalho compatível com Kdenlive 26.08.2:
+
+
+* `[Script Info]`: `; Script generated by vf-captions 1.0.0`, `LayoutResX`, `LayoutResY`, `PlayResX`, `PlayResY`, `ScaledBorderAndShadow: yes`, `ScriptType: v4.00+`, `WrapStyle: 0`, `YCbCr Matrix: None`.
+* `[Kdenlive Extradata]`: `MaxLayer: 0` e `DefaultStyles: <lista separada por vírgula dos estilos usados>`.
+* `[V4+ Styles]`: 1 `Style:` por preset usado (formato de 23 colunas idêntico ao Kdenlive 26.08.2; `Bold` = `-1` ou `0`).
+* `[Events]`:
+* `highlight_mode == "active_word"` (padrão): para cada palavra `k` do chunk, emite 1 `Dialogue:` no slot `[slot_start_k, slot_end_k]` sem lacunas nem sobreposição, destacando palavra `k` com `{\c<active_ass_color>\fscx108\fscy108}` e as demais com `{\c<primary_ass_color>\fscx100\fscy100}` (`\N` entre linha 1 e 2).
+* `highlight_mode == "karaoke_fill"`: 1 `Dialogue:` por chunk usando `{\kf<cs>}` por palavra com `SecondaryColour = primary_ass_color` e `PrimaryColour = active_ass_color`.
+
+
+* `escape_ass_text()`: escapa `\`, `{`, `}` e quebras literais `\r`/`\n`.
+* Fail-closed: `dialogue_count == 0` -> `ValueError("empty_ass_events")`.
+* `write_captions_files()`: grava `.ass` e `.srt` atomicamente em UTF-8 sem BOM e executa `validate_ass_file(ass_path)`.
+
+
+
+
+
+**Passos (ordem estrita):**
+
+1. Ler `vf-core/src/vf_core/contracts.py` e `vf-core/pyproject.toml`.
+2. Criar `vf-captions/pyproject.toml`, `vf-captions/src/vf_captions/__init__.py`, `models.py` e `presets.py`.
+3. Criar `vf-captions/src/vf_captions/chunker.py` e `ass_writer.py`.
+4. Criar `vf-captions/tests/test_captions_phase1_ass.py` validando: isolamento AST, os 6 presets + `"auto"`, `CaptionRange` invertido/sobreposto, seletividade por `ranges` (0 eventos fora das faixas), override de preset por range, cabeçalho `[Kdenlive Extradata]`, `active_word` sequencial sem sobreposição, `karaoke_fill`, acentos PT-BR (`"ação, público, já, órgão, é, à"`), escape de `{chaves}` e `empty_ass_events`.
+
+**Edge Cases e Erros Previstos:**
+
+* `CaptionRange(start_sec=5.0, end_sec=5.0)` ou `end_sec < start_sec` -> `ValidationError("range_invalid_bounds")`.
+* `ranges` sem nenhuma palavra dentro -> `ValueError("empty_ass_events")`, sem gravar `.ass` vazio.
+* Palavra com `start_sec == end_sec` -> duração mínima `0.06 s` (clampada à próxima palavra) e `>= 1 cs` no `\kf`.
+* Timestamps `>= 3600 s` -> formatados como `1:01:01.25` (ASS) e `01:01:01,250` (SRT).
+
+**Validação (PASS/FAIL):**
+
+* **Comando:** `cd vf-captions && uv sync --group dev && uv run ruff check src tests && uv run pytest tests/test_captions_phase1_ass.py -q`
+* **PASS:** Exit code `0`, `All checks passed!` no `ruff` e `0 failed`.
+
+## Fase 4: Pipeline Kdenlive-First do `vf-captions` (Envelope `2b` Sem MP4 + `.mp4` Avulso + E2E Real `melt.exe`) [P0]
+
+### TL;DR
+
+Implementa `vf-captions/src/vf_captions/pipeline.py` conectando o motor `.ass` ao `vf_core.envelope` (modo `2b` lendo `job_state.json` + `base_timeline.json` sem gerar `.mp4`, e modo `.mp4` avulso `2C`) e comprova com `melt.exe` real em teste automatizado que o karaoke seletivo acende dinamicamente palavra a palavra dentro do range e altera 0 pixels fora do range.
+
+**Arquivos:**
+
+| Ação | Caminho | Motivo / Delta |
+| --- | --- | --- |
+| LER | `vf-core/src/vf_core/envelope.py` | Usar `BaseTimeline`, `base_timeline_from_video`, `upsert_stage_manifest`, `compile_envelope_kdenlive` |
+| LER | `vf-core/src/vf_core/transcript.py` | Usar `resolve_transcript` no modo `.mp4` avulso (`2C`) |
+| LER | `vf-core/src/vf_core/melt.py` | Usar `render_kdenlive_mp4` no render opt-in e no teste E2E real |
+| LER | `vf-captions/src/vf_captions/{models,presets,chunker,ass_writer}.py` | Integrar geração de `.ass`/`.srt` |
+| CRIAR | `vf-captions/src/vf_captions/pipeline.py` | `generate_captions_project()` (Kdenlive-first, sem gerar MP4 por padrão) e `render_captions_kdenlive()` (opt-in explícito via `melt.exe`) |
+| CRIAR | `vf-captions/tests/test_captions_phase2_kdenlive_e2e.py` | Testes E2E reais com FFmpeg + `melt.exe` em modo `2b` multi-corte (sem MP4 intermediário) e modo `9:16`, comprovando pixel-diff seletivo e troca de destaque karaoke entre palavra 1 e palavra 2 |
+| NÃO TOCAR | `vf-core/*`, `vf-cut/*` | Pacotes irmãos congelados |
+
+**Contratos e Invariantes:**
+
+* `generate_captions_project(*, output_dir: Path, job_state_path: Path | None = None, video_path: Path | None = None, transcript_path: Path | None = None, preset: str = "auto", ranges: Sequence[CaptionRange | dict[str, Any]] = (), highlight_mode: Literal["active_word", "karaoke_fill"] = "active_word", max_words_per_line: int = 0, max_lines: int = 0, uppercase: bool | None = None, language: str = "pt", glossary: Sequence[str] = (), allow_fallback_asr: bool = True, project_name: str = "") -> CaptionGenerateResult`:
+* **Exige entrada válida:** precisa de `job_state_path` OU `video_path` (se ambos ausentes -> `ValueError("missing_caption_input")`).
+* **Modo Envelope `2b` (`job_state_path` informado):**
+1. Carrega `JobState` via `read_json_model(job_state_path, JobState)`.
+2. Carrega `EditedTranscript` de `transcript_path` (se informado) ou `job_state.edited_transcript_path` (fail-closed `FileNotFoundError("transcript_not_found")` se ausente).
+3. Determina resolução/FPS do projeto a partir de `BaseTimeline` (`job_state.base_timeline_path`) se existir, senão de `EditedTranscript` (`width`, `height`, `fps_num`, `fps_den`). **Não** exige existência de `base_video` `.mp4` e **não** gera nenhum `.mp4`.
+4. Define nome do projeto Kdenlive: `<project_name>.kdenlive` (padrão `<stem>_captions.kdenlive` em `output_dir`) e sidecar `<kdenlive_path>.ass` (`<stem>_captions.kdenlive.ass`) + `<stem>_captions.srt` + `assets/captions/captions_plan.json`.
+
+
+5. Grava `manifests/captions.json` (`StageManifest(stage="captions", base_video=job_state.base_video or job_state.source_video, assets=[AssetEntry(asset_id="captions_ass", stage="captions", kind="subtitle", path=str(ass_path.resolve()), start_sec=first_start, end_sec=last_end, duration_sec=last_end-first_start, z_hint=40, ...)], kdenlive_path=str(kdenlive_path.resolve()), ...)`).
+6. Atualiza `job_state_path` (ou `output_dir / job_state_path.name` se `output_dir != job_state_path.parent`) via `upsert_stage_manifest()`, preservando `cut` e quaisquer outros manifestos existentes.
+7. Compila o `.kdenlive` cumulativo via `compile_envelope_kdenlive(updated_job_state_path, kdenlive_path)`.
+
+
+* **Modo Standalone `.mp4` avulso (`job_state_path is None` e `video_path` informado):**
+1. Resolve transcrição via `resolve_transcript(video_path, transcript_path=transcript_path, work_dir=output_dir / "work", language=language, glossary=glossary, allow_fallback_asr=allow_fallback_asr)`.
+2. Cria `base_timeline.json` via `base_timeline_from_video(video_path)` e `job_state.json` inicial em `output_dir`, seguindo então exatamente os mesmos passos 4–7 acima (DRY — zero duplicação entre modo `2b` e modo `.mp4`).
+
+
+* **Garantia `2b`:** `generate_captions_project()` **nunca** invoca `melt.exe` nem gera arquivo `.mp4`.
+
+
+* `render_captions_kdenlive(kdenlive_path: Path, output_mp4_path: Path | None = None, *, mode: Literal["preview", "final"] = "final", use_nvenc: bool = True, auto_suffix_if_locked: bool = True) -> MeltRenderResult`:
+* Renderização opt-in explícita delegando diretamente para `vf_core.melt.render_kdenlive_mp4()`.
+
+
+
+
+
+**Passos (ordem estrita):**
+
+1. Ler os módulos listados de `vf-core` e `vf-captions`.
+2. Implementar `vf-captions/src/vf_captions/pipeline.py` (usando fluxo unificado DRY para ambos os modos).
+3. Criar `vf-captions/tests/test_captions_phase2_kdenlive_e2e.py` com **FFmpeg + `melt.exe` reais (zero mocks de mídia)**:
+* **Teste E2E `2b` multi-corte sem MP4 intermediário:** cria vídeo bruto `6.0 s` (`1280x720@30`, fundo azul + áudio senoide), cria `BaseTimeline` mantendo 2 cortes `[0.5–2.5 s]` e `[3.5–5.5 s]` (`4.0 s` editados, `base_video=""`), cria `edited_transcript.json` cobrindo `0.0–4.0 s` (`"Primeiro teste ação rápida agora"`) e `job_state.json` com `completed_stages=["cut"]`;
+* Roda `generate_captions_project(..., ranges=[{"start_sec": 1.0, "end_sec": 3.0}], highlight_mode="active_word")`:
+* Afirma que **zero** arquivos `.mp4` foram criados em `output_dir`;
+* Afirma `validate_kdenlive_file(result.kdenlive_path)["ok"] is True`, `video_clips == 2`, `audio_clips == 2`, `subtitle_file == ass_path.resolve().as_posix()`;
+* Afirma que `job_state.json` preservou `"cut"` e adicionou `"captions"`;
+
+
+* Chama `render_captions_kdenlive()` (somente no teste via `melt.exe` real; pular subteste apenas se `find_melt() is None`) e comprova por extração de frames RGB + NumPy:
+* Duração final `≈ 4.0 s` (`<= 0.20 s` de tolerância);
+* Frame `t=0.4 s` e `t=3.6 s` (fora do range): `changed_ratio < 0.0005` vs render sem legenda;
+* Frame `t=1.5 s` e `t=2.5 s` (dentro do range): `changed_ratio > 0.003` vs fundo base;
+* Frame no meio da palavra 1 dentro do range difere do frame no meio da palavra 2 (`changed_ratio > 0.0005`), provando que o destaque karaoke `active_word` realmente muda de cor/escala no `melt.exe`.
+
+
+* **Teste 9:16:** vídeo vertical `720x1280@30` (`3.0 s`) em modo standalone `.mp4` com `preset="auto"` -> seleciona `short_opus_yellow`, gera `.kdenlive` `720x1280` + `.ass` com `PlayResX: 1080 / PlayResY: 1920` e valida no `melt.exe`.
+
+
+
+**Edge Cases e Erros Previstos:**
+
+* Chamada sem `job_state_path` nem `video_path` -> `ValueError("missing_caption_input")`.
+* `job_state.json` com `manifests={"broll": ...}` pré-existente -> preservado intacto em `job_state.json` e recompilado junto no `.kdenlive`.
+* Caminho com espaços e acentos (`C:\...\vídeo ação\`) -> `av.filename` em POSIX sem corromper acentos e validado no `melt.exe`.
+
+**Validação (PASS/FAIL):**
+
+* **Comando:** `cd vf-captions && uv run ruff check src tests && uv run pytest tests/test_captions_phase1_ass.py tests/test_captions_phase2_kdenlive_e2e.py -q`
+* **PASS:** Exit code `0`, `All checks passed!` no `ruff` e `0 failed` (com render real via `melt.exe` passando no Windows).
+
+## Fase 5: MCP, CLI, Instaladores Locais e `AGENTS.md` do `vf-captions` [P1]
+
+### TL;DR
+
+Expõe as 4 tools MCP do `vf-captions` (`captions_health`, `captions_presets`, `captions_generate`, `captions_render`), o CLI `vf-captions`, os instaladores Windows isolados (`instalar_vf_captions.bat` / `preparar_pasta_vf_captions.bat`) e o `AGENTS.md` enxuto, fechando com validação global dos 3 pacotes do workspace.
+
+**Arquivos:**
+
+| Ação | Caminho | Motivo / Delta |
+| --- | --- | --- |
+| LER | `vf-captions/src/vf_captions/pipeline.py` | Conectar `generate_captions_project` e `render_captions_kdenlive` |
+| LER | `vf-captions/src/vf_captions/presets.py` | Conectar `list_presets` e checagem de fontes do SO |
+| LER | `vf-cut/src/vf_cut/setup_local.py` | Espelhar padrão exato de registro local no `opencode.json` (preservando outros MCPs e bloqueando global) |
+| LER | `vf-cut/instalar_vf_cut.bat` | Espelhar padrão de instalador Windows UTF-8 |
+| LER | `vf-cut/preparar_pasta_vf_cut.bat` | Espelhar padrão de preparador de pasta com strip de barras invertidas |
+| CRIAR | `vf-captions/src/vf_captions/mcp_server.py` | Servidor FastMCP stdio (`vf-captions`) com 4 tools + `@tool_guard` estruturado |
+| CRIAR | `vf-captions/src/vf_captions/cli.py` | CLI `vf-captions` (`health`, `presets`, `generate`, `render`) |
+| CRIAR | `vf-captions/src/vf_captions/setup_local.py` | Registra `"vf-captions"` apenas em `<TARGET_DIR>/opencode.json` (preservando `"vf-cut"` e outros MCPs, `.bak`, `PYTHONUTF8=1`, bloqueando global) |
+| CRIAR | `vf-captions/instalar_vf_captions.bat` | Instalador Windows 1-clique (`uv sync`, FFmpeg/ffprobe, `vf-captions health`) |
+| CRIAR | `vf-captions/preparar_pasta_vf_captions.bat` | Registra `vf-captions` localmente na pasta de edição escolhida |
+| CRIAR | `vf-captions/AGENTS.md` | Playbook enxuto (`<= 55` linhas) para o OpenCode (modo `2b` sem MP4 por padrão, ranges seletivos, 16:9/9:16) |
+| CRIAR | `vf-captions/README.md` | Documentação curta de instalação, CLI e 4 tools MCP |
+| CRIAR | `vf-captions/tests/test_captions_phase3_mcp_cli_setup.py` | Testes das 4 tools MCP, CLI subprocesso, `setup_local.py` isolado no Windows (`HOME` + `USERPROFILE`), `.bat` e contrato de `AGENTS.md` |
+| NÃO TOCAR | `vf-core/*`, `vf-cut/*` | Pacotes irmãos congelados |
+
+**Contratos e Invariantes:**
+
+* **4 Tools MCP em `vf-captions/src/vf_captions/mcp_server.py`:**
+1. `captions_health(work_dir: str = "") -> dict[str, Any]`: retorna `ok`, `version`, `vf_core_version`, `ffmpeg`, `ffprobe`, `melt_path`, `melt_ok`, `nvenc`, `preset_fonts_status`, `asr_available`.
+2. `captions_presets(orientation: Literal["all", "16:9", "9:16"] = "all") -> dict[str, Any]`: retorna lista detalhada dos presets.
+3. `captions_generate(output_dir: str, job_state_path: str = "", video_path: str = "", transcript_path: str = "", preset: str = "auto", ranges: list[dict[str, Any]] | None = None, highlight_mode: Literal["active_word", "karaoke_fill"] = "active_word", max_words_per_line: int = 0, max_lines: int = 0, uppercase: bool | None = None, language: str = "pt", glossary: list[str] | None = None, allow_fallback_asr: bool = True, project_name: str = "") -> dict[str, Any]`: executa `generate_captions_project()` (zero `.mp4` gerado) e retorna `ok`, `kdenlive_path`, `ass_path`, `srt_path`, `manifest_path`, `job_state_path`, `preset_used`, `chunk_count`, `dialogue_count`, `transcript_origin`.
+4. `captions_render(kdenlive_path: str, output_mp4_path: str = "", mode: Literal["preview", "final"] = "final", use_nvenc: bool = True, auto_suffix_if_locked: bool = True) -> dict[str, Any]`: export opt-in de `.mp4` via `render_captions_kdenlive()`.
+
+
+* **`@tool_guard`:** mapeia erros para `{"ok": False, "error_code": ..., "message": ..., "fix_hint": ...}` cobrindo `missing_caption_input`, `unknown_caption_preset`, `overlapping_caption_ranges`, `empty_ass_events`, `transcript_not_found`, `asr_dependency_missing`, `invalid_transcript_schema`, `melt_not_found`, `output_file_locked`, `validation_error`, `media_error`.
+* **`setup_local.py`:** lê `opencode.json` com `utf-8-sig`, gera `opencode.json.bak`, preserva integralmente `"vf-cut"` e quaisquer outros MCPs, grava UTF-8 sem BOM com `"PYTHONUTF8": "1"` e `"PYTHONIOENCODING": "utf-8"`, recusa `~/.config/opencode` e `%APPDATA%\opencode` com `SetupError("global_config_forbidden")`, e copia `VF_CAPTIONS_GUIDE.md` se `AGENTS.md` já existir (nunca sobrescreve `AGENTS.md` existente do `vf-cut`).
+
+**Passos (ordem estrita):**
+
+1. Ler os 5 arquivos listados em `LER`.
+2. Implementar `vf-captions/src/vf_captions/mcp_server.py`, `cli.py` e `setup_local.py`.
+3. Criar `vf-captions/instalar_vf_captions.bat`, `preparar_pasta_vf_captions.bat`, `AGENTS.md` (`<= 55` linhas citando apenas as 4 tools registradas) e `README.md`.
+4. Criar `vf-captions/tests/test_captions_phase3_mcp_cli_setup.py` validando:
+* Registro das 4 tools no FastMCP + execução real de `captions_health`, `captions_presets("9:16")`, `captions_generate` (confirmando 0 `.mp4` gerado e `.kdenlive` válido) e erro estruturado `unknown_caption_preset`;
+* Subprocesso `uv run vf-captions health` retornando `"ok": true`;
+* `setup_local.py` (isolando `HOME` e `USERPROFILE` via `monkeypatch`) preservando `opencode.json` com UTF-8 BOM + `"vf-cut"` existente + `AGENTS.md` existente (gravando `VF_CAPTIONS_GUIDE.md`) e recusando config global;
+* Conteúdo obrigatório dos `.bat` e `AGENTS.md <= 55` linhas.
+
+
+5. Executar a validação global nos 3 pacotes (`vf-core`, `vf-cut` e `vf-captions`).
+
+**Edge Cases e Erros Previstos:**
+
+* Pasta de edição já preparada com `preparar_pasta_vf_cut.bat` (já contém `opencode.json` com `"vf-cut"` e `AGENTS.md`) -> `preparar_pasta_vf_captions.bat` preserva `"vf-cut"`, adiciona `"vf-captions"` e grava guia separado `VF_CAPTIONS_GUIDE.md` sem sobrescrever `AGENTS.md`.
+* `stderr` em console Windows `cp1252` com acentos PT-BR -> protegido com `errors="replace"`.
+* `captions_generate` com `.mp4` sem `edited_transcript.json` e `allow_fallback_asr=False` -> retorna `{"ok": false, "error_code": "transcript_not_found", ...}`.
+
+**Validação (PASS/FAIL):**
+
+* **Comando:**
+```bash
+(cd vf-core && uv run ruff check src tests && uv run pytest -q) && (cd vf-cut && uv run ruff check src tests && uv run pytest -q) && (cd vf-captions && uv sync --group dev && uv run ruff check src tests && uv run pytest -q && uv run vf-captions health)
+
+```
+
+
+* **PASS:** Exit code `0`, `All checks passed!` no `ruff` e `0 failed` nos 3 pacotes (`vf-core`, `vf-cut`, `vf-captions`) + `vf-captions health` com `"ok": true`.
+````
+
+## File: preparar_pasta_vf_studio.bat
+````batch
+@echo off
+setlocal enabledelayedexpansion
+chcp 65001 >nul
+cd /d "%~dp0"
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+
+echo ============================================
+echo  vf-studio v1.3.0 - preparar pasta de edicao
+echo ============================================
+
+where uv >nul 2>nul
+if errorlevel 1 (
+    echo ERRO: uv nao encontrado. Rode instalar_vf_studio.bat primeiro.
+    pause
+    exit /b 1
+)
+
+set "TARGET_DIR=%~1"
+if not defined TARGET_DIR (
+    set /p "TARGET_DIR=Digite o caminho completo da pasta de edicao: "
+)
+if not defined TARGET_DIR (
+    echo ERRO: caminho da pasta de edicao vazio.
+    pause
+    exit /b 1
+)
+set "TARGET_DIR=%TARGET_DIR:"=%"
+:strip_slash
+if "%TARGET_DIR:~-1%"=="\" if not "%TARGET_DIR:~-2%"==":\" (
+    set "TARGET_DIR=%TARGET_DIR:~0,-1%"
+    goto :strip_slash
+)
+
+echo Sincronizando pacotes e registrando todos os MCPs em "%TARGET_DIR%"...
+uv run --no-project python "%~dp0tools\vf_studio_setup.py" prepare "%TARGET_DIR%" --create
+if errorlevel 1 (
+    echo ERRO: o registro local dos MCPs falhou.
+    pause
+    exit /b 1
+)
+
+echo Concluido.
+echo Abra o OpenCode dentro de "%TARGET_DIR%" e reinicie a sessao.
+pause
+endlocal
+exit /b 0
+````
+
+## File: vf-captions/tests/test_captions_phase3_mcp_cli_setup.py
+````python
+ROOT = Path(__file__).resolve().parents[1]
+⋮----
+source = tmp_path / "source.mp4"
+⋮----
+words = [
+sentence = EditedSentence(
+transcript = EditedTranscript(
+transcript_path = tmp_path / "edited_transcript.json"
+⋮----
+base = BaseTimeline(
+base_path = tmp_path / "base_timeline.json"
+⋮----
+job = JobState(
+job_path = tmp_path / "job_state.json"
+⋮----
+tools = asyncio.run(mcp_server.mcp.get_tools())
+⋮----
+async def _run() -> tuple[dict, dict, dict]
+⋮----
+health = await client.call_tool("captions_health", {})
+presets = await client.call_tool(
+generated = await client.call_tool(
+⋮----
+report = validate_kdenlive_file(
+⋮----
+async def _run() -> dict
+⋮----
+result = await client.call_tool(
+⋮----
+payload = asyncio.run(_run())
+⋮----
+def test_cli_health_subprocess() -> None
+⋮----
+result = subprocess.run(
+⋮----
+payload = json.loads(result.stdout)
+⋮----
+home = tmp_path / "home"
+⋮----
+target = tmp_path / "project"
+⋮----
+original_agents = "# existing vf-cut guide\n"
+⋮----
+config = {
+⋮----
+summary = setup_local.run(
+⋮----
+persisted = json.loads(
+⋮----
+entry = persisted["mcp"]["vf-captions"]
+⋮----
+global_dir = home / ".config" / "opencode"
+⋮----
+def test_bat_installers_and_agents_contract() -> None
+⋮----
+workspace = ROOT.parent
+install_wrapper = (ROOT / "instalar_vf_captions.bat").read_text(
+prepare_wrapper = (
+unified_install = (
+unified_prepare = (
+agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+readme = (ROOT / "README.md").read_text(encoding="utf-8")
+⋮----
+lowered_install = unified_install.lower()
+⋮----
+lowered_prepare = unified_prepare.lower()
+````
+
+## File: vf-captions/instalar_vf_captions.bat
+````batch
+@echo off
+setlocal
+chcp 65001 >nul
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+echo vf-captions v1.0.0 - wrapper do instalador unificado vf-studio
+if not exist "%ROOT%\instalar_vf_studio.bat" (
+    echo ERRO: pacote isolado detectado. Use o bundle vf-studio unificado.
+    pause
+    exit /b 1
+)
+call "%ROOT%\instalar_vf_studio.bat" %*
+exit /b %errorlevel%
+````
+
+## File: vf-captions/preparar_pasta_vf_captions.bat
+````batch
+@echo off
+setlocal
+chcp 65001 >nul
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+echo vf-captions v1.0.0 - wrapper do preparador unificado vf-studio
+if not exist "%ROOT%\preparar_pasta_vf_studio.bat" (
+    echo ERRO: pacote isolado detectado. Use o bundle vf-studio unificado.
+    pause
+    exit /b 1
+)
+call "%ROOT%\preparar_pasta_vf_studio.bat" %*
+exit /b %errorlevel%
+````
+
+## File: vf-captions/README.md
+````markdown
+# vf-captions v1.0
+
+Legendas karaoke seletivas, nativas do Kdenlive 26.08.2, para projetos
+Kdenlive-first (`2b`, sem MP4 intermediário) ou vídeos avulsos (`2C`).
+
+## Instalação
+
+O fluxo oficial é o instalador unificado da raiz
+(`instalar_vf_studio.bat`), que instala `vf-core[asr]`, `vf-cut[align]` e
+`vf-captions[asr]`, valida os três e cria `TesteRapido/` com todos os MCPs.
+Os bats deste pacote são wrappers de compatibilidade.
+
+1. No Windows, execute `instalar_vf_studio.bat` na raiz do bundle.
+2. Para preparar outra pasta de edição:
+   ```bat
+   preparar_pasta_vf_studio.bat "C:\Edicao\MeuProjeto"
+   ```
+
+O instalador unificado roda `uv sync`, valida FFmpeg/ffprobe, executa os
+health checks e registra todos os MCPs.
+
+## CLI
+
+```bash
+vf-captions health
+vf-captions presets --orientation 9:16
+vf-captions generate --output-dir ./captions \
+  --job-state ./work/job_state.json \
+  --range 1.0:3.0 --highlight-mode active_word
+vf-captions render ./captions/projeto.kdenlive ./captions/preview.mp4 --mode preview
+```
+
+`generate` **não** gera MP4. `render` é sempre opt-in e usa `melt`.
+
+## MCP (4 tools)
+
+- `captions_health` — FFmpeg, melt, NVENC, fontes, ASR e versões.
+- `captions_presets` — 6 presets 16:9/9:16.
+- `captions_generate` — gera `.ass`/`.srt`, manifesto e `.kdenlive`.
+- `captions_render` — render opt-in via `melt`.
+
+## Presets
+
+- 16:9: `yt_clean`, `yt_bold_karaoke`, `yt_minimal_box`.
+- 9:16: `short_opus_yellow`, `short_opus_green`, `short_clean_white`.
+- `auto`: vertical → `short_opus_yellow`; horizontal → `yt_bold_karaoke`.
+
+## Desenvolvimento
+
+```bash
+uv sync --group dev
+uv run ruff check src tests
+uv run pytest -q
+```
+````
+
+## File: vf-core/src/vf_core/cli.py
+````python
+"""vf-core command line interface."""
+⋮----
+def _health(work_dir: Path | None) -> dict[str, object]
+⋮----
+ffmpeg_path: str | None = None
+ffprobe_path: str | None = None
+nvenc_payload: dict[str, object] | None = None
+⋮----
+ffmpeg_path = find_ffmpeg()
+⋮----
+ffprobe_path = find_ffprobe()
+⋮----
+nvenc_payload = asdict(probe_nvenc())
+⋮----
+nvenc_payload = None
+⋮----
+fonts_ok = False
+temporary: tempfile.TemporaryDirectory | None = None
+⋮----
+temporary = tempfile.TemporaryDirectory()
+font_root = Path(temporary.name)
+⋮----
+font_root = Path(work_dir)
+⋮----
+fonts_ok = True
+⋮----
+browser = find_windows_browser()
+melt = find_melt()
+asr_available = importlib.util.find_spec("faster_whisper") is not None
+ok = bool(ffmpeg_path and ffprobe_path and fonts_ok)
+⋮----
+def _error_code(exc: Exception) -> str
+⋮----
+message = str(exc)
+⋮----
+def _check_transcript(args: argparse.Namespace) -> int
+⋮----
+video = Path(args.video)
+transcript_path = (
+⋮----
+output = (
+html_path = build_transcript_check_html(
+payload = {
+⋮----
+def _render_kdenlive(args: argparse.Namespace) -> int
+⋮----
+result = render_kdenlive_mp4(
+⋮----
+payload = {"ok": True, **result.model_dump()}
+⋮----
+def main(argv: list[str] | None = None) -> int
+⋮----
+parser = argparse.ArgumentParser(prog="vf-core")
+subparsers = parser.add_subparsers(dest="command", required=True)
+⋮----
+health_parser = subparsers.add_parser("health")
+⋮----
+check_parser = subparsers.add_parser("check-transcript")
+⋮----
+render_parser = subparsers.add_parser("render-kdenlive")
+⋮----
+args = parser.parse_args(argv)
+⋮----
+payload = _health(
+````
+
+## File: vf-core/src/vf_core/ffmpeg.py
+````python
+"""Safe FFmpeg/ffprobe primitives and media probing."""
+⋮----
+FFMPEG_INSTALL_HINT = (
+⋮----
+class CoreMediaError(RuntimeError)
+⋮----
+"""Raised when a media tool or media file cannot be used."""
+⋮----
+class MediaProbe(BaseModel)
+⋮----
+"""Metadata extracted from a media file by ffprobe."""
+⋮----
+model_config = ConfigDict(extra="forbid")
+⋮----
+path: str = Field(min_length=1)
+duration_sec: float = Field(ge=0.0)
+width: int = Field(default=0, ge=0)
+height: int = Field(default=0, ge=0)
+fps_num: int = Field(default=0, ge=0)
+fps_den: int = Field(default=1, gt=0)
+total_frames: int = Field(default=0, ge=0)
+has_video: bool = False
+has_audio: bool = False
+sample_rate: int = Field(default=0, ge=0)
+channels: int = Field(default=0, ge=0)
+bit_rate: int = Field(default=0, ge=0)
+audio_bit_rate: int = Field(default=0, ge=0)
+video_stream_index: int = -1
+audio_stream_index: int = -1
+video_codec: str = ""
+audio_codec: str = ""
+pix_fmt: str = ""
+file_size: int = Field(default=0, ge=0)
+⋮----
+def find_ffmpeg() -> str
+⋮----
+path = shutil.which("ffmpeg")
+⋮----
+def find_ffprobe() -> str
+⋮----
+path = shutil.which("ffprobe")
+⋮----
+def _command_preview(argv: list[str], limit: int = 500) -> str
+⋮----
+text = " ".join(argv)
+⋮----
+def _stderr_tail(text: str, lines: int = 15) -> str
+⋮----
+def _with_stdin_guards(argv: list[str]) -> list[str]
+⋮----
+command = list(argv)
+executable = Path(command[0]).name.lower()
+guards = ["-nostdin", "-hide_banner", "-nostats"]
+⋮----
+guards = ["-hide_banner"]
+missing = [guard for guard in guards if guard not in command]
+⋮----
+def _kill_process_tree(process: subprocess.Popen[str]) -> None
+⋮----
+command = _with_stdin_guards(argv)
+preview = _command_preview(command)
+popen_kwargs: dict[str, object] = {
+⋮----
+process = subprocess.Popen(
+⋮----
+**popen_kwargs,  # type: ignore[arg-type]
+⋮----
+deadline = time.monotonic() + timeout
+stdout = ""
+stderr = ""
+⋮----
+remaining = deadline - time.monotonic()
+⋮----
+completed = subprocess.CompletedProcess(
+⋮----
+tail = _stderr_tail(completed.stderr or "")
+⋮----
+@lru_cache(maxsize=1)
+def _supports_filter_complex_file() -> bool
+⋮----
+ffmpeg = find_ffmpeg()
+⋮----
+completed = run_ffmpeg_safe(
+⋮----
+directory = Path(work_dir)
+⋮----
+script_path = directory / name
+temporary = script_path.with_name(
+⋮----
+source = Path(tmp_path)
+target = Path(target_path)
+⋮----
+candidates = [target]
+⋮----
+def _as_float(value: object, default: float = 0.0) -> float
+⋮----
+parsed = float(value)  # type: ignore[arg-type]
+⋮----
+def _as_int(value: object, default: int = 0) -> int
+⋮----
+return int(value)  # type: ignore[arg-type]
+⋮----
+def _parse_rate(value: object) -> tuple[int, int]
+⋮----
+text = str(value or "").strip()
+⋮----
+numerator = _as_int(numerator_text)
+denominator = _as_int(denominator_text, 1)
+⋮----
+numerator = _as_int(text)
+⋮----
+def probe_media(path: str | Path) -> MediaProbe
+⋮----
+source = Path(path).resolve()
+⋮----
+ffprobe = find_ffprobe()
+⋮----
+payload = json.loads(completed.stdout)
+⋮----
+streams = payload.get("streams", [])
+format_info = payload.get("format", {})
+⋮----
+streams = []
+⋮----
+format_info = {}
+video = next(
+audio = next(
+⋮----
+duration = _as_float(format_info.get("duration"))
+⋮----
+duration = _as_float(video.get("duration"))
+⋮----
+duration = _as_float(audio.get("duration"))
+⋮----
+width = 0
+height = 0
+fps_num = 0
+fps_den = 1
+total_frames = 0
+video_stream_index = -1
+video_codec = ""
+pix_fmt = ""
+⋮----
+width = _as_int(video.get("width"))
+height = _as_int(video.get("height"))
+⋮----
+total_frames = _as_int(video.get("nb_frames"))
+⋮----
+total_frames = int(round(duration * fps_num / fps_den))
+video_stream_index = _as_int(video.get("index"), -1)
+video_codec = str(video.get("codec_name") or "")
+pix_fmt = str(video.get("pix_fmt") or "")
+⋮----
+sample_rate = _as_int(audio.get("sample_rate"), 0) if audio else 48000
+⋮----
+sample_rate = 48000
+channels = _as_int(audio.get("channels"), 0) if audio else 0
+audio_stream_index = _as_int(audio.get("index"), -1) if audio else -1
+audio_codec = str(audio.get("codec_name") or "") if audio else ""
+audio_bit_rate = _as_int(audio.get("bit_rate"), 0) if audio else 0
+⋮----
+file_size = _as_int(format_info.get("size"), 0)
+⋮----
+file_size = source.stat().st_size
+bit_rate = _as_int(format_info.get("bit_rate"), 0)
+⋮----
+bit_rate = _as_int(video.get("bit_rate"), 0)
+⋮----
+bit_rate = int(round(file_size * 8 / duration))
+````
+
+## File: vf-core/src/vf_core/kdenlive.py
+````python
+"""Deterministic Kdenlive 26.08.2 (MLT 7.43.0) project compiler."""
+⋮----
+MLT_VERSION = "7.43.0"
+KDENLIVE_VERSION = "26.08.2"
+DOCUMENT_VERSION = "1.1"
+KDENLIVE_SEQUENCE_TYPE = "17"
+HASH_EDGE_BYTES = 1_000_000
+HASH_FULL_LIMIT = 2_000_000
+⋮----
+_PROFILE_IDS = {
+⋮----
+class KdenliveProfile(BaseModel)
+⋮----
+"""Project profile with automatically reduced display aspect."""
+⋮----
+model_config = ConfigDict(extra="forbid")
+⋮----
+width: int = Field(gt=0)
+height: int = Field(gt=0)
+fps_num: int = Field(gt=0)
+fps_den: int = Field(gt=0)
+description: str = ""
+profile_id: str = ""
+colorspace: int = Field(default=709, ge=0)
+⋮----
+@property
+    def display_aspect_num(self) -> int
+⋮----
+divisor = math.gcd(self.width, self.height)
+⋮----
+@property
+    def display_aspect_den(self) -> int
+⋮----
+@property
+    def resolved_profile_id(self) -> str
+⋮----
+known = _PROFILE_IDS.get(
+⋮----
+@property
+    def resolved_description(self) -> str
+⋮----
+class KdenliveAsset(BaseModel)
+⋮----
+asset_id: str = Field(min_length=1)
+path: str = Field(min_length=1)
+kind: Literal["video", "audio", "image"]
+duration_frames: int = Field(gt=0)
+width: int = Field(default=0, ge=0)
+height: int = Field(default=0, ge=0)
+fps_num: int = Field(default=0, ge=0)
+fps_den: int = Field(default=1, gt=0)
+sample_rate: int = Field(default=48000, gt=0)
+channels: int = Field(default=2, ge=0)
+video_index: int = 0
+audio_index: int = 1
+bit_rate: int = Field(default=0, ge=0)
+file_size: int = Field(default=0, ge=0)
+⋮----
+class KdenliveTransformKeyframe(BaseModel)
+⋮----
+frame_offset: int = Field(ge=0)
+x: int
+y: int
+⋮----
+opacity: float = Field(default=1.0, ge=0.0, le=1.0)
+rotation: float = 0.0
+⋮----
+class KdenliveVolumeKeyframe(BaseModel)
+⋮----
+db: float
+⋮----
+class KdenliveClipItem(BaseModel)
+⋮----
+timeline_in_frame: int = Field(ge=0)
+source_in_frame: int = Field(ge=0)
+⋮----
+av_group_key: str = ""
+fade_in_frames: int = Field(default=0, ge=0)
+fade_out_frames: int = Field(default=0, ge=0)
+video_fade_in_frames: int = Field(default=0, ge=0)
+video_fade_out_frames: int = Field(default=0, ge=0)
+transform_keyframes: list[KdenliveTransformKeyframe] = Field(
+volume_keyframes: list[KdenliveVolumeKeyframe] = Field(
+⋮----
+class KdenliveTrackSpec(BaseModel)
+⋮----
+name: str = Field(min_length=1)
+kind: Literal["audio", "video"]
+clips: list[KdenliveClipItem] = Field(default_factory=list)
+mute: bool = False
+hide: bool = False
+⋮----
+class KdenliveProjectSpec(BaseModel)
+⋮----
+profile: KdenliveProfile
+assets: list[KdenliveAsset]
+tracks: list[KdenliveTrackSpec]
+subtitle_ass_path: str = ""
+sequence_name: str = "Sequence 1"
+⋮----
+@model_validator(mode="after")
+    def _check_project(self) -> KdenliveProjectSpec
+⋮----
+asset_ids = [asset.asset_id for asset in self.assets]
+⋮----
+known = set(asset_ids)
+⋮----
+"""Convert an integral frame boundary to an MLT HH:MM:SS.mmm timecode."""
+⋮----
+total_ms = int(round((frame * fps_den * 1000) / fps_num))
+⋮----
+def compute_kdenlive_file_hash(path: Path) -> str
+⋮----
+"""Hash a Kdenlive referenced file using the edge rule for large files."""
+file_path = Path(path)
+⋮----
+size = file_path.stat().st_size
+⋮----
+first = handle.read(HASH_EDGE_BYTES)
+⋮----
+last = handle.read(HASH_EDGE_BYTES)
+⋮----
+def _property(parent: ET.Element, name: str, value: object) -> None
+⋮----
+prop = ET.SubElement(parent, "property", name=name)
+⋮----
+path = Path(raw_path).expanduser()
+⋮----
+resolved = path.resolve()
+⋮----
+resolved = path
+⋮----
+def _asset_clip_type(asset: KdenliveAsset) -> str
+⋮----
+def _asset_file_size(asset: KdenliveAsset) -> int
+⋮----
+path = Path(asset.path).expanduser()
+⋮----
+out = frames_to_mlt_timecode(
+⋮----
+element = ET.SubElement(
+⋮----
+source_in = clip.source_in_frame
+source_out = source_in + clip.duration_frames - 1
+⋮----
+duration = clip.fade_in_frames if fade_in else clip.fade_out_frames
+⋮----
+start = source_in
+end = min(source_out, source_in + duration - 1)
+level = (
+kdenlive_id = "fadein"
+⋮----
+start = max(source_in, source_out - duration + 1)
+end = source_out
+⋮----
+kdenlive_id = "fadeout"
+fade_filter = ET.SubElement(
+⋮----
+duration = (
+⋮----
+fade_tc = frames_to_mlt_timecode(
+⋮----
+alpha = f"00:00:00.000=0;{fade_tc}=1"
+kdenlive_id = "fade_from_black"
+⋮----
+alpha = f"00:00:00.000=1;{fade_tc}=0"
+kdenlive_id = "fade_to_black"
+⋮----
+rect_values: list[str] = []
+rotation_values: list[str] = []
+⋮----
+frame = source_in + keyframe.frame_offset
+timecode = frames_to_mlt_timecode(
+⋮----
+transform_filter = ET.SubElement(
+⋮----
+level_parts: list[str] = []
+⋮----
+levels = ";".join(level_parts)
+volume_filter = ET.SubElement(
+⋮----
+playlist = ET.SubElement(parent, "playlist", id=playlist_id)
+⋮----
+cursor = 0
+⋮----
+gap = clip.timeline_in_frame - cursor
+⋮----
+entry = ET.SubElement(
+⋮----
+cursor = clip.timeline_in_frame + clip.duration_frames
+⋮----
+def _sorted_clips(clips: list[KdenliveClipItem]) -> list[KdenliveClipItem]
+⋮----
+ordered = sorted(clips, key=lambda clip: clip.timeline_in_frame)
+previous_end = 0
+⋮----
+previous_end = clip.timeline_in_frame + clip.duration_frames
+⋮----
+tractor = ET.SubElement(
+⋮----
+hide_video = kind == "audio"
+⋮----
+audio_filter = ET.SubElement(
+⋮----
+audio: dict[str, tuple[int, KdenliveClipItem]] = {}
+video: dict[str, tuple[int, KdenliveClipItem]] = {}
+track_index = 0
+⋮----
+target = audio if track.kind == "audio" else video
+⋮----
+groups: list[dict[str, Any]] = []
+⋮----
+def _validate_subtitle_file(path: Path) -> None
+⋮----
+text = path.read_text(encoding="utf-8-sig")
+⋮----
+def _append_profile(root: ET.Element, profile: KdenliveProfile) -> None
+⋮----
+bin_info: dict[str, tuple[str, int, str]] = {}
+⋮----
+mlt_id = (
+kdenlive_id = index + 4
+control_uuid = f"{{{uuid4()}}}"
+path_string = _asset_path(
+⋮----
+def _append_black_track(root: ET.Element, seq_out: str) -> None
+⋮----
+black_track = ET.SubElement(
+⋮----
+producers: dict[str, str] = {}
+⋮----
+asset = asset_by_id[asset_id]
+⋮----
+clone_id = f"{bin_mlt_id}_t{track_index}"
+⋮----
+asset_by_id = {asset.asset_id: asset for asset in spec.assets}
+track_tractors: list[str] = []
+track_transitions: list[tuple[str, int]] = []
+⋮----
+clips = _sorted_clips(track.clips)
+producers = _clone_track_assets(
+playlist_a = f"playlist{track_index * 2 - 2}"
+playlist_b = f"playlist{track_index * 2 - 1}"
+⋮----
+empty_playlist = ET.SubElement(root, "playlist", id=playlist_b)
+⋮----
+tractor_id = f"tractor{track_index}"
+⋮----
+sequence = ET.SubElement(
+⋮----
+subtitle_file = ""
+⋮----
+subtitle_path = Path(spec.subtitle_ass_path).expanduser()
+⋮----
+subtitle_file = subtitle_path.resolve().as_posix()
+⋮----
+transition = ET.SubElement(
+⋮----
+master_filter = ET.SubElement(
+⋮----
+subtitle_filter = ET.SubElement(
+⋮----
+main_bin = ET.SubElement(root, "playlist", id="main_bin")
+⋮----
+project_tractor = ET.SubElement(
+⋮----
+profile = spec.profile
+output_dir = output_path.parent
+ordered_tracks = [
+total_frames = max(
+total_frames = max(1, total_frames)
+seq_out = frames_to_mlt_timecode(
+duration_tc = frames_to_mlt_timecode(
+sequence_uuid = f"{{{uuid4()}}}"
+filter_ids = [0]
+⋮----
+root = ET.Element(
+⋮----
+bin_info = _append_bin_assets(
+⋮----
+def _property_text(parent: ET.Element, name: str) -> str
+⋮----
+prop = parent.find(f"property[@name='{name}']")
+⋮----
+def validate_kdenlive_file(path: Path) -> dict[str, Any]
+⋮----
+"""Validate the generated Kdenlive document and return a compact report."""
+⋮----
+root = ET.parse(path).getroot()
+⋮----
+main_bin = root.find("playlist[@id='main_bin']")
+⋮----
+version = _property_text(main_bin, "kdenlive:docproperties.version")
+⋮----
+project_tractors = [
+⋮----
+sequence = next(
+⋮----
+sequence_uuid = _property_text(sequence, "kdenlive:uuid")
+active_timeline = _property_text(
+⋮----
+track_tractors = [
+audio_track_tractors = [
+video_track_tractors = [
+playlists = {
+⋮----
+def _count_clips(tractors: list[ET.Element]) -> int
+⋮----
+total = 0
+⋮----
+playlist = playlists.get(track.get("producer", ""))
+⋮----
+audio_clips = _count_clips(audio_track_tractors)
+video_clips = _count_clips(video_track_tractors)
+⋮----
+subtitles_raw = _property_text(
+⋮----
+subtitles = json.loads(subtitles_raw)
+⋮----
+subtitle_file = str(subtitles[0]["file"])
+⋮----
+total_frames = int(
+⋮----
+"""Compile a project atomically and validate it before replacing output."""
+output = Path(output_path)
+⋮----
+root = _build_project_tree(
+temporary = output.with_name(f".{output.name}.{uuid4().hex}.tmp")
+````
+
+## File: vf-core/src/vf_core/nvenc.py
+````python
+"""NVENC capability probing and encoder argument builders."""
+⋮----
+@dataclass(frozen=True)
+class NvencProbe
+⋮----
+available: bool
+encoder: str
+aq: bool
+reason: str
+⋮----
+def _short_reason(error: BaseException, limit: int = 300) -> str
+⋮----
+text = " ".join(str(error).split())
+⋮----
+@lru_cache(maxsize=1)
+def probe_nvenc() -> NvencProbe
+⋮----
+ffmpeg = find_ffmpeg()
+base = [
+⋮----
+effective_cq = (
+args = [
+⋮----
+crf = (
+````
+
+## File: vf-core/src/vf_core/review.py
+````python
+"""Static HTML review and transcript-sync check pages."""
+⋮----
+def _format_clock(seconds: float) -> str
+⋮----
+total = max(0, int(round(seconds)))
+⋮----
+def _asset_uri(path: Path, base_dir: Path) -> str
+⋮----
+resolved = path.resolve()
+base = base_dir.resolve()
+⋮----
+relative = os.path.relpath(resolved, base)
+⋮----
+validated: list[tuple[ReviewItem, Path]] = []
+⋮----
+item = ReviewItem.model_validate(raw)
+local = Path(item.local_path)
+⋮----
+local = project_dir / local
+⋮----
+uri = html.escape(_asset_uri(local_path, project_dir), quote=True)
+⋮----
+base = Path(project_dir).resolve()
+validated = _validated_items(base, items)
+cards: list[str] = []
+⋮----
+clock = (
+context = (
+metadata = " · ".join(
+asset_id = html.escape(item.asset_id, quote=True)
+⋮----
+document = f"""<!doctype html>
+output = base / output_name
+⋮----
+video = Path(video_path)
+⋮----
+transcript = read_json_model(
+output = Path(output_html)
+⋮----
+video_uri = html.escape(
+rows: list[str] = []
+⋮----
+clock = _format_clock(sentence.edited_start_sec)
+words = " ".join(
+````
+
+## File: vf-core/src/vf_core/transcript.py
+````python
+"""Transcript discovery and dual 2C resolution."""
+⋮----
+path = Path(explicit_path)
+⋮----
+video = Path(video_path)
+candidates = (
+⋮----
+def _clamp(value: float, lower: float, upper: float) -> float
+⋮----
+duration = float(probe.duration_sec)
+sentences: list[EditedSentence] = []
+last_end = 0.0
+⋮----
+start = _clamp(
+start = max(start, last_end)
+end = _clamp(
+words: list[EditedWord] = []
+last_word_end = start
+⋮----
+word_start = _clamp(
+word_start = max(word_start, last_word_end)
+word_end = _clamp(
+probability = getattr(word, "probability", 1.0)
+⋮----
+last_word_end = word_end
+⋮----
+last_end = end
+⋮----
+found = discover_transcript_path(video, transcript_path)
+⋮----
+probe = probe_media(video)
+⋮----
+model = model_factory()
+⋮----
+model = WhisperModel(
+⋮----
+wav_path = Path(handle.name)
+⋮----
+ffmpeg = find_ffmpeg()
+⋮----
+prompt = ", ".join(glossary) if glossary else None
+result = model.transcribe(
+segments = result[0] if isinstance(result, tuple) else result
+transcript = _build_transcript(
+⋮----
+output = (
+````
+
+## File: vf-core/tests/test_core_phase1_media.py
+````python
+def _transcript() -> EditedTranscript
+⋮----
+word = EditedWord(
+sentence = EditedSentence(
+⋮----
+def test_vf_core_does_not_import_vf_cut() -> None
+⋮----
+source_dir = Path(vf_core.__file__).parent
+⋮----
+tree = ast.parse(path.read_text(encoding="utf-8"))
+⋮----
+modules: list[str] = []
+⋮----
+modules = [alias.name for alias in node.names]
+⋮----
+modules = [node.module]
+⋮----
+def test_contracts_are_strict_and_roundtrip(tmp_path: Path) -> None
+⋮----
+transcript = _transcript()
+⋮----
+target = tmp_path / "nested" / "edited_transcript.json"
+⋮----
+bom_path = target.parent / "bom.json"
+⋮----
+manifest = StageManifest(
+⋮----
+loaded_manifest = read_json_model(
+⋮----
+job = JobState(
+⋮----
+loaded_job = read_json_model(tmp_path / "job_state.json", JobState)
+⋮----
+def _make_mp4(tmp_path: Path) -> Path
+⋮----
+ffmpeg = find_ffmpeg()
+output = tmp_path / "sample.mp4"
+⋮----
+def test_probe_media_reports_full_metadata(tmp_path: Path) -> None
+⋮----
+source = _make_mp4(tmp_path)
+probe = probe_media(source)
+⋮----
+short_args = build_filter_complex_args(
+⋮----
+long_graph = "null," * 1300
+long_args = build_filter_complex_args(
+⋮----
+temporary = tmp_path / "temporary.mp4"
+target = tmp_path / "target.mp4"
+⋮----
+original_replace = os.replace
+⋮----
+def locked_replace(source_path: object, target_path: object) -> None
+⋮----
+temporary = tmp_path / "temporary_2.mp4"
+⋮----
+temporary = tmp_path / "temporary_3.mp4"
+⋮----
+def test_run_ffmpeg_safe_timeout() -> None
+⋮----
+def test_nvenc_probe_and_args() -> None
+⋮----
+probe = probe_nvenc()
+⋮----
+preview = nvenc_args(probe, quality="preview", preset="p1", cq=28)
+final = nvenc_args(probe, quality="final", preset="p4", cq=19)
+⋮----
+def test_source_avoids_forbidden_flags_and_procedural_audio() -> None
+⋮----
+text = "\n".join(
+⋮----
+time = np.arange(int(seconds * sample_rate), dtype=np.float64)
+signal = amplitude * np.sin(2.0 * np.pi * frequency * time / sample_rate)
+⋮----
+raw = (signal * 32767.0).astype("<i2").tobytes()
+⋮----
+values = np.clip(
+raw = b"".join(
+⋮----
+def test_loudness_and_wav_readers(tmp_path: Path) -> None
+⋮----
+source = tmp_path / "source.wav"
+normalized = tmp_path / "normalized.wav"
+⋮----
+result = normalize_loudness_2pass(
+⋮----
+wav24 = tmp_path / "source24.wav"
+⋮----
+same_path = tmp_path / "same.wav"
+⋮----
+def test_fonts_and_browser(tmp_path: Path) -> None
+⋮----
+fonts_dir = prepare_isolated_fonts_dir(tmp_path / "work")
+fonts = list(fonts_dir.glob("*.ttf"))
+⋮----
+browser = find_windows_browser()
+````
+
+## File: vf-core/tests/test_core_phase2_kdenlive_and_melt.py
+````python
+def _property(element: ET.Element, name: str) -> str
+⋮----
+prop = element.find(f"property[@name='{name}']")
+⋮----
+def _write_bytes(path: Path, size: int = 32) -> Path
+⋮----
+def _ass_file(path: Path, *, start: str = "0:00:03.20") -> Path
+⋮----
+def _profile(width: int, height: int, fps: int) -> KdenliveProfile
+⋮----
+def test_frames_to_mlt_timecode_exact() -> None
+⋮----
+cases = [
+⋮----
+def test_compute_kdenlive_file_hash_rules(tmp_path: Path) -> None
+⋮----
+small = tmp_path / "small.bin"
+⋮----
+big = tmp_path / "big.bin"
+⋮----
+expected = hashlib.md5(
+⋮----
+missing = tmp_path / "missing.bin"
+⋮----
+def _rich_spec(tmp_path: Path) -> tuple[KdenliveProjectSpec, Path]
+⋮----
+source = _write_bytes(tmp_path / "source.mp4")
+image = _write_bytes(tmp_path / "overlay.png")
+ass = _ass_file(tmp_path / "subtitles.ass")
+profile = _profile(1920, 1080, 60)
+spec = KdenliveProjectSpec(
+⋮----
+def test_compile_kdenlive_v11_schema_and_rules(tmp_path: Path) -> None
+⋮----
+output = tmp_path / "project.kdenlive"
+⋮----
+root = ET.parse(output).getroot()
+⋮----
+profile = root.find("profile")
+⋮----
+main_bin = root.find("playlist[@id='main_bin']")
+⋮----
+sequence = next(
+sequence_uuid = _property(sequence, "kdenlive:uuid")
+⋮----
+project_tractor = next(
+⋮----
+sequence_tracks = sequence.findall("track")
+⋮----
+audio_tractor = root.find("tractor[@id='tractor1']")
+video_tractor = root.find("tractor[@id='tractor2']")
+⋮----
+playlist0 = root.find("playlist[@id='playlist0']")
+⋮----
+audio_entry = playlist0.find("entry")
+⋮----
+audio_filter_ids = [
+⋮----
+playlist2 = root.find("playlist[@id='playlist2']")
+⋮----
+blank = playlist2.find("blank")
+⋮----
+video_entry = playlist2.find("entry")
+⋮----
+video_filter_ids = [
+⋮----
+transform = next(
+rect = _property(transform, "rect")
+⋮----
+groups_raw = _property(
+groups = json.loads(groups_raw)
+⋮----
+subtitle_file = Path(ass).resolve().as_posix()
+⋮----
+subtitle_filter = next(
+⋮----
+report = validate_kdenlive_file(output)
+⋮----
+source = _write_bytes(tmp_path / "vertical.mp4")
+⋮----
+output = tmp_path / "vertical.kdenlive"
+⋮----
+chain = root.find("chain[@id='chain0']")
+⋮----
+def _minimal_spec(tmp_path: Path) -> KdenliveProjectSpec
+⋮----
+def test_track_overlap_and_invalid_subtitles(tmp_path: Path) -> None
+⋮----
+overlap = KdenliveProjectSpec(
+⋮----
+missing_ass = _minimal_spec(tmp_path)
+⋮----
+invalid_ass = tmp_path / "invalid.ass"
+⋮----
+invalid_spec = _minimal_spec(tmp_path)
+⋮----
+def test_validation_fails_closed(tmp_path: Path) -> None
+⋮----
+output = tmp_path / "valid.kdenlive"
+⋮----
+version = main_bin.find(
+⋮----
+broken = tmp_path / "broken.kdenlive"
+⋮----
+def _make_real_mp4(path: Path) -> Path
+⋮----
+ffmpeg = find_ffmpeg()
+⋮----
+def _make_png(path: Path) -> Path
+⋮----
+def _extract_rgb(path: Path, seconds: float, tmp_path: Path) -> np.ndarray
+⋮----
+raw = tmp_path / f"frame-{seconds:.2f}.rgb"
+⋮----
+data = np.frombuffer(raw.read_bytes(), dtype=np.uint8)
+⋮----
+base = _make_real_mp4(tmp_path / "base.mp4")
+image = _make_png(tmp_path / "red.png")
+ass = _ass_file(tmp_path / "e2e.ass")
+⋮----
+project = tmp_path / "e2e.kdenlive"
+⋮----
+output = tmp_path / "e2e.mp4"
+result = render_kdenlive_mp4(
+⋮----
+blue_frame = _extract_rgb(output, 1.5, tmp_path)
+red_frame = _extract_rgb(output, 2.5, tmp_path)
+subtitle_frame = _extract_rgb(output, 3.5, tmp_path)
+red_mask = (
+⋮----
+changed = (
+````
+
+## File: vf-core/instalar_vf_core.bat
+````batch
+@echo off
+setlocal
+chcp 65001 >nul
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+echo vf-core v1.0.0 - wrapper do instalador unificado vf-studio
+if not exist "%ROOT%\instalar_vf_studio.bat" (
+    echo ERRO: pacote isolado detectado. Use o bundle vf-studio unificado.
+    pause
+    exit /b 1
+)
+call "%ROOT%\instalar_vf_studio.bat" %*
+exit /b %errorlevel%
+````
+
+## File: vf-core/preparar_pasta_vf_core.bat
+````batch
+@echo off
+setlocal
+chcp 65001 >nul
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+echo vf-core v1.0.0 - wrapper do preparador unificado vf-studio
+if not exist "%ROOT%\preparar_pasta_vf_studio.bat" (
+    echo ERRO: pacote isolado detectado. Use o bundle vf-studio unificado.
+    pause
+    exit /b 1
+)
+call "%ROOT%\preparar_pasta_vf_studio.bat" %*
+exit /b %errorlevel%
+````
+
+## File: vf-core/README.md
+````markdown
+# vf-core v1.0.0
+
+Biblioteca compartilhada de primitivas de mídia, contratos de transcrição e
+revisão para as ferramentas VF.
+
+## Instalação e preparação
+
+O fluxo oficial é o instalador unificado da raiz
+(`instalar_vf_studio.bat`), que sincroniza `vf-core[asr]`, `vf-cut[align]` e
+`vf-captions[asr]`, valida os três e cria `TesteRapido/` com todos os MCPs.
+Os bats deste pacote são wrappers de compatibilidade.
+
+O `vf-core` é instalado e preparado separadamente do `vf-cut`.
+
+1. **Instalar o core (uma única vez):**
+   dê duplo clique em `instalar_vf_core.bat`.
+   O script instala/valida `uv`, roda `uv sync --extra asr`, verifica
+   FFmpeg/ffprobe e executa `vf-core health`.
+
+2. **Preparar uma pasta de trabalho:**
+   ```bat
+   preparar_pasta_vf_core.bat "C:\Edicao\MeuProjetoCore"
+   ```
+   A pasta recebe `work/`, `output/`, `vf_core.json` e
+   `VF_CORE_GUIDE.md`. O script não registra MCP e não altera
+   `~/.config/opencode/`.
+
+## Escopo
+
+- Contratos Pydantic universais (`EditedTranscript`, `StageManifest`, `JobState`)
+- FFmpeg/ffprobe seguros, NVENC, fontes isoladas, loudness e leitura WAV
+- Transcrição dual `2C`, `review.html` e verificador visual de sincronia
+- CLI `vf-core`
+
+## Comandos
+
+```bash
+vf-core health
+vf-core check-transcript video.mp4 --transcript edited_transcript.json
+```
+
+## Desenvolvimento
+
+```bash
+uv sync --group dev
+uv run ruff check src tests
+uv run pytest -q
+```
+````
+
+## File: vf-cut/src/vf_cut/planner_reports.py
+````python
+"""Markdown/CSV report rendering and artifact writers for cut planning."""
+⋮----
+RISKY_CUT_MARGIN_DB = 20.0
+RISKY_CUT_ABSOLUTE_FLOOR_DB = -28.0
+RISKY_CUT_MARGIN_CAP_DB = 65.0
+⋮----
+@dataclass(frozen=True)
+class JoinDecision
+⋮----
+index: int
+boundary_sample: int
+requested: CutMode
+applied: CutMode
+delta_samples: int
+reason: str
+⋮----
+@dataclass
+class PlanBuild
+⋮----
+plan: CutPlan
+decisions: list[JoinDecision]
+clips: list[AtomicClip] = field(default_factory=list)
+auto_retake_ids: list[int] = field(default_factory=list)
+⋮----
+def _clamp_seconds(value: float, upper: float) -> float
+⋮----
+dropped = set(plan.dropped_clip_ids)
+kept = [
+duration = plan.edited_duration_sec
+sentences: list[EditedSentence] = []
+last_word_end = 0.0
+last_sentence_end = 0.0
+sentence_id = 0
+⋮----
+segment_source_in = segment.audio_source_in_sample
+segment_source_out = segment.audio_source_out_sample
+offset_samples = (
+⋮----
+clipped_clip_start = max(
+clipped_clip_end = min(
+⋮----
+words: list[EditedWord] = []
+⋮----
+clipped_start = max(
+clipped_end = min(
+⋮----
+edited_start = _clamp_seconds(
+edited_end = _clamp_seconds(
+edited_end = max(edited_start, edited_end)
+⋮----
+edited_start = last_word_end
+⋮----
+last_word_end = edited_end
+⋮----
+sentence_start = _clamp_seconds(
+sentence_end = _clamp_seconds(
+sentence_end = max(sentence_start, sentence_end)
+⋮----
+sentence_start = last_sentence_end
+⋮----
+text = (
+⋮----
+last_sentence_end = sentence_end
+⋮----
+transcript = build_edited_transcript(
+⋮----
+def _clip_edge_word(clip: AtomicClip, edge: str) -> str
+⋮----
+tokens = _clip_text_tokens(clip.text)
+⋮----
+"""List cut edges whose source energy is above the noise floor margin.
+
+    This is a read-only audit: it never mutates segments, removed segments or
+    the edited duration.
+    """
+⋮----
+rms = np.asarray(rms_db_10ms, dtype=np.float64)
+⋮----
+floor = (
+threshold = max(floor + margin_db, RISKY_CUT_ABSOLUTE_FLOOR_DB)
+fps_num = plan.media.fps_num
+fps_den = plan.media.fps_den
+sample_rate = plan.media.sample_rate
+bin_samples = max(1, sample_rate // 100)
+total_frames = plan.media.total_frames
+⋮----
+risky: list[RiskyCut] = []
+⋮----
+edges = (
+⋮----
+source_sample = frame_to_sample(
+index = source_sample // bin_samples
+⋮----
+edge_db = float(rms[index])
+⋮----
+edit_sample = frame_to_sample(
+matched = _nearest_clip(clips, source_sample) if clips else None
+⋮----
+clip_id = f"C{matched.clip_id}"
+nearby_word = _clip_edge_word(matched, edge)
+⋮----
+clip_id = segment.clip_id
+nearby_word = ""
+⋮----
+def _format_seconds(sample: int) -> str
+⋮----
+def _render_audit(build: PlanBuild) -> str
+⋮----
+plan = build.plan
+stats = plan.stats
+lines = [
+⋮----
+gaps = sorted(
+⋮----
+duration = (
+⋮----
+def _mmss_d(seconds: float) -> str
+⋮----
+tenths = max(0, int(round(seconds * 10.0)))
+⋮----
+plan_path = work_dir / "cut_plan.json"
+audit_path = work_dir / "cut_audit.md"
+⋮----
+kept = {
+⋮----
+visual = gap.visual_kind
+⋮----
+visual = f"{visual} ({gap.visual_motion_score:.3f})"
+⋮----
+source_in = frame_to_sample(
+source_out = frame_to_sample(
+timeline_in = frame_to_sample(
+timeline_out = frame_to_sample(
+members = [
+⋮----
+text = _clip_text_in_range(clip, source_in, source_out)
+⋮----
+non_speech = [
+⋮----
+stutters = [
+⋮----
+empty_asr = [
+⋮----
+restarts = [
+⋮----
+word = risky.nearby_word or "[sem palavra próxima]"
+⋮----
+ordered = sorted(clips, key=lambda item: item.start_sample)
+next_by_id: dict[int, AtomicClip | None] = {}
+⋮----
+diff_lines = [
+⋮----
+next_clip = next_by_id.get(clip.clip_id)
+next_text = (
+labels: list[str] = []
+⋮----
+reason = " + ".join(labels) if labels else "descartado manualmente"
+⋮----
+def _write_clip_csv(work_dir: Path, plan: CutPlan) -> None
+⋮----
+writer = csv.DictWriter(
+````
+
+## File: vf-cut/tests/test_phase4_nle_and_mcp.py
+````python
+def _media() -> models.MediaInfo
+⋮----
+def _plan(cut_mode: models.CutMode = "j_cut") -> models.CutPlan
+⋮----
+media = _media()
+clips = [
+⋮----
+def test_nle_writers_emit_expected_clips_and_offsets(tmp_path: Path) -> None
+⋮----
+plan = _plan("j_cut")
+resolve = nle.write_resolve(plan, tmp_path / "resolve.fcpxml")
+premiere = nle.write_premiere(plan, tmp_path / "premiere.xml")
+kdenlive = nle.write_kdenlive(plan, tmp_path / "kdenlive.kdenlive")
+⋮----
+resolve_validation = nle.validate_nle_file(
+⋮----
+premiere_validation = nle.validate_nle_file(
+⋮----
+kdenlive_validation = nle.validate_nle_file(
+⋮----
+resolve_root = ET.parse(resolve).getroot()
+⋮----
+premiere_root = ET.parse(premiere).getroot()
+⋮----
+video_items = premiere_root.findall(".//video/track/clipitem")
+audio_items = premiere_root.findall(".//audio/track/clipitem")
+⋮----
+kdenlive_root = ET.parse(kdenlive).getroot()
+main_bin = kdenlive_root.find(".//playlist[@id='main_bin']")
+⋮----
+version = main_bin.find(
+⋮----
+sequence = next(
+⋮----
+project_tractor = next(
+⋮----
+audio_tractor = kdenlive_root.find("tractor[@id='tractor1']")
+video_tractor = kdenlive_root.find("tractor[@id='tractor2']")
+⋮----
+audio_entries = kdenlive_root.findall(
+video_entries = kdenlive_root.findall(
+⋮----
+services = {
+⋮----
+def test_nle_hard_cut_has_no_audio_offset(tmp_path: Path) -> None
+⋮----
+plan = _plan("hard")
+⋮----
+validation = nle.validate_nle_file(
+⋮----
+path,  # type: ignore[arg-type]
+kind,  # type: ignore[arg-type]
+⋮----
+def test_nle_validator_rejects_wrong_clip_count(tmp_path: Path) -> None
+⋮----
+def test_pathurl_encodes_windows_drive_and_spaces() -> None
+⋮----
+def test_tools_are_registered() -> None
+⋮----
+tools = asyncio.run(mcp_server.mcp.get_tools())
+⋮----
+def test_check_flag_prints_json_and_exits_zero() -> None
+⋮----
+completed = subprocess.run(
+⋮----
+payload = json.loads(completed.stdout)
+⋮----
+def test_agents_md_is_compact_and_covers_flow() -> None
+⋮----
+path = Path(__file__).resolve().parents[1] / "AGENTS.md"
+text = path.read_text(encoding="utf-8")
+⋮----
+def test_tool_guard_returns_error_json(tmp_path: Path) -> None
+⋮----
+async def _call() -> dict
+⋮----
+result = await client.call_tool(
+⋮----
+data = asyncio.run(_call())
+⋮----
+def _make_speech_video(ffmpeg: str, path: Path) -> None
+⋮----
+audio_sources = [
+command = [
+filter_parts = []
+labels = []
+⋮----
+@pytest.mark.integration
+def test_e2e_four_tools_j_cut(tmp_path: Path, ffmpeg: str) -> None
+⋮----
+video = tmp_path / "entrada com espaços.mp4"
+⋮----
+work = tmp_path / "work"
+exports = tmp_path / "exports"
+⋮----
+async def _run() -> tuple[dict, dict, dict, dict, dict, dict]
+⋮----
+analyze = await client.call_tool(
+cached = await client.call_tool(
+page = await client.call_tool(
+transcript = await client.call_tool(
+plan = await client.call_tool(
+export = await client.call_tool(
+⋮----
+progress = json.loads((work / "progress.json").read_text(encoding="utf-8"))
+⋮----
+stem = "entrada com espaços"
+````
+
+## File: vf-cut/tests/test_phase5_setup_local.py
+````python
+SOURCE_AGENTS = Path(__file__).resolve().parents[1] / "AGENTS.md"
+⋮----
+target = tmp_path / "projeto com espaços"
+⋮----
+summary = setup_local.run(target, create=True, self_check=False)
+⋮----
+config_path = target / "opencode.json"
+raw = config_path.read_bytes()
+⋮----
+config = json.loads(raw.decode("utf-8"))
+⋮----
+vf_cut = config["mcp"]["vf-cut"]
+⋮----
+target = tmp_path / "projeto"
+⋮----
+config = json.loads(config_path.read_text(encoding="utf-8"))
+⋮----
+repo = tmp_path / "repo"
+⋮----
+config = json.loads(
+⋮----
+def test_preserve_bom_other_mcp_and_existing_agents(tmp_path: Path) -> None
+⋮----
+original = {
+original_bytes = b"\xef\xbb\xbf" + json.dumps(
+⋮----
+summary = setup_local.run(target, self_check=False)
+⋮----
+updated = json.loads((target / "opencode.json").read_text(encoding="utf-8"))
+⋮----
+guide = target / "VF_CUT_GUIDE.md"
+⋮----
+def test_missing_target_requires_create(tmp_path: Path) -> None
+⋮----
+target = tmp_path / "nao-existe"
+⋮----
+def test_refuses_global_config_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
+⋮----
+home = tmp_path / "home"
+⋮----
+global_dir = home / ".config" / "opencode"
+⋮----
+sentinel = global_dir / "sentinel.txt"
+⋮----
+before = sorted(path.name for path in global_dir.iterdir())
+⋮----
+after = sorted(path.name for path in global_dir.iterdir())
+⋮----
+def test_invalid_existing_json_fails_closed(tmp_path: Path) -> None
+⋮----
+def test_module_cli_registers_local_workspace(tmp_path: Path) -> None
+⋮----
+target = tmp_path / "cli"
+completed = subprocess.run(
+payload = json.loads(completed.stdout)
+⋮----
+def test_unified_installer_bat_contains_required_steps() -> None
+⋮----
+bat = (
+lowered = bat.lower()
+````
+
+## File: vf-cut/tests/test_v33_installers_and_cleanup.py
+````python
+ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = ROOT.parent
+⋮----
+def test_installer_is_a_wrapper_for_unified_workspace_installer() -> None
+⋮----
+text = (ROOT / "instalar_vf_cut.bat").read_text(encoding="utf-8")
+lowered = text.lower()
+⋮----
+def test_prepare_folder_is_a_wrapper_for_unified_preparer() -> None
+⋮----
+text = (ROOT / "preparar_pasta_vf_cut.bat").read_text(encoding="utf-8")
+⋮----
+def test_legacy_docs_acceptance_and_release_notes_are_gone() -> None
+⋮----
+removed_in_package = (
+⋮----
+old_specs = list(REPO_ROOT.glob("especificacao-vf-cut-v*.md"))
+old_plans = list(REPO_ROOT.glob("plano-implementacao-vf-cut-v*.md"))
+⋮----
+def test_pyproject_has_no_aligner_extra_or_qwen() -> None
+⋮----
+payload = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+raw = (ROOT / "pyproject.toml").read_text(encoding="utf-8").lower()
+⋮----
+optional = payload["project"].get("optional-dependencies", {})
+⋮----
+def test_source_has_no_dead_qwen_references() -> None
+⋮----
+text = path.read_text(encoding="utf-8").lower()
+⋮----
+def test_readme_documents_v33_and_both_installers() -> None
+⋮----
+text = (ROOT / "README.md").read_text(encoding="utf-8")
+````
+
+## File: vf-cut/tests/test_v34_gate_guards_caches_and_bats.py
+````python
+def _clip() -> models.AtomicClip
+⋮----
+def _result(clip: models.AtomicClip) -> asr.ClipTranscriptionResult
+⋮----
+video = make_mp4("glossary.mp4", seconds=2.0, size="320x180")
+work = tmp_path / "work"
+clip = _clip()
+captured: dict[str, object] = {}
+⋮----
+def _transcribe(clips, audio, **kwargs)
+⋮----
+result = mcp_server._analyze_impl(
+⋮----
+manifest = (work / "manifest.json").read_text(encoding="utf-8")
+⋮----
+video = make_mp4("raw-cache.mp4", seconds=2.0, size="320x180")
+⋮----
+calls = 0
+⋮----
+def _detect(*args, **kwargs)
+⋮----
+video = make_mp4("raw-cache-invalidate.mp4", seconds=2.0, size="320x180")
+⋮----
+def test_plan_requires_trim_word_proofs(tmp_path: Path) -> None
+⋮----
+def test_installer_requires_both_ffmpeg_and_ffprobe() -> None
+⋮----
+root = Path(__file__).resolve().parents[1]
+text = (root.parent / "instalar_vf_studio.bat").read_text(
+nested = (
+⋮----
+def test_prepare_folder_strips_trailing_backslashes() -> None
+⋮----
+text = (root.parent / "preparar_pasta_vf_studio.bat").read_text(
+⋮----
+def test_agents_documents_v34_trim_proof_and_retakes() -> None
+⋮----
+text = (root / "AGENTS.md").read_text(encoding="utf-8")
+⋮----
+def test_readme_documents_sample_cache_behavior() -> None
+⋮----
+text = (root / "README.md").read_text(encoding="utf-8")
+````
+
+## File: vf-cut/tests/test_v42_windows_ctc_and_editorial_fixes.py
+````python
+ROOT = Path(__file__).resolve().parents[1]
+⋮----
+def test_v42_version_and_cache_version() -> None
+⋮----
+def test_v42_aligner_source_has_no_autoprocessor_or_kenlm() -> None
+⋮----
+source = Path(aligner.__file__).read_text(encoding="utf-8")
+⋮----
+def test_v42_pyproject_has_no_pyctcdecode_or_kenlm() -> None
+⋮----
+raw = (ROOT / "pyproject.toml").read_text(encoding="utf-8").lower()
+⋮----
+calls: dict[str, object] = {}
+⋮----
+class FakeFeatureExtractor
+⋮----
+@classmethod
+        def from_pretrained(cls, model_id: str) -> str
+⋮----
+class FakeTokenizer
+⋮----
+class FakeProcessor
+⋮----
+class FakeModel
+⋮----
+def __init__(self) -> None
+⋮----
+def to(self, device: str)
+⋮----
+def eval(self)
+⋮----
+class FakeAutoModel
+⋮----
+@classmethod
+        def from_pretrained(cls, model_id: str) -> FakeModel
+⋮----
+class FakeAutoProcessor
+⋮----
+@classmethod
+        def from_pretrained(cls, model_id: str) -> object
+⋮----
+fake_transformers = types.ModuleType("transformers")
+⋮----
+target = tmp_path / "projeto"
+⋮----
+config = json.loads(
+⋮----
+config_path = target / "opencode.json"
+⋮----
+config = json.loads(config_path.read_text(encoding="utf-8"))
+vf_cut = config["mcp"]["vf-cut"]
+⋮----
+def test_v42_unified_installer_sets_utf8_and_kills_mcps() -> None
+⋮----
+text = (
+lowered = text.lower()
+⋮----
+def test_v42_installers_show_version_441() -> None
+⋮----
+text = (ROOT / name).read_text(encoding="utf-8")
+⋮----
+tokens = text.split()
+words = [
+⋮----
+def _gate(clips, rms_db_10ms=None)
+⋮----
+clip = models.AtomicClip(
+rms = np.full(200, -60.0, dtype=np.float64)
+⋮----
+def test_v42_aligned_tail_never_recuts_inside_kept_word() -> None
+⋮----
+legacy = planner._tail_protected_cut(
+fixed = planner._tail_protected_cut(
+⋮----
+def test_v42_aligned_tail_floor_without_audio() -> None
+⋮----
+def test_v42_apply_clip_trims_respects_aligned_floor() -> None
+⋮----
+def test_v42_group_coverage_uses_kept_union_within_90s() -> None
+⋮----
+group = [
+kept = [
+dropped_ids = {clip.clip_id for clip in group}
+⋮----
+warnings = planner._destructive_drop_warnings(
+⋮----
+def test_v42_coverage_window_default_is_90s() -> None
+⋮----
+near = _drop_clip(1, "palavra", start=80.0)
+far = _drop_clip(2, "palavra", start=100.0)
+⋮----
+def test_v42_long_aborted_clip_is_inviolable() -> None
+⋮----
+clip = _drop_clip(76, text, flags=["ABORTED"])
+⋮----
+manual = planner._destructive_drop_warnings(
+confirmed = planner._destructive_drop_warnings(
+⋮----
+def test_v42_anaphoric_subject_guard_blocks_c77() -> None
+⋮----
+dropped = _drop_clip(77, "As empresas de IA,", start=0.0)
+kept = _drop_clip(78, "Elas chegaram no limite", start=2.0)
+⋮----
+def test_v42_anaphoric_subject_guard_ignores_known_subject() -> None
+⋮----
+previous = _drop_clip(
+dropped = _drop_clip(77, "As empresas de IA,", start=2.0)
+kept = _drop_clip(78, "Elas chegaram no limite", start=4.0)
+⋮----
+def test_v42_anaphoric_subject_guard_ignores_non_anaphoric_start() -> None
+⋮----
+kept = _drop_clip(78, "O mercado chegou no limite", start=2.0)
+⋮----
+def test_v42_anaphoric_subject_guard_ignores_repeated_content() -> None
+⋮----
+dropped = _drop_clip(99, "ele entende o treino", start=0.0)
+kept = _drop_clip(
+⋮----
+def test_v42_discourse_tag_echo_blocks_c40() -> None
+⋮----
+left = _drop_clip(
+right = _drop_clip(
+⋮----
+residuals = _gate([left, right])
+echo = next(
+⋮----
+def test_v42_discourse_tag_echo_ignores_c72_c73() -> None
+⋮----
+def test_v42_single_word_c3_still_drops_left() -> None
+⋮----
+left = _drop_clip(3, "Absurdo.", start=0.0)
+right = _drop_clip(4, "Absurdo, né gente?", start=2.0)
+⋮----
+def test_v42_short_exact_prefix_blocks_c56() -> None
+⋮----
+left = _drop_clip(56, "O que faz?", start=0.0)
+⋮----
+def test_v42_short_exact_prefix_blocks_que_e() -> None
+⋮----
+left = _drop_clip(41, "que é", start=0.0)
+right = _drop_clip(42, "que é isso", start=2.0)
+⋮----
+def test_v42_verify_short_prefix_blocks() -> None
+⋮----
+items = verify._junction_text_repetitions(
+⋮----
+def test_v42_verify_short_boundary_echo_blocks() -> None
+⋮----
+left = _drop_clip(41, "vai que é", start=0.0)
+⋮----
+def test_v42_content_overlap_14_24_blocks_c98_c101() -> None
+⋮----
+def test_v42_verify_content_overlap_14_24_blocks() -> None
+⋮----
+def test_v42_trailing_preposition_trims_last_word() -> None
+⋮----
+clip = _drop_clip(
+following = _drop_clip(32, "próximo passo", start=2.2)
+rms = np.full(600, -20.0, dtype=np.float64)
+⋮----
+residuals = _gate([clip, following], rms_db_10ms=rms)
+item = next(
+⋮----
+def test_v42_force_only_without_safe_valley() -> None
+⋮----
+action = {
+safe_rms = np.full(100, -20.0, dtype=np.float64)
+⋮----
+flat_rms = np.full(100, -20.0, dtype=np.float64)
+⋮----
+safe = planner._ensure_trim_force(
+flat = planner._ensure_trim_force(
+````
+
+## File: vf-cut/tests/test_v44_bridge_and_kdenlive26.py
+````python
+tokens = text.split()
+step = (end_sec - start_sec) / max(1, len(tokens))
+words = [
+⋮----
+def _fake_media(tmp_path: Path) -> models.MediaInfo
+⋮----
+source = tmp_path / "source.mp4"
+⋮----
+payload = {
+⋮----
+info = media.probe_media(source)
+clips = [
+work = tmp_path / f"work_{source.stem}"
+⋮----
+plan = planner.build_cut_plan(
+⋮----
+info = _fake_media(tmp_path)
+⋮----
+plan = planner.build_plan(
+transcript = planner_reports.build_edited_transcript(plan, clips)
+⋮----
+clip_sentences = [
+⋮----
+source = make_mp4("dry.mp4", seconds=1.0)
+⋮----
+work = tmp_path / "work_dry"
+⋮----
+source = tmp_path / f"plan_{cut_mode}.mp4"
+⋮----
+info = models.MediaInfo(
+⋮----
+plan = _plan_60(tmp_path, cut_mode=cut_mode)
+project = nle.write_kdenlive(
+report = validate_kdenlive_file(project)
+⋮----
+root = ET.parse(project).getroot()
+profile = root.find("profile")
+⋮----
+main_bin = root.find("playlist[@id='main_bin']")
+⋮----
+version = main_bin.find(
+⋮----
+sequence = next(
+⋮----
+project_tractor = next(
+⋮----
+groups = json.loads(
+⋮----
+children = group["children"]
+⋮----
+audio_filter_ids = {
+⋮----
+validation = nle.validate_nle_file(
+⋮----
+source = make_mp4(
+⋮----
+project = nle.write_kdenlive(plan, tmp_path / "render.kdenlive")
+output = tmp_path / "render.mp4"
+result = render_kdenlive_mp4(
+rendered = Path(result.output_path)
+⋮----
+probe = media.probe_media(rendered)
+⋮----
+source = make_mp4("kdenlive_only.mp4", seconds=1.0)
+⋮----
+output = tmp_path / "kdenlive_only"
+payload = mcp_server._export_impl(
+⋮----
+job_path = Path(str(payload["job_state_path"]))
+transcript_path = Path(
+base_path = Path(str(payload["base_timeline_path"]))
+⋮----
+job = read_json_model(job_path, JobState)
+⋮----
+base = read_json_model(base_path, BaseTimeline)
+⋮----
+transcript = read_json_model(
+⋮----
+source = make_mp4("recut_only.mp4", seconds=1.0)
+⋮----
+output = tmp_path / "recut_only"
+⋮----
+job = read_json_model(
+⋮----
+base = read_json_model(
+⋮----
+source = make_mp4("dry_export.mp4", seconds=1.0)
+⋮----
+output = tmp_path / "dry_export"
+⋮----
+source = make_mp4("envelope2b.mp4", seconds=2.0)
+⋮----
+output = tmp_path / "envelope2b"
+⋮----
+project = compile_envelope_kdenlive(
+⋮----
+source_a = make_mp4("a.mp4", seconds=1.2)
+source_b = make_mp4("b.mp4", seconds=1.0)
+⋮----
+shared_output = tmp_path / "shared"
+⋮----
+payloads = list(
+⋮----
+transcript_paths = {
+base_paths = {
+job_paths = {
+⋮----
+preview_job = read_json_model(
+kdenlive_job = read_json_model(
+⋮----
+preview_mp4 = Path(preview_job.base_video)
+⋮----
+preview_transcript = read_json_model(
+kdenlive_transcript = read_json_model(
+⋮----
+html_path = tmp_path / "transcript_check.html"
+result = build_transcript_check_html(
+text = result.read_text(encoding="utf-8")
+````
+
+## File: vf-cut/instalar_vf_cut.bat
+````batch
+@echo off
+setlocal
+chcp 65001 >nul
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+echo vf-cut v4.4.1 - wrapper do instalador unificado vf-studio
+if not exist "%ROOT%\instalar_vf_studio.bat" (
+    echo ERRO: pacote isolado detectado. Use o bundle vf-studio unificado.
+    pause
+    exit /b 1
+)
+call "%ROOT%\instalar_vf_studio.bat" %*
+exit /b %errorlevel%
+````
+
+## File: vf-cut/preparar_pasta_vf_cut.bat
+````batch
+@echo off
+setlocal
+chcp 65001 >nul
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+echo vf-cut v4.4.1 - wrapper do preparador unificado vf-studio
+if not exist "%ROOT%\preparar_pasta_vf_studio.bat" (
+    echo ERRO: pacote isolado detectado. Use o bundle vf-studio unificado.
+    pause
+    exit /b 1
+)
+call "%ROOT%\preparar_pasta_vf_studio.bat" %*
+exit /b %errorlevel%
+````
+
 ## File: vf-cut/README.md
 ````markdown
 # vf-cut v4.4.1
@@ -10844,6 +12552,11 @@ planeja cortes determinísticos, aplica guardas editoriais e exporta MP4,
 Projetos NLE e Recut.
 
 ## Instalação em 2 passos
+
+O fluxo oficial é o instalador unificado da raiz
+(`instalar_vf_studio.bat`), que instala `vf-core[asr]`, `vf-cut[align]` e
+`vf-captions[asr]`, valida os três e configura `TesteRapido/` com todos os
+MCPs. Os bats deste pacote são wrappers de compatibilidade.
 
 1. **Instalar o motor (uma única vez):**
    dê duplo clique em `instalar_vf_cut.bat`.
@@ -11078,6 +12791,9 @@ vf-cut/out/
 vf-cut/render/
 vf-cut/exports/
 
+# generated by instalar_vf_studio.bat
+TesteRapido/
+
 # OS / editors
 .DS_Store
 Thumbs.db
@@ -11142,6 +12858,788 @@ Os pacotes mantêm seus próprios nomes e versões (`vf_cut` 4.4.1 e
   `vf-cut`, desconsiderando artefatos ignorados.
 - Os checksums dos assets foram validados com
   `sha256sum -c SHA256SUMS-v4.4.1.txt` antes da publicação.
+
+## Pós-migração
+
+- `releases/repomix-vf-studio-v1.0.0.md` — pacote de contexto Repomix do
+  workspace completo (README, MIGRATION, vf-core e vf-cut), gerado após a
+  criação do repositório.
+````
+
+## File: vf-core/src/vf_core/__init__.py
+````python
+"""vf-core: shared media, transcript and review primitives."""
+⋮----
+__version__ = "1.0.0"
+⋮----
+__all__ = [
+````
+
+## File: vf-core/src/vf_core/contracts.py
+````python
+"""Universal Pydantic contracts and atomic JSON I/O."""
+⋮----
+T = TypeVar("T", bound=BaseModel)
+⋮----
+class EditedWord(BaseModel)
+⋮----
+model_config = ConfigDict(extra="forbid")
+⋮----
+word: str
+edited_start_sec: float = Field(ge=0.0)
+edited_end_sec: float = Field(ge=0.0)
+source_start_sec: float = Field(ge=0.0)
+source_end_sec: float = Field(ge=0.0)
+clip_id: str = ""
+prob: float = Field(default=1.0, ge=0.0, le=1.0)
+⋮----
+@model_validator(mode="after")
+    def _check_bounds(self) -> EditedWord
+⋮----
+class EditedSentence(BaseModel)
+⋮----
+id: int = Field(ge=0)
+⋮----
+text: str
+words: list[EditedWord] = Field(default_factory=list)
+⋮----
+@model_validator(mode="after")
+    def _check_bounds(self) -> EditedSentence
+⋮----
+class EditedTranscript(BaseModel)
+⋮----
+schema_version: Literal[1] = 1
+origin: Literal["vf_cut", "fallback_asr"] = "vf_cut"
+language: str = "pt"
+source_video: str = Field(min_length=1)
+edited_video: str = ""
+fps_num: int = Field(gt=0)
+fps_den: int = Field(gt=0)
+width: int = Field(gt=0)
+height: int = Field(gt=0)
+edited_duration_sec: float = Field(ge=0.0)
+sentences: list[EditedSentence] = Field(default_factory=list)
+⋮----
+class AssetEntry(BaseModel)
+⋮----
+asset_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+stage: Literal["captions", "broll", "motion", "audio", "shorts"]
+kind: Literal["video", "image", "card", "audio", "music", "sfx", "subtitle"]
+path: str = Field(min_length=1)
+start_sec: float = Field(ge=0.0)
+end_sec: float = Field(gt=0.0)
+duration_sec: float = Field(gt=0.0)
+z_hint: int = Field(default=10, ge=0, le=50)
+has_alpha: bool = False
+provider: str = "local"
+license: str = "unknown"
+source_url: str = ""
+approved: bool = True
+meta: dict[str, Any] = Field(default_factory=dict)
+⋮----
+@model_validator(mode="after")
+    def _check_range(self) -> AssetEntry
+⋮----
+class StageManifest(BaseModel)
+⋮----
+base_video: str = Field(min_length=1)
+assets: list[AssetEntry] = Field(default_factory=list)
+kdenlive_path: str = ""
+preview_path: str = ""
+created_at_utc: str = Field(min_length=1)
+⋮----
+class JobState(BaseModel)
+⋮----
+job_id: str = Field(min_length=1)
+project_dir: str = Field(min_length=1)
+⋮----
+base_video: str = ""
+base_timeline_path: str = ""
+edited_transcript_path: str = ""
+⋮----
+completed_stages: list[str] = Field(default_factory=list)
+skipped_stages: list[str] = Field(default_factory=list)
+manifests: dict[str, str] = Field(default_factory=dict)
+⋮----
+class ReviewItem(BaseModel)
+⋮----
+kind: Literal["video", "image", "audio", "card"]
+local_path: str = Field(min_length=1)
+⋮----
+spoken_context: str = ""
+title: str = ""
+note: str = ""
+license: str = ""
+provider: str = ""
+⋮----
+target = Path(path)
+⋮----
+payload = (
+temporary = target.with_name(
+⋮----
+def read_json_model(path: Path, model_cls: type[T]) -> T
+⋮----
+text = Path(path).read_text(encoding="utf-8-sig")
+````
+
+## File: vf-cut/src/vf_cut/mcp_server.py
+````python
+"""FastMCP server exposing the four vf-cut tools."""
+⋮----
+Aggressiveness = Literal["relaxed", "balanced", "tight"]
+CutMode = Literal["hard", "j_cut", "l_cut"]
+ExportTarget = Literal[
+⋮----
+EXPORT_TARGETS: tuple[ExportTarget, ...] = (
+⋮----
+mcp = FastMCP("vf-cut", version=__version__)
+_PROGRESS_LOCK = threading.Lock()
+⋮----
+def _safe_stderr(message: str) -> None
+⋮----
+def _write_progress(work: Path, stage: str, current: int, total: int) -> None
+⋮----
+percent = round(100.0 * current / total, 1) if total > 0 else 0.0
+payload = {
+⋮----
+temporary = work / ".progress.tmp"
+⋮----
+ProgressCallback = Callable[[str, int, int], None]
+⋮----
+future = asyncio.run_coroutine_threadsafe(
+⋮----
+loop = asyncio.get_running_loop()
+⋮----
+def progress(stage: str, current: int, total: int) -> None
+⋮----
+_FIX_HINTS = {
+⋮----
+def _tool_error(fn: Callable[..., dict[str, object]], exc: Exception) -> dict[str, object]
+⋮----
+code = exc.code or "media_error"
+payload: dict[str, object] = {
+⋮----
+value = getattr(exc, key, None)
+⋮----
+code = "file_not_found"
+⋮----
+code = "output_file_locked"
+⋮----
+code = "validation_error"
+⋮----
+code = "internal_error"
+⋮----
+signature = inspect.signature(fn, eval_str=True)
+⋮----
+signature = inspect.signature(fn)
+⋮----
+hints = get_type_hints(fn, include_extras=True)
+⋮----
+hints = {}
+⋮----
+def tool_guard(fn: Callable[..., Any]) -> Callable[..., Any]
+⋮----
+@wraps(fn)
+        async def async_guarded(*args: object, **kwargs: object) -> object
+⋮----
+async_guarded.__signature__ = signature  # type: ignore[attr-defined]
+⋮----
+@wraps(fn)
+    def guarded(*args: object, **kwargs: object) -> dict[str, object]
+⋮----
+guarded.__signature__ = signature  # type: ignore[attr-defined]
+⋮----
+def _write_json(path: Path, payload: object) -> None
+⋮----
+def _write_json_atomic(path: Path, payload: object) -> None
+⋮----
+def _transcript_sha256(work: Path) -> str
+⋮----
+def _clip_ids_from_transcript(transcript: dict[str, object]) -> set[int]
+⋮----
+clips = transcript.get("clips")
+⋮----
+ids: set[int] = set()
+⋮----
+clip_id = clip.get("clip_id")
+⋮----
+def _read_state(work: Path) -> dict[str, object] | None
+⋮----
+path = work / "read_state.json"
+⋮----
+payload = json.loads(path.read_text(encoding="utf-8-sig"))
+⋮----
+def _state_read_ids(state: dict[str, object] | None) -> set[int]
+⋮----
+raw = state.get("read_clip_ids", [])
+⋮----
+ids = _clip_ids_from_transcript(transcript)
+state: dict[str, object] = {
+⋮----
+all_ids = _clip_ids_from_transcript(transcript)
+sha = _transcript_sha256(work)
+state = _read_state(work)
+⋮----
+read_ids: set[int] = set()
+⋮----
+read_ids = _state_read_ids(state) & all_ids
+⋮----
+updated: dict[str, object] = {
+⋮----
+transcript = _load_transcript(work)
+⋮----
+missing = sorted(all_ids - read_ids)
+⋮----
+ordered = sorted(all_ids)
+next_offset = ordered.index(missing[0])
+⋮----
+expected_prompt_hash = prompt_sha256 or hashlib.sha256(
+manifest_path = work / "manifest.json"
+required = (
+⋮----
+manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+⋮----
+stat = video.stat()
+⋮----
+def _load_transcript(work: Path) -> dict[str, object]
+⋮----
+path = work / "transcript.json"
+⋮----
+def _av_start_offset_sec(info: object) -> float
+⋮----
+cache_path = work / "raw_clips.json"
+key = _raw_clips_cache_key(
+⋮----
+payload = json.loads(
+raw = payload.get("clips") if isinstance(payload, dict) else None
+⋮----
+clips = detect_atomic_clips(
+⋮----
+video = Path(video_path).resolve()
+⋮----
+work = Path(work_dir).resolve()
+⋮----
+glossary_terms = [term for term in (glossary or []) if term.strip()]
+resolved_prompt = initial_prompt.strip()
+hotwords_used = build_hotwords(glossary_terms, topic)
+prompt_sha256 = hashlib.sha256(
+⋮----
+analysis_path = work / "analysis.json"
+⋮----
+assets = ensure_analysis_assets(video, work, force=force)
+info = assets.media
+audio = load_wav_16k_float32(assets.wav_path)
+rms = np.load(assets.rms_path, allow_pickle=False)
+av_offset = _av_start_offset_sec(info)
+clips = _load_or_detect_raw_clips(
+sample = sample_clips_for_glossary(
+⋮----
+clips_payload = transcript.get("clips", [])
+⋮----
+clips_payload = []
+analysis_payload: dict[str, object] = {}
+⋮----
+loaded = json.loads(
+⋮----
+analysis_payload = loaded
+⋮----
+analysis_payload = {}
+device_used = str(
+speech_count = sum(
+⋮----
+transcription = transcribe_clips(
+clips_out = transcription.clips
+clips_payload = [
+speech_count = sum(clip.kind == "speech" for clip in clips_out)
+editorial_counts = transcription.editorial_counts
+transcript = {
+⋮----
+analysis_payload = json.loads(
+⋮----
+def _compact_clip_words(clip: dict[str, object]) -> list[dict[str, object]]
+⋮----
+words = clip.get("words", [])
+⋮----
+compact: list[dict[str, object]] = []
+⋮----
+_NUMBERED_WORD_FLAGS = frozenset(
+_NUMBERED_WORDS_MAX = 80
+⋮----
+def _numbered_words(clip: dict[str, object]) -> str
+⋮----
+parts: list[str] = []
+⋮----
+text = str(word.get("text", "")).strip()
+⋮----
+index = word.get("index", position)
+⋮----
+index = position
+⋮----
+overlap = min(5, max(0, limit - 1))
+⋮----
+clips_payload = transcript.get("clips")
+⋮----
+total = len(clips_payload)
+page = clips_payload[offset : offset + limit]
+next_offset = (
+compact_clips: list[dict[str, object]] = []
+filler_count = 0
+⋮----
+flags = clip.get("flags", [])
+⋮----
+flags = []
+⋮----
+start_sample = int(clip.get("start_sample", 0))
+end_sample = int(clip.get("end_sample", start_sample))
+⋮----
+words = []
+compact_clip: dict[str, object] = {
+⋮----
+numbered = _numbered_words(clip)
+⋮----
+next_step = None
+⋮----
+next_step = (
+page_ids = [
+read_progress = _record_read_state(work, transcript, page_ids)
+⋮----
+def _validate_trim_word_proofs(trims: Sequence[ClipTrim]) -> None
+⋮----
+summary = plan.verify_summary
+⋮----
+confirmed = set(plan.confirm_verify_clip_ids)
+pending: list[dict[str, object]] = []
+⋮----
+clip_ids = item.get("clip_ids")
+⋮----
+clip_ids = []
+⋮----
+def _verify_passed(plan: CutPlan) -> bool
+⋮----
+def _verify_gate_payload(plan: CutPlan) -> dict[str, object] | None
+⋮----
+pending_repetitions = _unconfirmed_verify_repetitions(plan)
+⋮----
+pending_dead = list(summary.dead_silences)
+⋮----
+pending_dead = []
+⋮----
+blocked = _incomplete_read_payload(work)
+⋮----
+ranges = (
+trim_models = (
+add_trim_models = [
+⋮----
+plan = planner.build_cut_plan(
+next_steps: list[str] = []
+⋮----
+status = "needs_confirmation"
+⋮----
+status = "needs_review"
+⋮----
+status = "ok"
+⋮----
+status = "needs_cleanup"
+⋮----
+def _load_plan(work: Path) -> CutPlan
+⋮----
+plan_path = work / "cut_plan.json"
+⋮----
+def _export_error_payload(target: str, exc: Exception) -> dict[str, object]
+⋮----
+code = exc.code or "recut_error"
+⋮----
+_PREFIX_OUTPUT_NAMES: dict[ExportTarget, str] = {
+_DEFAULT_OUTPUT_SUFFIXES: dict[ExportTarget, str] = {
+_TARGET_EXTENSIONS: dict[ExportTarget, str] = {
+⋮----
+name = output_names[target]
+⋮----
+# A prefix replaces the video stem, preserving the v1.3+ override.
+name = f"{filename_prefix}{_PREFIX_OUTPUT_NAMES[target]}"
+⋮----
+name = f"{stem}{_DEFAULT_OUTPUT_SUFFIXES[target]}"
+candidate = Path(name)
+⋮----
+name = f"{filename_prefix}{name}"
+⋮----
+name = f"{name}{_TARGET_EXTENSIONS[target]}"
+⋮----
+source = (
+name = _resolve_output_name(
+source_dir = Path(source).expanduser().resolve().parent
+⋮----
+def _resolve_recut_source(plan: CutPlan, work: Path) -> Path | None
+⋮----
+candidate = Path(raw).expanduser()
+⋮----
+candidate = work / candidate
+⋮----
+work_transcript = work / "edited_transcript.json"
+result = {
+⋮----
+kdenlive = next(
+kdenlive_path = (
+primary = next(
+⋮----
+primary_path = (
+⋮----
+artifact_stem = primary_path.stem
+⋮----
+artifact_stem = Path(kdenlive_path).stem
+⋮----
+artifact_stem = Path(plan.source_path).stem
+⋮----
+base_timeline = nle.build_base_timeline(plan)
+work_base = work / "base_timeline.json"
+out_base = output / f"{artifact_stem}_base_timeline.json"
+⋮----
+transcript = read_json_model(work_transcript, EditedTranscript)
+transcript = transcript.model_copy(
+⋮----
+out_transcript = (
+⋮----
+job = JobState(
+job_path = output / f"{artifact_stem}_job_state.json"
+⋮----
+plan = _load_plan(work)
+stem = Path(plan.source_path).stem
+⋮----
+verify_gate = _verify_gate_payload(plan)
+⋮----
+selected = list(dict.fromkeys(targets or EXPORT_TARGETS))
+unknown = set(selected).difference(EXPORT_TARGETS)
+⋮----
+outputs: list[dict[str, object]] = []
+⋮----
+output = Path(output_dir).resolve() if output_dir else work / "exports"
+⋮----
+def emit(stage: str, current: int, total: int) -> None
+⋮----
+path = _resolve_output_path(
+render_stats: dict[str, object] = {}
+render_work = work / "_render" / f"{target}_{stem}"
+⋮----
+path = render.render_mp4(
+info = probe_media(path)
+stream = render.probe_stream_info(path)
+target_fps = _target_fps(plan, target, preview_fps)
+expected_frames = int(
+checks = {
+⋮----
+source_override = _resolve_recut_source(plan, work)
+path = _resolve_recut_path(
+path = recut.export_recut_project(
+validation_payload = recut.validate_recut_file(path)
+⋮----
+notes: list[str] = []
+⋮----
+recut_output: dict[str, object] = {
+⋮----
+kind = "resolve"
+⋮----
+kind = "premiere"
+⋮----
+kind = "kdenlive"
+⋮----
+validation = nle.validate_nle_file(
+⋮----
+kind,  # type: ignore[arg-type]
+⋮----
+validation_payload = asdict(validation)
+⋮----
+bridge = _bridge_export_artifacts(
+⋮----
+def _executable_version(executable: str) -> str
+⋮----
+completed = run_ffmpeg_safe(
+first_line = (completed.stdout or "").splitlines()
+⋮----
+def _code_mtime() -> str
+⋮----
+source_dir = Path(__file__).resolve().parent
+mtimes = [
+⋮----
+def _rms_db_from_audio(audio_16k: np.ndarray) -> np.ndarray
+⋮----
+audio = np.asarray(audio_16k, dtype=np.float64)
+frame = 160
+usable = (audio.size // frame) * frame
+⋮----
+frames = audio[:usable].reshape(-1, frame)
+rms = np.sqrt(np.mean(frames * frames, axis=1))
+db = 20.0 * np.log10(np.maximum(rms, 1e-9))
+⋮----
+audio_path = temp_dir / "health_vad.wav"
+⋮----
+audio = load_wav_16k_float32(audio_path)
+⋮----
+sample_rate = 16000
+duration = 1.5
+times = np.arange(int(sample_rate * duration)) / sample_rate
+carrier = (
+envelope = 0.5 * (1.0 - np.cos(2.0 * np.pi * 4.0 * times))
+audio = (carrier * (0.2 + 0.8 * envelope)).astype(np.float32)
+⋮----
+aligner_payload = aligner.aligner_status()
+probe: dict[str, object] | None = None
+⋮----
+probe = aligner.probe_aligner()
+⋮----
+result: dict[str, object] = {
+⋮----
+temp_root: Path | None = None
+temporary_dir: Path | None = None
+⋮----
+probe_file = work / ".vf_cut_health.tmp"
+⋮----
+temp_root = work
+⋮----
+temp_root = Path(tempfile.mkdtemp(prefix="vf-cut-health-"))
+⋮----
+ffmpeg = find_ffmpeg()
+⋮----
+ffprobe = find_ffprobe()
+⋮----
+probe = probe_nvenc()
+⋮----
+temporary_dir = Path(
+vad_status: dict[str, object] = {"ok": False}
+⋮----
+rms = _rms_db_from_audio(vad_audio)
+started = time.perf_counter()
+vad_clips = detect_atomic_clips(
+inference_ms = (time.perf_counter() - started) * 1000.0
+active_frames = sum(
+vad_status = {
+⋮----
+sample = temporary_dir / "health.mp4"
+⋮----
+elapsed = time.perf_counter() - started
+⋮----
+def run_self_check() -> dict[str, object]
+⋮----
+"""Extract media, detect atomic clips and transcribe only speech."""
+⋮----
+"""Return a compact transcript with 40-clip pages by default."""
+effective_overlap = min(overlap, max(0, limit - 1))
+⋮----
+"""Build cut_plan.json and cut_audit.md from the analyzed transcript."""
+⋮----
+"""Render MP4s and write/validate Resolve, Premiere, Kdenlive and Recut."""
+⋮----
+"""Prove that FFmpeg, ffprobe, NVENC and the MCP subprocess path work."""
+⋮----
+def main(argv: list[str] | None = None) -> int
+⋮----
+parser = argparse.ArgumentParser(prog="vf-cut-mcp")
+⋮----
+args = parser.parse_args(argv)
+````
+
+## File: vf-cut/src/vf_cut/nle.py
+````python
+"""NLE interchange writers for Resolve, Premiere and Kdenlive."""
+⋮----
+NleKind = Literal["resolve", "premiere", "kdenlive"]
+⋮----
+class NleError(RuntimeError)
+⋮----
+"""Raised when an NLE file cannot be written or validated."""
+⋮----
+@dataclass(frozen=True)
+class NleValidation
+⋮----
+kind: NleKind
+path: str
+video_clips: int
+audio_clips: int
+quarantine_clips: int
+audio_offset_detected: bool
+ok: bool = True
+⋮----
+def _format_fcpxml_time(value: Fraction) -> str
+⋮----
+def fcpxml_frames(frame: int, fps_num: int, fps_den: int) -> str
+⋮----
+def fcpxml_samples(sample: int) -> str
+⋮----
+def _parse_time(value: str | None) -> float
+⋮----
+text = value.strip()
+⋮----
+text = text[:-1]
+⋮----
+def _timebase(plan: CutPlan) -> int
+⋮----
+def _ntsc(plan: CutPlan) -> str
+⋮----
+def pathurl(path: str | Path) -> str
+⋮----
+"""Build an XMEML pathurl, including Windows drive encoding."""
+text = str(path).replace("\\", "/")
+drive = re.match(r"^([A-Za-z]):/(.*)$", text)
+⋮----
+encoded = quote("/" + drive.group(2), safe="/")
+⋮----
+posix = Path(path).resolve().as_posix()
+⋮----
+posix = "/" + posix
+⋮----
+def _source_uri(path: str | Path) -> str
+⋮----
+def _write_xml(root: ET.Element, output: Path, doctype: str | None = None) -> Path
+⋮----
+header = '<?xml version="1.0" encoding="UTF-8"?>\n'
+⋮----
+def _segment_video_frames(segment: CutSegment) -> int
+⋮----
+def _samples_to_frames(sample: int, plan: CutPlan) -> int
+⋮----
+def _append_rate(parent: ET.Element, plan: CutPlan) -> ET.Element
+⋮----
+rate = ET.SubElement(parent, "rate")
+⋮----
+file_element = ET.SubElement(parent, "file", id=file_id)
+⋮----
+media = ET.SubElement(file_element, "media")
+video = ET.SubElement(media, "video")
+video_characteristics = ET.SubElement(video, "samplecharacteristics")
+⋮----
+audio = ET.SubElement(media, "audio")
+audio_characteristics = ET.SubElement(audio, "samplecharacteristics")
+⋮----
+link = ET.SubElement(parent, "link")
+⋮----
+def write_resolve(plan: CutPlan, output_path: str | Path) -> Path
+⋮----
+fps_num = plan.media.fps_num
+fps_den = plan.media.fps_den
+output = Path(output_path)
+⋮----
+root = ET.Element("fcpxml", version="1.10")
+resources = ET.SubElement(root, "resources")
+⋮----
+asset = ET.SubElement(
+⋮----
+library = ET.SubElement(root, "library")
+event = ET.SubElement(library, "event", name="vf-cut")
+project = ET.SubElement(event, "project", name="vf-cut")
+sequence = ET.SubElement(
+spine = ET.SubElement(sequence, "spine")
+⋮----
+clip = ET.SubElement(
+⋮----
+volume = ET.SubElement(clip, "adjust-volume", amount="0dB")
+duration = Fraction(
+⋮----
+fade_out_start = max(
+⋮----
+def write_premiere(plan: CutPlan, output_path: str | Path) -> Path
+⋮----
+root = ET.Element("xmeml", version="4")
+sequence = ET.SubElement(root, "sequence", id="sequence-1")
+⋮----
+media = ET.SubElement(sequence, "media")
+video = ET.SubElement(media, "video", explodedTracks="true")
+video_format = ET.SubElement(video, "format")
+video_characteristics = ET.SubElement(video_format, "samplecharacteristics")
+⋮----
+video_track = ET.SubElement(video, "track")
+⋮----
+audio = ET.SubElement(media, "audio", explodedTracks="true")
+audio_format = ET.SubElement(audio, "format")
+audio_characteristics = ET.SubElement(audio_format, "samplecharacteristics")
+⋮----
+audio_track = ET.SubElement(audio, "track")
+⋮----
+video_duration = segment.timeline_out_frame - segment.timeline_in_frame
+video_clip = ET.SubElement(
+⋮----
+audio_start = _samples_to_frames(
+audio_end = _samples_to_frames(
+audio_in = _samples_to_frames(segment.audio_source_in_sample, plan)
+audio_out = _samples_to_frames(segment.audio_source_out_sample, plan)
+⋮----
+audio_end = audio_start + 1
+⋮----
+audio_out = audio_in + 1
+⋮----
+audio_clip = ET.SubElement(
+⋮----
+source_track = ET.SubElement(audio_clip, "sourcetrack")
+⋮----
+fade_frames = max(
+transition = ET.SubElement(audio_track, "transitionitem")
+⋮----
+effect = ET.SubElement(transition, "effect")
+⋮----
+def _kdenlive_audio_clips(plan: CutPlan) -> list[KdenliveClipItem]
+⋮----
+clips: list[KdenliveClipItem] = []
+previous_end = -1
+⋮----
+source_in = _samples_to_frames(
+source_out = _samples_to_frames(
+duration = max(1, source_out - source_in)
+timeline_in = _samples_to_frames(
+⋮----
+timeline_in = max(timeline_in, previous_end)
+previous_end = timeline_in + duration
+⋮----
+def _kdenlive_video_clips(plan: CutPlan) -> list[KdenliveClipItem]
+⋮----
+def build_kdenlive_spec(plan: CutPlan) -> KdenliveProjectSpec
+⋮----
+"""Build the canonical A1/V1 Kdenlive project spec for a plan."""
+⋮----
+def build_base_timeline(plan: CutPlan) -> BaseTimeline
+⋮----
+"""Derive a reusable base timeline from the Kdenlive project spec."""
+spec = build_kdenlive_spec(plan)
+⋮----
+def write_kdenlive(plan: CutPlan, output_path: str | Path) -> Path
+⋮----
+clips = root.findall(".//spine/asset-clip")
+video_clips = [clip for clip in clips if clip.get("lane") in (None, "0")]
+quarantine = [clip for clip in clips if clip.get("lane") == "1"]
+audio_clips = len(video_clips)
+threshold = 0.0 if expect_audio_offset is True else 1e-4
+detected = any(
+⋮----
+video_items = root.findall(".//video/track/clipitem")
+audio_items = root.findall(".//audio/track/clipitem")
+threshold = 0 if expect_audio_offset is True else 1
+⋮----
+def _mlt_timecode_ms(value: str) -> float
+⋮----
+parts = value.split(":")
+⋮----
+hours = int(parts[0])
+minutes = int(parts[1])
+seconds = float(parts[2])
+⋮----
+playlists = {
+entries: list[ET.Element] = []
+⋮----
+is_audio = (
+⋮----
+playlist = playlists.get(track.get("producer", ""))
+⋮----
+report = validate_kdenlive_file(file_path)
+⋮----
+profile = root.find("profile")
+⋮----
+fps_num = int(profile.get("frame_rate_num", "25"))
+fps_den = int(profile.get("frame_rate_den", "1"))
+⋮----
+tolerance_ms = (
+audio_entries = _kdenlive_track_entries(root, audio=True)
+video_entries = _kdenlive_track_entries(root, audio=False)
+⋮----
+file_path = Path(path)
+⋮----
+root = ET.parse(file_path).getroot()
 ````
 
 ## File: README.md
@@ -11154,6 +13652,7 @@ Workspace único das ferramentas de edição VF:
 | --- | --- | --- |
 | [`vf-core`](vf-core/README.md) | 1.0.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
 | [`vf-cut`](vf-cut/README.md) | 4.4.1 | Motor standalone de decupagem com MCP, planner e export NLE/Recut |
+| [`vf-captions`](vf-captions/README.md) | 1.0.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
 
 ## Origem
 
@@ -11170,41 +13669,61 @@ foram transportados. Veja [MIGRATION.md](MIGRATION.md).
 
 ```text
 vf-studio/
-├── vf-core/      # biblioteca compartilhada (CLI vf-core)
-├── vf-cut/       # motor de decupagem (CLI vf-cut, MCP e instaladores)
-└── releases/     # notas, checksums e assets do release inicial
+├── instalar_vf_studio.bat          # instalador único
+├── preparar_pasta_vf_studio.bat    # preparador único
+├── mcp_registry.json               # pacotes + MCPs disponíveis
+├── tools/vf_studio_setup.py        # motor compartilhado
+├── TesteRapido/                    # criado pelo instalador
+├── vf-core/                        # biblioteca compartilhada
+├── vf-cut/                         # motor de decupagem
+├── vf-captions/                    # legendas karaoke Kdenlive-first
+└── releases/                       # uma pasta por versão, no máximo 3
 ```
 
 ## Instalação
 
-Cada componente tem seu próprio instalador e pasta de trabalho.
+O fluxo oficial é único para todo o workspace. Os `.bat` dentro dos pacotes
+são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe `vf-core-1.0.0-windows.zip` e `vf-cut-4.4.1-windows.zip` em
-   [`releases/`](releases/).
-2. Extraia os dois no mesmo diretório pai, deixando `vf-core/` ao lado de
-   `vf-cut-4.4.1/`.
-3. Execute `instalar_vf_core.bat` e depois `instalar_vf_cut.bat`.
-4. Prepare as pastas de trabalho com `preparar_pasta_vf_core.bat` e
-   `preparar_pasta_vf_cut.bat`.
+1. Baixe o bundle único `vf-studio-v1.3.0-windows.zip` em
+   [`releases/v1.3.0/`](releases/v1.3.0/) e extraia.
+2. Execute **`instalar_vf_studio.bat`** uma única vez.
+   Ele instala `vf-core[asr]`, `vf-cut[align]` e `vf-captions[asr]`, valida
+   FFmpeg/ffprobe e registra todos os MCPs.
+3. O instalador cria `TesteRapido/` já com `opencode.json`, guias e todos os
+   MCPs para teste imediato.
+4. Para outra pasta, execute:
+   ```bat
+   preparar_pasta_vf_studio.bat "C:\Caminho\Da\Sua\Pasta"
+   ```
+   Ele registra **todos** os MCPs do `mcp_registry.json` naquela pasta.
 
 ### Python wheels
 
 ```bash
 uv pip install vf_core-1.0.0-py3-none-any.whl
 uv pip install vf_cut-4.4.1-py3-none-any.whl
+uv pip install vf_captions-1.0.0-py3-none-any.whl
 vf-core health
 vf-cut health
+vf-captions health
 ```
 
-Consulte [`vf-core/README.md`](vf-core/README.md) e
-[`vf-cut/README.md`](vf-cut/README.md) para requisitos, comandos e fluxo de
-edição.
+Consulte [`vf-core/README.md`](vf-core/README.md),
+[`vf-cut/README.md`](vf-cut/README.md) e
+[`vf-captions/README.md`](vf-captions/README.md) para requisitos, comandos e
+fluxo de edição.
 
 ## Release
 
-O release inicial é [`v1.0.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v1.0.0):
-**vf-studio v1.0.0 — vf-cut 4.4.1 + vf-core 1.0.0**. Os assets e checksums
-estão em [`releases/`](releases/).
+O release atual é [`v1.3.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v1.3.0):
+**vf-studio v1.3.0 — instalador único + TesteRapido**, com `vf-core` 1.0.0,
+`vf-cut` 4.4.1 e `vf-captions` 1.0.0. Assets e checksums em
+[`releases/v1.3.0/`](releases/v1.3.0/); o histórico fica nas pastas por
+versão em [`releases/`](releases/).
+
+Cada release exige um repomix novo e mantém no máximo 3 versões em
+`releases/`.
 ````
