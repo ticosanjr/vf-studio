@@ -1,0 +1,721 @@
+from __future__ import annotations
+
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw
+from vf_core.contracts import (
+    AssetEntry,
+    EditedSentence,
+    EditedTranscript,
+    EditedWord,
+    JobState,
+    StageManifest,
+    read_json_model,
+    write_json_atomic,
+)
+from vf_core.envelope import (
+    BaseTimeline,
+    compile_envelope_kdenlive,
+)
+from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+from vf_core.kdenlive import (
+    KdenliveAsset,
+    KdenliveClipItem,
+    KdenliveProfile,
+    KdenliveTrackSpec,
+    validate_kdenlive_file,
+)
+from vf_core.melt import find_melt, render_kdenlive_mp4
+
+from vf_broll.models import BrollPlacement
+from vf_broll.pipeline import (
+    apply_broll_project,
+    render_broll_kdenlive,
+)
+from vf_broll.slot_selector import suggest_broll_slots
+
+WIDTH = 1280
+HEIGHT = 720
+FPS = 30
+
+
+def _make_video(
+    path: Path,
+    *,
+    seconds: float,
+    color: str,
+) -> Path:
+    ffmpeg = find_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={color}:s={WIDTH}x{HEIGHT}:d={seconds}:r={FPS}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate=48000:duration={seconds}",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="broll_test_video",
+    )
+    return path
+
+
+def _make_red_square_png(path: Path) -> Path:
+    image = Image.new("RGB", (1920, 1080), (0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((1400, 440, 1750, 640), fill=(230, 20, 20))
+    image.save(path, format="PNG")
+    return path
+
+
+def _make_small_png(path: Path, color: tuple[int, int, int]) -> Path:
+    Image.new("RGB", (800, 600), color).save(path, format="PNG")
+    return path
+
+
+def _base_timeline(
+    video: Path,
+    *,
+    duration_sec: float,
+    cuts: int = 2,
+) -> BaseTimeline:
+    total_frames = int(round(duration_sec * FPS))
+    cut_frames = total_frames // cuts
+    clips = [
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=index * cut_frames,
+            source_in_frame=index * cut_frames,
+            duration_frames=(
+                cut_frames
+                if index + 1 < cuts
+                else total_frames - index * cut_frames
+            ),
+            av_group_key=f"cut-{index + 1}",
+        )
+        for index in range(cuts)
+    ]
+    asset = KdenliveAsset(
+        asset_id="source",
+        path=str(video.resolve()),
+        kind="video",
+        duration_frames=total_frames,
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+    )
+    return BaseTimeline(
+        source_video=str(video.resolve()),
+        edited_duration_sec=duration_sec,
+        profile=KdenliveProfile(
+            width=WIDTH,
+            height=HEIGHT,
+            fps_num=FPS,
+            fps_den=1,
+        ),
+        assets=[asset],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=clips),
+            KdenliveTrackSpec(name="V1", kind="video", clips=clips),
+        ],
+    )
+
+
+def _write_ass(path: Path) -> Path:
+    path.write_text(
+        "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                f"PlayResX: {WIDTH}",
+                f"PlayResY: {HEIGHT}",
+                "",
+                "[Kdenlive Extradata]",
+                "MaxLayer: 0",
+                "DefaultStyles: Test",
+                "",
+                "[V4+ Styles]",
+                (
+                    "Format: Name, Fontname, Fontsize, PrimaryColour, "
+                    "SecondaryColour, OutlineColour, BackColour, Bold, "
+                    "Italic, Underline, StrikeOut, ScaleX, ScaleY, "
+                    "Spacing, Angle, BorderStyle, Outline, Shadow, "
+                    "Alignment, MarginL, MarginR, MarginV, Encoding"
+                ),
+                (
+                    "Style: Test,Arial,52,&H00FFFFFF,&H00FFFFFF,"
+                    "&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,"
+                    "3,1,2,40,40,40,1"
+                ),
+                "",
+                "[Events]",
+                (
+                    "Format: Layer, Start, End, Style, Name, MarginL, "
+                    "MarginR, MarginV, Effect, Text"
+                ),
+                (
+                    "Dialogue: 0,0:00:04.20,0:00:05.40,Test,,0,0,0,,"
+                    "LEGENDA PRESERVADA"
+                ),
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _job_fixture(
+    tmp_path: Path,
+    video: Path,
+    *,
+    duration_sec: float,
+    cuts: int = 2,
+    with_captions: bool = False,
+) -> Path:
+    work = tmp_path / "job"
+    work.mkdir(parents=True, exist_ok=True)
+    base_path = work / "base_timeline.json"
+    write_json_atomic(
+        base_path,
+        _base_timeline(video, duration_sec=duration_sec, cuts=cuts),
+    )
+    manifests: dict[str, str] = {}
+    completed = ["cut"]
+    if with_captions:
+        ass_path = _write_ass(work / "captions.ass")
+        captions_manifest = StageManifest(
+            stage="captions",
+            base_video=str(video.resolve()),
+            assets=[
+                AssetEntry(
+                    asset_id="captions_ass",
+                    stage="captions",
+                    kind="subtitle",
+                    path=str(ass_path.resolve()),
+                    start_sec=4.2,
+                    end_sec=5.4,
+                    duration_sec=1.2,
+                    z_hint=40,
+                    provider="test",
+                    license="test",
+                )
+            ],
+            created_at_utc=datetime.now(UTC).isoformat(),
+        )
+        captions_path = work / "manifests" / "captions.json"
+        write_json_atomic(captions_path, captions_manifest)
+        manifests["captions"] = str(captions_path.resolve())
+        completed.append("captions")
+    job = JobState(
+        job_id="broll-job",
+        project_dir=str(work),
+        source_video=str(video.resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path="",
+        completed_stages=completed,
+        manifests=manifests,
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+    return job_path
+
+
+def _extract_rgb(
+    path: Path,
+    seconds: float,
+    *,
+    tmp_path: Path,
+) -> np.ndarray:
+    ffmpeg = find_ffmpeg()
+    raw = tmp_path / f"frame-{seconds:.2f}.rgb"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-i",
+            str(path),
+            "-ss",
+            str(seconds),
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            str(raw),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    data = np.frombuffer(raw.read_bytes(), dtype=np.uint8)
+    return data.reshape(HEIGHT, WIDTH, 3)
+
+
+def _changed_ratio(
+    first: np.ndarray,
+    second: np.ndarray,
+    *,
+    threshold: int = 10,
+) -> float:
+    diff = np.abs(
+        first.astype(np.int16) - second.astype(np.int16)
+    ).max(axis=2)
+    return float((diff > threshold).mean())
+
+
+def test_suggest_broll_slots_contract() -> None:
+    def sentence(
+        sentence_id: int,
+        start: float,
+        text: str,
+    ) -> EditedSentence:
+        words = text.split()
+        share = 4.0 / len(words)
+        edited_words = [
+            EditedWord(
+                word=word,
+                edited_start_sec=start + index * share,
+                edited_end_sec=start + (index + 1) * share,
+                source_start_sec=start + index * share,
+                source_end_sec=start + (index + 1) * share,
+            )
+            for index, word in enumerate(words)
+        ]
+        return EditedSentence(
+            id=sentence_id,
+            edited_start_sec=start,
+            edited_end_sec=start + 4.0,
+            source_start_sec=start,
+            source_end_sec=start + 4.0,
+            text=text,
+            words=edited_words,
+        )
+
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=60.0,
+        sentences=[
+            sentence(0, 0.0, "3 carros na cidade à noite"),
+            sentence(1, 3.0, "cidade à noite com 3 carros"),
+            sentence(2, 20.0, "o projeto segue em linha reta"),
+            sentence(3, 40.0, "atenção: o resultado final"),
+        ],
+    )
+    slots = suggest_broll_slots(
+        transcript,
+        max_slots=2,
+        min_gap_sec=10.0,
+        slot_duration_sec=4.0,
+        skip_initial_sec=2.0,
+    )
+    assert 1 <= len(slots) <= 2
+    assert slots == sorted(slots, key=lambda item: item.start_sec)
+    for slot in slots:
+        assert slot.start_sec >= 2.0
+        assert slot.end_sec <= 60.0
+        assert slot.end_sec - slot.start_sec <= 4.0
+        assert 2 <= len(slot.suggested_queries) <= 3
+        assert all(slot.suggested_queries)
+        assert slot.spoken_context
+        assert slot.recommended_kind in {"video", "image"}
+    for previous, following in zip(slots, slots[1:], strict=False):
+        assert following.start_sec - previous.end_sec >= 10.0
+    assert suggest_broll_slots(transcript, max_slots=0) == []
+    with pytest.raises(ValueError, match="invalid_slot_duration"):
+        suggest_broll_slots(transcript, slot_duration_sec=0.0)
+    stopwords_only = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=10.0,
+        sentences=[sentence(0, 3.0, "e o a de que em")],
+    )
+    filler = suggest_broll_slots(
+        stopwords_only,
+        max_slots=1,
+        min_gap_sec=0.0,
+    )
+    assert len(filler[0].suggested_queries) == 2
+
+
+def test_apply_broll_validation_errors(tmp_path: Path) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=2.5,
+        color="blue",
+    )
+    job_path = _job_fixture(
+        tmp_path,
+        video,
+        duration_sec=2.0,
+        cuts=1,
+    )
+    image = _make_small_png(tmp_path / "ok.png", (200, 40, 40))
+    placement = {
+        "asset_id": "broll_1",
+        "local_path": str(image),
+        "kind": "image",
+        "start_sec": 0.2,
+        "end_sec": 1.2,
+    }
+    with pytest.raises(ValueError, match="empty_broll_placements"):
+        apply_broll_project(
+            output_dir=tmp_path / "empty",
+            job_state_path=job_path,
+            placements=[],
+        )
+    with pytest.raises(ValueError, match="missing_broll_input"):
+        apply_broll_project(
+            output_dir=tmp_path / "missing-input",
+            placements=[placement],
+        )
+    missing = dict(placement, local_path=str(tmp_path / "missing.png"))
+    with pytest.raises(FileNotFoundError, match="broll_asset_missing"):
+        apply_broll_project(
+            output_dir=tmp_path / "missing-asset",
+            job_state_path=job_path,
+            placements=[missing],
+        )
+    assert not (tmp_path / "missing-asset").exists()
+
+    short_video = _make_video(
+        tmp_path / "short.mp4",
+        seconds=0.1,
+        color="green",
+    )
+    with pytest.raises(ValueError, match="broll_video_too_short"):
+        apply_broll_project(
+            output_dir=tmp_path / "short-out",
+            job_state_path=job_path,
+            placements=[
+                {
+                    "asset_id": "broll_short",
+                    "local_path": str(short_video),
+                    "kind": "video",
+                    "start_sec": 0.0,
+                    "end_sec": 0.1,
+                }
+            ],
+        )
+
+
+def test_approved_false_and_overlap_tracks(tmp_path: Path) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=2.5,
+        color="blue",
+    )
+    job_path = _job_fixture(
+        tmp_path,
+        video,
+        duration_sec=2.0,
+        cuts=1,
+    )
+    rejected = _make_small_png(tmp_path / "rejected.png", (255, 0, 0))
+    first = _make_small_png(tmp_path / "first.png", (0, 255, 0))
+    second = _make_small_png(tmp_path / "second.png", (0, 0, 255))
+    result = apply_broll_project(
+        output_dir=tmp_path / "out",
+        job_state_path=job_path,
+        placements=[
+            {
+                "asset_id": "broll_rejected",
+                "local_path": str(rejected),
+                "kind": "image",
+                "start_sec": 0.2,
+                "end_sec": 1.2,
+                "approved": False,
+                "spoken_context": "rejeitado",
+                "license": "cc0",
+                "provider": "openverse",
+            },
+            {
+                "asset_id": "broll_first",
+                "local_path": str(first),
+                "kind": "image",
+                "start_sec": 0.4,
+                "end_sec": 1.4,
+            },
+            {
+                "asset_id": "broll_second",
+                "local_path": str(second),
+                "kind": "image",
+                "start_sec": 0.8,
+                "end_sec": 1.8,
+            },
+        ],
+    )
+    assert result.placement_count == 3
+    assert result.approved_count == 2
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    assert report["video_tracks"] >= 3
+    review = Path(result.review_html_path).read_text(encoding="utf-8")
+    assert "rejeitado" in review
+    manifest = read_json_model(
+        Path(result.manifest_path),
+        StageManifest,
+    )
+    assert len(manifest.assets) == 3
+    assert [asset.approved for asset in manifest.assets] == [
+        False,
+        True,
+        True,
+    ]
+
+
+@pytest.mark.integration
+def test_broll_cumulative_kdenlive_and_melt(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    image = _make_red_square_png(tmp_path / "red_square.png")
+    green = _make_video(
+        tmp_path / "green.mp4",
+        seconds=2.0,
+        color="green",
+    )
+    job_path = _job_fixture(
+        tmp_path,
+        video,
+        duration_sec=6.0,
+        with_captions=True,
+    )
+    output = tmp_path / "broll out"
+    result = apply_broll_project(
+        output_dir=output,
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="broll_image",
+                local_path=str(image),
+                kind="image",
+                start_sec=0.5,
+                end_sec=2.5,
+                motion="pan_left",
+                zoom_factor=1.10,
+                spoken_context="a cidade à noite",
+                title="Cidade",
+                provider="openverse",
+                license="cc0",
+                source_url="https://example.test/cidade",
+            ),
+            BrollPlacement(
+                asset_id="broll_video",
+                local_path=str(green),
+                kind="video",
+                start_sec=3.0,
+                end_sec=4.0,
+                source_in_sec=0.0,
+                motion="static",
+                spoken_context="o resultado final",
+                title="Resultado",
+                provider="local",
+                license="local",
+            ),
+        ],
+    )
+    assert not list(output.rglob("*.mp4"))
+    review_path = Path(result.review_html_path)
+    assert review_path.is_file()
+    review = review_path.read_text(encoding="utf-8")
+    assert "a cidade à noite" in review
+    assert "o resultado final" in review
+    assert "openverse" in review
+    assert "cc0" in review
+
+    job = read_json_model(Path(result.job_state_path), JobState)
+    assert job.completed_stages == ["cut", "captions", "broll"]
+    assert set(job.manifests) == {"captions", "broll"}
+    assert all(Path(path).is_file() for path in job.manifests.values())
+    original = read_json_model(job_path, JobState)
+    assert original.completed_stages == ["cut", "captions"]
+
+    manifest = read_json_model(
+        Path(result.manifest_path),
+        StageManifest,
+    )
+    assert manifest.stage == "broll"
+    assert len(manifest.assets) == 2
+    image_asset, video_asset = manifest.assets
+    assert image_asset.kind == "image"
+    assert image_asset.approved is True
+    assert len(image_asset.meta["transform_keyframes"]) == 2
+    assert (image_asset.meta["width"], image_asset.meta["height"]) == (
+        1920,
+        1080,
+    )
+    assert video_asset.kind == "video"
+    assert video_asset.meta["source_in_frame"] == 0
+    assert 55 <= video_asset.meta["asset_duration_frames"] <= 65
+
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    assert report["video_tracks"] >= 2
+    assert report["audio_tracks"] >= 1
+    captions_manifest = read_json_model(
+        Path(job.manifests["captions"]),
+        StageManifest,
+    )
+    expected_ass = Path(
+        captions_manifest.assets[0].path
+    ).resolve().as_posix()
+    assert report["subtitle_file"] == expected_ass
+
+    if find_melt() is None:
+        return
+    baseline = compile_envelope_kdenlive(
+        job_path,
+        tmp_path / "baseline.kdenlive",
+    )
+    render_kdenlive_mp4(
+        baseline,
+        tmp_path / "baseline.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    rendered = render_broll_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "broll.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    assert rendered.duration_sec >= 5.8
+
+    first_move = _extract_rgb(
+        Path(rendered.output_path),
+        1.0,
+        tmp_path=tmp_path,
+    )
+    second_move = _extract_rgb(
+        Path(rendered.output_path),
+        2.0,
+        tmp_path=tmp_path,
+    )
+    assert _changed_ratio(first_move, second_move) > 0.005
+
+    baseline_green = _extract_rgb(
+        tmp_path / "baseline.mp4",
+        3.5,
+        tmp_path=tmp_path,
+    )
+    broll_green = _extract_rgb(
+        Path(rendered.output_path),
+        3.5,
+        tmp_path=tmp_path,
+    )
+    assert _changed_ratio(baseline_green, broll_green) > 0.05
+    assert float(broll_green[:, :, 1].mean()) > 80.0
+
+    no_caption = _extract_rgb(
+        Path(rendered.output_path),
+        0.2,
+        tmp_path=tmp_path,
+    )
+    with_caption = _extract_rgb(
+        Path(rendered.output_path),
+        4.8,
+        tmp_path=tmp_path,
+    )
+    assert _changed_ratio(no_caption, with_caption) > 0.001
+
+
+def test_standalone_video_builds_job(tmp_path: Path) -> None:
+    video = _make_video(
+        tmp_path / "standalone.mp4",
+        seconds=2.5,
+        color="blue",
+    )
+    transcript = EditedTranscript(
+        source_video=str(video.resolve()),
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=2.5,
+        sentences=[
+            EditedSentence(
+                id=0,
+                edited_start_sec=0.0,
+                edited_end_sec=1.0,
+                source_start_sec=0.0,
+                source_end_sec=1.0,
+                text="teste",
+                words=[
+                    EditedWord(
+                        word="teste",
+                        edited_start_sec=0.0,
+                        edited_end_sec=1.0,
+                        source_start_sec=0.0,
+                        source_end_sec=1.0,
+                    )
+                ],
+            )
+        ],
+    )
+    transcript_path = tmp_path / "standalone_transcript.json"
+    write_json_atomic(transcript_path, transcript)
+    image = _make_small_png(tmp_path / "image.png", (20, 160, 60))
+    result = apply_broll_project(
+        output_dir=tmp_path / "standalone out",
+        video_path=video,
+        transcript_path=transcript_path,
+        placements=[
+            {
+                "asset_id": "broll_img",
+                "local_path": str(image),
+                "kind": "image",
+                "start_sec": 0.2,
+                "end_sec": 1.2,
+            }
+        ],
+    )
+    job = read_json_model(Path(result.job_state_path), JobState)
+    assert job.completed_stages == ["broll"]
+    assert Path(job.base_timeline_path).is_file()
+    assert job.edited_transcript_path
+    assert Path(job.edited_transcript_path).is_file()
+    assert not list(Path(result.output_dir).rglob("*.mp4"))
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    assert report["video_tracks"] >= 2

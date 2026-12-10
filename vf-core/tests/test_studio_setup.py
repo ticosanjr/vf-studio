@@ -24,6 +24,7 @@ def _fake_workspace(tmp_path: Path) -> Path:
     for name, guide in (
         ("vf-cut", "vf-cut/AGENTS.md"),
         ("vf-captions", "vf-captions/AGENTS.md"),
+        ("vf-broll", "vf-broll/AGENTS.md"),
     ):
         project = root / name
         project.mkdir()
@@ -41,10 +42,15 @@ def test_registry_has_all_packages_and_mcps() -> None:
     package_names = {
         package["name"] for package in registry["packages"]
     }
-    assert package_names == {"vf-core", "vf-cut", "vf-captions"}
+    assert package_names == {
+        "vf-core",
+        "vf-cut",
+        "vf-captions",
+        "vf-broll",
+    }
     assert {
         mcp["name"] for mcp in registry["mcps"]
-    } == {"vf-cut", "vf-captions"}
+    } == {"vf-cut", "vf-captions", "vf-broll"}
     extras = {
         package["name"]: package["extras"]
         for package in registry["packages"]
@@ -52,6 +58,7 @@ def test_registry_has_all_packages_and_mcps() -> None:
     assert extras["vf-core"] == ["asr"]
     assert extras["vf-cut"] == ["align"]
     assert extras["vf-captions"] == ["asr"]
+    assert extras["vf-broll"] == []
 
 
 def test_sync_and_health_commands_cover_all_packages() -> None:
@@ -75,12 +82,13 @@ def test_sync_and_health_commands_cover_all_packages() -> None:
         for command in commands
         if command[1] == "run" and command[-1] == "health"
     ]
-    assert len(sync_commands) == 3
-    assert len(health_commands) == 3
+    assert len(sync_commands) == 4
+    assert len(health_commands) == 4
     assert sync_commands[0][-1] == "asr"
     assert "align" in sync_commands[1]
     assert sync_commands[2][-1] == "asr"
-    assert {"vf-core", "vf-cut", "vf-captions"} == {
+    assert "--extra" not in sync_commands[3]
+    assert {"vf-core", "vf-cut", "vf-captions", "vf-broll"} == {
         command[-2] for command in health_commands
     }
 
@@ -111,7 +119,11 @@ def test_register_mcps_preserves_vf_cut_and_builds_guides(
     )
     assert summary["ok"] is True
     assert summary["backup"]
-    assert set(summary["mcps"]) == {"vf-cut", "vf-captions"}
+    assert set(summary["mcps"]) == {
+        "vf-cut",
+        "vf-captions",
+        "vf-broll",
+    }
     payload = json.loads(
         (target / "opencode.json").read_text(encoding="utf-8-sig")
     )
@@ -121,11 +133,19 @@ def test_register_mcps_preserves_vf_cut_and_builds_guides(
     assert entry["enabled"] is True
     assert entry["command"][0] == "uv"
     assert str(workspace / "vf-captions") in entry["command"]
+    broll = payload["mcp"]["vf-broll"]
+    assert broll["type"] == "local"
+    assert broll["enabled"] is True
+    assert str(workspace / "vf-broll") in broll["command"]
+    assert broll["environment"]["PYTHONUTF8"] == "1"
     assert entry["environment"]["PYTHONUTF8"] == "1"
     assert (target / "AGENTS.md").is_file()
     assert (target / "MCP_GUIDES" / "vf-cut-AGENTS.md").is_file()
     assert (
         target / "MCP_GUIDES" / "vf-captions-AGENTS.md"
+    ).is_file()
+    assert (
+        target / "MCP_GUIDES" / "vf-broll-AGENTS.md"
     ).is_file()
     assert not (target / "opencode.json").read_bytes().startswith(
         b"\xef\xbb\xbf"
@@ -173,8 +193,8 @@ def test_quick_test_and_dry_run_install(
         quick_test=False,
     )
     assert result["ok"] is True
-    assert len(result["synced"]) == 3
-    assert len(result["health"]) == 3
+    assert len(result["synced"]) == 4
+    assert len(result["health"]) == 4
 
 
 def test_register_mcps_refuses_global_config(
@@ -214,6 +234,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "where uv",
         "taskkill /f /im vf-cut-mcp.exe",
         "taskkill /f /im vf-captions-mcp.exe",
+        "taskkill /f /im vf-broll-mcp.exe",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -236,6 +257,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         ("vf-core", "v1.0.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-cut", "v4.4.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-captions", "v1.0.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-broll", "v1.0.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
     ):
         install_wrapper = (
             REPO_ROOT / package / f"instalar_{package.replace('-', '_')}.bat"

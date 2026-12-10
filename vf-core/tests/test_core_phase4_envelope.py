@@ -25,6 +25,7 @@ from vf_core.kdenlive import (
     KdenliveClipItem,
     KdenliveProfile,
     KdenliveTrackSpec,
+    frames_to_mlt_timecode,
     validate_kdenlive_file,
 )
 
@@ -466,6 +467,68 @@ def test_manifest_missing_and_unapproved_assets(
     assert report["video_clips"] == 3
     assert report["video_tracks"] == 2
     assert report["subtitle_file"] == ""
+
+
+def test_broll_video_uses_asset_duration_frames(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    video = tmp_path / "broll_long.mp4"
+    video.write_bytes(b"broll source")
+    manifest = _manifest(
+        stage="broll",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="long",
+                stage="broll",
+                kind="video",
+                path=str(video),
+                start_sec=0.0,
+                end_sec=2.0,
+                duration_sec=2.0,
+                meta={
+                    "source_in_frame": 30,
+                    "asset_duration_frames": 300,
+                    "width": 640,
+                    "height": 360,
+                    "fps_num": 30,
+                    "fps_den": 1,
+                },
+            )
+        ],
+    )
+    manifest_path = _write_manifest(tmp_path, "broll.json", manifest)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={"broll": str(manifest_path)},
+    )
+    output = tmp_path / "broll_long.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    root = ET.parse(output).getroot()
+    chains = [
+        chain
+        for chain in root.findall("chain")
+        if any(
+            prop.get("name") == "resource"
+            and prop.text == str(video)
+            for prop in chain.findall("property")
+        )
+    ]
+    assert chains
+    expected_chain_out = frames_to_mlt_timecode(299, 30, 1)
+    assert all(chain.get("out") == expected_chain_out for chain in chains)
+    expected_entry_out = frames_to_mlt_timecode(89, 30, 1)
+    broll_entries = [
+        entry
+        for entry in root.findall(".//playlist/entry")
+        if entry.get("out") == expected_entry_out
+        and entry.find("property[@name='kdenlive:id']") is not None
+    ]
+    assert broll_entries
 
 
 def test_captions_manifest_without_assets_compiles(

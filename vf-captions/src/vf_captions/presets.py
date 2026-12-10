@@ -25,10 +25,17 @@ class CaptionStylePreset(BaseModel):
     uppercase: bool = False
     primary_ass_color: str = Field(pattern=ASS_COLOR_PATTERN)
     active_ass_color: str = Field(pattern=ASS_COLOR_PATTERN)
+    outline_ass_color: str = Field(
+        default="&H00000000",
+        pattern=ASS_COLOR_PATTERN,
+    )
     back_ass_color: str = Field(
         default="&H00000000",
         pattern=ASS_COLOR_PATTERN,
     )
+    active_scale_pct: int = Field(default=108, ge=100, le=120)
+    description: str = ""
+    font_fallbacks: tuple[str, ...] = ()
     border_style: int = Field(default=1, ge=1, le=3)
     outline: float = Field(default=2.0, ge=0.0)
     shadow: float = Field(default=1.0, ge=0.0)
@@ -172,17 +179,304 @@ PRESETS: dict[str, CaptionStylePreset] = {
 }
 
 
+def _elegant(
+    name: str,
+    orientation: Literal["16:9", "9:16"],
+    *,
+    font_name: str,
+    font_fallbacks: tuple[str, ...],
+    bold: bool,
+    uppercase: bool,
+    primary: str,
+    active: str,
+    outline_color: str,
+    border_style: int,
+    outline: float,
+    shadow: float,
+    active_scale: int,
+    font_size: int,
+    max_words: int,
+    max_lines: int,
+    max_chars: int,
+    margin_v: int,
+    description: str,
+    back_color: str = "&H00000000",
+) -> CaptionStylePreset:
+    portrait = orientation == "9:16"
+    return CaptionStylePreset(
+        name=name,
+        orientation=orientation,
+        width=1080 if portrait else 1920,
+        height=1920 if portrait else 1080,
+        font_name=font_name,
+        font_fallbacks=font_fallbacks,
+        font_size=font_size,
+        bold=bold,
+        uppercase=uppercase,
+        primary_ass_color=primary,
+        active_ass_color=active,
+        outline_ass_color=outline_color,
+        back_ass_color=back_color,
+        active_scale_pct=active_scale,
+        description=description,
+        border_style=border_style,
+        outline=outline,
+        shadow=shadow,
+        margin_v=margin_v,
+        margin_l=90 if portrait else 140,
+        margin_r=90 if portrait else 140,
+        max_words_per_line=max_words,
+        max_lines=max_lines,
+        max_chars_per_line=max_chars,
+    )
+
+
+ELEGANT_PRESETS: dict[
+    str,
+    dict[Literal["16:9", "9:16"], CaptionStylePreset],
+] = {
+    "editorial_gold": {
+        "16:9": _elegant(
+            "editorial_gold",
+            "16:9",
+            font_name="Segoe UI",
+            font_fallbacks=("Arial",),
+            bold=True,
+            uppercase=False,
+            primary="&H00F8FAFC",
+            active="&H004FBFEE",
+            outline_color="&H00141414",
+            border_style=1,
+            outline=2.4,
+            shadow=1.5,
+            active_scale=104,
+            font_size=58,
+            max_words=5,
+            max_lines=2,
+            max_chars=36,
+            margin_v=78,
+            description="Editorial dourado, limpo e legível",
+        ),
+        "9:16": _elegant(
+            "editorial_gold",
+            "9:16",
+            font_name="Segoe UI",
+            font_fallbacks=("Arial",),
+            bold=True,
+            uppercase=False,
+            primary="&H00F8FAFC",
+            active="&H004FBFEE",
+            outline_color="&H00141414",
+            border_style=1,
+            outline=2.4,
+            shadow=1.5,
+            active_scale=104,
+            font_size=74,
+            max_words=3,
+            max_lines=2,
+            max_chars=20,
+            margin_v=420,
+            description="Editorial dourado vertical",
+        ),
+    },
+    "opus_punch": {
+        "16:9": _elegant(
+            "opus_punch",
+            "16:9",
+            font_name="Impact",
+            font_fallbacks=("Arial",),
+            bold=False,
+            uppercase=True,
+            primary="&H00FFFFFF",
+            active="&H0000E5FF",
+            outline_color="&H00000000",
+            border_style=1,
+            outline=4.2,
+            shadow=2.2,
+            active_scale=110,
+            font_size=70,
+            max_words=4,
+            max_lines=1,
+            max_chars=24,
+            margin_v=82,
+            description="Impacto alto com destaque ciano",
+        ),
+        "9:16": _elegant(
+            "opus_punch",
+            "9:16",
+            font_name="Impact",
+            font_fallbacks=("Arial",),
+            bold=False,
+            uppercase=True,
+            primary="&H00FFFFFF",
+            active="&H0000E5FF",
+            outline_color="&H00000000",
+            border_style=1,
+            outline=4.2,
+            shadow=2.2,
+            active_scale=110,
+            font_size=88,
+            max_words=3,
+            max_lines=2,
+            max_chars=18,
+            margin_v=420,
+            description="Impacto vertical para shorts",
+        ),
+    },
+    "cyber_neon": {
+        "16:9": _elegant(
+            "cyber_neon",
+            "16:9",
+            font_name="Bahnschrift",
+            font_fallbacks=("Segoe UI", "Arial"),
+            bold=True,
+            uppercase=True,
+            primary="&H00F0ECE2",
+            active="&H00F8BD38",
+            outline_color="&H002A170F",
+            border_style=1,
+            outline=3.2,
+            shadow=1.6,
+            active_scale=106,
+            font_size=62,
+            max_words=4,
+            max_lines=2,
+            max_chars=28,
+            margin_v=78,
+            description="Neon técnico com destaque âmbar",
+        ),
+        "9:16": _elegant(
+            "cyber_neon",
+            "9:16",
+            font_name="Bahnschrift",
+            font_fallbacks=("Segoe UI", "Arial"),
+            bold=True,
+            uppercase=True,
+            primary="&H00F0ECE2",
+            active="&H00F8BD38",
+            outline_color="&H002A170F",
+            border_style=1,
+            outline=3.2,
+            shadow=1.6,
+            active_scale=106,
+            font_size=78,
+            max_words=3,
+            max_lines=2,
+            max_chars=18,
+            margin_v=420,
+            description="Neon técnico vertical",
+        ),
+    },
+    "cinema_pill": {
+        "16:9": _elegant(
+            "cinema_pill",
+            "16:9",
+            font_name="Calibri",
+            font_fallbacks=("Segoe UI", "Arial"),
+            bold=True,
+            uppercase=False,
+            primary="&H00FFFFFF",
+            active="&H0099E86E",
+            outline_color="&H6614100C",
+            back_color="&H6614100C",
+            border_style=3,
+            outline=8.0,
+            shadow=0.0,
+            active_scale=102,
+            font_size=54,
+            max_words=6,
+            max_lines=2,
+            max_chars=40,
+            margin_v=74,
+            description="Cinema em pílula escura",
+        ),
+        "9:16": _elegant(
+            "cinema_pill",
+            "9:16",
+            font_name="Calibri",
+            font_fallbacks=("Segoe UI", "Arial"),
+            bold=True,
+            uppercase=False,
+            primary="&H00FFFFFF",
+            active="&H0099E86E",
+            outline_color="&H6614100C",
+            back_color="&H6614100C",
+            border_style=3,
+            outline=8.0,
+            shadow=0.0,
+            active_scale=102,
+            font_size=68,
+            max_words=4,
+            max_lines=2,
+            max_chars=22,
+            margin_v=420,
+            description="Cinema em pílula vertical",
+        ),
+    },
+    "mono_terminal": {
+        "16:9": _elegant(
+            "mono_terminal",
+            "16:9",
+            font_name="Consolas",
+            font_fallbacks=("Courier New", "Arial"),
+            bold=True,
+            uppercase=False,
+            primary="&H00F1E8E2",
+            active="&H003C78FB",
+            outline_color="&H5518120B",
+            back_color="&H5518120B",
+            border_style=3,
+            outline=7.0,
+            shadow=0.0,
+            active_scale=103,
+            font_size=50,
+            max_words=5,
+            max_lines=2,
+            max_chars=34,
+            margin_v=74,
+            description="Terminal mono com destaque azul",
+        ),
+        "9:16": _elegant(
+            "mono_terminal",
+            "9:16",
+            font_name="Consolas",
+            font_fallbacks=("Courier New", "Arial"),
+            bold=True,
+            uppercase=False,
+            primary="&H00F1E8E2",
+            active="&H003C78FB",
+            outline_color="&H5518120B",
+            back_color="&H5518120B",
+            border_style=3,
+            outline=7.0,
+            shadow=0.0,
+            active_scale=103,
+            font_size=62,
+            max_words=3,
+            max_lines=2,
+            max_chars=19,
+            margin_v=420,
+            description="Terminal mono vertical",
+        ),
+    },
+}
+
+
 def resolve_preset(
     preset_name: str,
     width: int,
     height: int,
 ) -> CaptionStylePreset:
+    orientation: Literal["16:9", "9:16"] = (
+        "9:16" if height > width else "16:9"
+    )
     if preset_name == "auto":
-        return (
-            PRESETS["short_opus_yellow"]
-            if height > width
-            else PRESETS["yt_bold_karaoke"]
+        preset_name = (
+            "opus_punch" if orientation == "9:16" else "editorial_gold"
         )
+    elegant = ELEGANT_PRESETS.get(preset_name)
+    if elegant is not None:
+        return elegant[orientation]
     try:
         return PRESETS[preset_name]
     except KeyError as exc:
@@ -191,17 +485,39 @@ def resolve_preset(
 
 def list_presets(
     orientation: Literal["all", "16:9", "9:16"] = "all",
+    *,
+    include_legacy: bool = False,
 ) -> list[CaptionStylePreset]:
-    presets = list(PRESETS.values())
-    if orientation == "all":
-        return presets
-    return [p for p in presets if p.orientation == orientation]
+    presets: list[CaptionStylePreset] = []
+    for variants in ELEGANT_PRESETS.values():
+        if orientation == "all":
+            presets.extend(
+                [variants["16:9"], variants["9:16"]]
+            )
+        else:
+            presets.append(variants[orientation])
+    if include_legacy:
+        presets.extend(
+            preset
+            for preset in PRESETS.values()
+            if orientation == "all" or preset.orientation == orientation
+        )
+    return presets
 
 
 _FONT_ALIASES = {
     "arial": ("arial", "liberationsans", "dejavusans"),
     "segoeui": ("segoeui", "dejavusans"),
     "impact": ("impact",),
+    "bahnschrift": ("bahnschrift", "segoeui", "dejavusans"),
+    "calibri": ("calibri", "carlito", "liberationsans", "dejavusans"),
+    "consolas": (
+        "consolas",
+        "liberationmono",
+        "dejavusansmono",
+        "couriernew",
+    ),
+    "couriernew": ("couriernew", "liberationmono", "dejavusansmono"),
 }
 
 
@@ -251,10 +567,36 @@ def _font_available(name: str, installed: set[str]) -> bool:
     )
 
 
+def resolve_installed_font(
+    preset: CaptionStylePreset,
+) -> str:
+    installed = _installed_font_keys()
+    for name in (preset.font_name, *preset.font_fallbacks):
+        if _font_available(name, installed):
+            return name
+    return preset.font_name
+
+
 def preset_fonts_status() -> dict[str, bool]:
     installed = _installed_font_keys()
-    names = {"Arial", "Segoe UI", "Impact"}
-    names.update(preset.font_name for preset in PRESETS.values())
+    names = {
+        "Arial",
+        "Segoe UI",
+        "Impact",
+        "Bahnschrift",
+        "Calibri",
+        "Consolas",
+    }
+    for preset in [
+        *PRESETS.values(),
+        *[
+            variant
+            for variants in ELEGANT_PRESETS.values()
+            for variant in variants.values()
+        ],
+    ]:
+        names.add(preset.font_name)
+        names.update(preset.font_fallbacks)
     return {
         name: _font_available(name, installed)
         for name in sorted(names)

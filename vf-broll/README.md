@@ -1,0 +1,60 @@
+# vf-broll v1.0
+
+Busca de B-roll free, revisão e compilação Kdenlive-first (`2b`, sem MP4
+intermediário), com Ken Burns via `qtblend`.
+
+## Instalação
+
+O fluxo oficial é o instalador unificado da raiz
+(`instalar_vf_studio.bat`), que instala `vf-core`, `vf-cut`, `vf-captions` e
+`vf-broll`, valida os quatro e registra todos os MCPs.
+
+1. No Windows, execute `instalar_vf_studio.bat` na raiz do bundle.
+2. Para preparar outra pasta de edição:
+   ```bat
+   preparar_pasta_vf_studio.bat "C:\Edicao\MeuProjeto"
+   ```
+
+## Chaves opcionais
+
+- `PEXELS_API_KEY` e `PIXABAY_API_KEY` habilitam os provedores com chave.
+- Sem chaves, a cascata usa `openverse` e `wikimedia` (keyless) e depois
+  `local_media_dir`. Nenhuma chave é gravada em `opencode.json` nem logada.
+- Use `providers_status()` ou `broll_health` para ver o que está disponível.
+
+## CLI
+
+```bash
+vf-broll health
+vf-broll suggest-slots --job-state ./work/job_state.json
+vf-broll search --query "cidade à noite" --output-dir ./broll \
+  --kind image --orientation landscape --limit 5
+vf-broll apply --output-dir ./broll \
+  --job-state ./work/job_state.json --items ./items.json
+vf-broll render ./broll/projeto_broll.kdenlive ./broll/preview.mp4 --mode preview
+```
+
+`apply` **não** gera MP4. `render` é sempre opt-in e usa `melt`.
+
+## MCP (5 tools)
+
+- `broll_health` — FFmpeg, melt, NVENC, provedores e versões.
+- `broll_suggest_slots` — janelas de B-roll a partir do transcript.
+- `broll_search` — cascata free + download validado + warnings.
+- `broll_apply` — manifesto, `review.html` e `.kdenlive` cumulativo em V2/V3.
+- `broll_render` — render opt-in via `melt`.
+
+## Movimentos
+
+- `zoom_in`, `zoom_out`, `pan_left`, `pan_right` e `static`.
+- Imagens: keyframes `qtblend` (`frame_offset`, `x`, `y`, `width`, `height`,
+  `opacity`, `rotation`) com `zoom_factor` entre `1.00` e `1.18`.
+- Vídeos: `source_in_sec` clampado e fades configuráveis.
+
+## Desenvolvimento
+
+```bash
+uv sync --group dev
+uv run ruff check src tests
+uv run pytest -q
+```

@@ -1,0 +1,429 @@
+"""FastMCP server for free B-roll search and Kdenlive projects."""
+
+from __future__ import annotations
+
+import argparse
+import inspect
+import json
+from collections.abc import Callable
+from dataclasses import asdict
+from functools import wraps
+from pathlib import Path
+from typing import Any, Literal
+
+from fastmcp import FastMCP
+from vf_core import __version__ as vf_core_version
+from vf_core.contracts import (
+    EditedTranscript,
+    JobState,
+    read_json_model,
+)
+from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
+from vf_core.melt import find_melt
+from vf_core.nvenc import probe_nvenc
+from vf_core.transcript import resolve_transcript
+
+from . import __version__
+from .pipeline import apply_broll_project, render_broll_kdenlive
+from .providers import providers_status, search_broll
+from .slot_selector import suggest_broll_slots
+
+mcp = FastMCP("vf-broll", version=__version__)
+
+_FIX_HINTS = {
+    "missing_broll_input": (
+        "Informe job_state_path (modo 2b) ou video_path (mp4 avulso)."
+    ),
+    "empty_broll_placements": (
+        "Envie ao menos um placement em items."
+    ),
+    "broll_asset_missing": (
+        "Confira local_path: o arquivo precisa existir antes do apply."
+    ),
+    "broll_video_too_short": (
+        "Use um vídeo B-roll com pelo menos 0,2 s."
+    ),
+    "missing_broll_query": "Informe uma query curta para a busca.",
+    "invalid_orientation": "Use landscape, portrait ou any.",
+    "invalid_kind": "Use any, video ou image.",
+    "transcript_not_found": (
+        "Rode cut_plan (2b) ou forneça edited_transcript.json/"
+        "transcript_path."
+    ),
+    "invalid_transcript_schema": (
+        "Regere o edited_transcript.json ou confira schema_version."
+    ),
+    "melt_not_found": (
+        "Instale Kdenlive ou defina VF_MELT_PATH para render opt-in."
+    ),
+    "output_file_locked": (
+        "Feche o arquivo no player/editor e tente novamente."
+    ),
+    "validation_error": "Revise os parâmetros da tool e os caminhos.",
+    "media_error": "Confira FFmpeg/ffprobe, mídia e caminhos informados.",
+}
+
+
+def _error_code(exc: Exception) -> str:
+    if isinstance(exc, CoreMediaError):
+        if exc.code in {"melt_not_found", "output_file_locked"}:
+            return exc.code
+        return "media_error"
+    if isinstance(exc, FileNotFoundError):
+        if "transcript_not_found" in str(exc):
+            return "transcript_not_found"
+        if "broll_asset_missing" in str(exc):
+            return "broll_asset_missing"
+        return "media_error"
+    if isinstance(exc, PermissionError):
+        return "output_file_locked"
+    message = str(exc)
+    for code in (
+        "missing_broll_input",
+        "empty_broll_placements",
+        "broll_asset_missing",
+        "broll_video_too_short",
+        "missing_broll_query",
+        "invalid_orientation",
+        "invalid_kind",
+        "transcript_not_found",
+        "invalid_transcript_schema",
+        "melt_not_found",
+        "output_file_locked",
+        "validation_error",
+        "media_error",
+    ):
+        if code in message:
+            return code
+    if isinstance(exc, (ValueError, TypeError)):
+        return "validation_error"
+    return "media_error"
+
+
+def _tool_error(fn: Callable[..., Any], exc: Exception) -> dict[str, Any]:
+    code = _error_code(exc)
+    return {
+        "ok": False,
+        "error_code": code,
+        "message": f"{type(exc).__name__}: {exc}",
+        "fix_hint": _FIX_HINTS.get(code, _FIX_HINTS["media_error"]),
+    }
+
+
+def tool_guard(fn: Callable[..., Any]) -> Callable[..., Any]:
+    signature = inspect.signature(fn)
+
+    @wraps(fn)
+    def guarded(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            return _tool_error(fn, exc)
+
+    guarded.__signature__ = signature  # type: ignore[attr-defined]
+    return guarded
+
+
+def _health_payload() -> dict[str, Any]:
+    ffmpeg: str | None = None
+    ffprobe: str | None = None
+    nvenc_payload: dict[str, object] | None = None
+    try:
+        ffmpeg = find_ffmpeg()
+    except CoreMediaError:
+        pass
+    try:
+        ffprobe = find_ffprobe()
+    except CoreMediaError:
+        pass
+    try:
+        nvenc_payload = asdict(probe_nvenc())
+    except CoreMediaError:
+        pass
+    melt = find_melt()
+    return {
+        "ok": bool(ffmpeg and ffprobe),
+        "version": __version__,
+        "vf_core_version": vf_core_version,
+        "ffmpeg": ffmpeg,
+        "ffprobe": ffprobe,
+        "melt_path": str(melt) if melt is not None else None,
+        "melt_ok": melt is not None,
+        "nvenc": nvenc_payload,
+        "providers": providers_status(),
+    }
+
+
+def run_self_check() -> dict[str, Any]:
+    """Return the health payload used by installers and setup_local."""
+    return _health_payload()
+
+
+def _load_transcript(
+    job_state_path: str,
+    video_path: str,
+    transcript_path: str,
+) -> EditedTranscript:
+    if not job_state_path and not video_path:
+        raise ValueError("missing_broll_input")
+    if job_state_path:
+        job_path = Path(job_state_path).expanduser()
+        job = read_json_model(job_path, JobState)
+        raw = transcript_path or job.edited_transcript_path
+        if not raw:
+            raise FileNotFoundError("transcript_not_found")
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = job_path.parent / path
+        if not path.is_file():
+            raise FileNotFoundError("transcript_not_found")
+        try:
+            return read_json_model(path, EditedTranscript)
+        except ValueError as exc:
+            raise ValueError("invalid_transcript_schema") from exc
+    video = Path(video_path).expanduser().resolve()
+    transcript, _ = resolve_transcript(
+        video,
+        transcript_path=(
+            Path(transcript_path) if transcript_path else None
+        ),
+        work_dir=video.parent,
+    )
+    return transcript
+
+
+@tool_guard
+def broll_health_impl(work_dir: str = "") -> dict[str, Any]:
+    """Report FFmpeg, melt, NVENC, providers and package versions."""
+    return _health_payload()
+
+
+@mcp.tool
+def broll_health(work_dir: str = "") -> dict[str, Any]:
+    """Report FFmpeg, melt, NVENC, providers and package versions."""
+    return broll_health_impl(work_dir)
+
+
+@tool_guard
+def broll_suggest_slots_impl(
+    job_state_path: str = "",
+    video_path: str = "",
+    transcript_path: str = "",
+    max_slots: int = 12,
+    min_gap_sec: float = 10.0,
+    slot_duration_sec: float = 4.0,
+) -> dict[str, Any]:
+    """Suggest B-roll slots from the edited transcript."""
+    transcript = _load_transcript(
+        job_state_path,
+        video_path,
+        transcript_path,
+    )
+    slots = suggest_broll_slots(
+        transcript,
+        max_slots=max_slots,
+        min_gap_sec=min_gap_sec,
+        slot_duration_sec=slot_duration_sec,
+    )
+    return {
+        "ok": True,
+        "slots": [
+            slot.model_dump(mode="json") for slot in slots
+        ],
+        "slot_count": len(slots),
+        "total_suggested_sec": sum(
+            slot.end_sec - slot.start_sec for slot in slots
+        ),
+    }
+
+
+@mcp.tool
+def broll_suggest_slots(
+    job_state_path: str = "",
+    video_path: str = "",
+    transcript_path: str = "",
+    max_slots: int = 12,
+    min_gap_sec: float = 10.0,
+    slot_duration_sec: float = 4.0,
+) -> dict[str, Any]:
+    """Suggest B-roll slots from the edited transcript."""
+    return broll_suggest_slots_impl(
+        job_state_path=job_state_path,
+        video_path=video_path,
+        transcript_path=transcript_path,
+        max_slots=max_slots,
+        min_gap_sec=min_gap_sec,
+        slot_duration_sec=slot_duration_sec,
+    )
+
+
+@tool_guard
+def broll_search_impl(
+    query: str,
+    output_dir: str,
+    kind: Literal["any", "video", "image"] = "any",
+    orientation: Literal[
+        "landscape",
+        "portrait",
+        "any",
+    ] = "landscape",
+    limit: int = 5,
+    local_media_dir: str = "",
+    providers: list[str] | None = None,
+) -> dict[str, Any]:
+    """Search free providers in cascade and download valid media."""
+    candidates, warnings = search_broll(
+        query,
+        Path(output_dir),
+        kind=kind,
+        orientation=orientation,
+        limit=limit,
+        local_media_dir=local_media_dir or None,
+        providers=providers,
+    )
+    return {
+        "ok": True,
+        "query": query,
+        "kind": kind,
+        "orientation": orientation,
+        "candidates": [
+            candidate.model_dump(mode="json")
+            for candidate in candidates
+        ],
+        "count": len(candidates),
+        "warnings": warnings,
+    }
+
+
+@mcp.tool
+def broll_search(
+    query: str,
+    output_dir: str,
+    kind: Literal["any", "video", "image"] = "any",
+    orientation: Literal[
+        "landscape",
+        "portrait",
+        "any",
+    ] = "landscape",
+    limit: int = 5,
+    local_media_dir: str = "",
+    providers: list[str] | None = None,
+) -> dict[str, Any]:
+    """Search free providers in cascade and download valid media."""
+    return broll_search_impl(
+        query=query,
+        output_dir=output_dir,
+        kind=kind,
+        orientation=orientation,
+        limit=limit,
+        local_media_dir=local_media_dir,
+        providers=providers,
+    )
+
+
+@tool_guard
+def broll_apply_impl(
+    output_dir: str,
+    items: list[dict[str, Any]],
+    job_state_path: str = "",
+    video_path: str = "",
+    transcript_path: str = "",
+    generate_review_html: bool = True,
+    project_name: str = "",
+) -> dict[str, Any]:
+    """Apply approved B-roll placements to a cumulative Kdenlive project."""
+    result = apply_broll_project(
+        output_dir=Path(output_dir),
+        placements=items,
+        job_state_path=(
+            Path(job_state_path) if job_state_path else None
+        ),
+        video_path=(
+            Path(video_path) if video_path else None
+        ),
+        transcript_path=(
+            Path(transcript_path) if transcript_path else None
+        ),
+        generate_review_html=generate_review_html,
+        project_name=project_name,
+    )
+    return {"ok": True, **result.model_dump()}
+
+
+@mcp.tool
+def broll_apply(
+    output_dir: str,
+    items: list[dict[str, Any]],
+    job_state_path: str = "",
+    video_path: str = "",
+    transcript_path: str = "",
+    generate_review_html: bool = True,
+    project_name: str = "",
+) -> dict[str, Any]:
+    """Apply approved B-roll placements to a cumulative Kdenlive project."""
+    return broll_apply_impl(
+        output_dir=output_dir,
+        items=items,
+        job_state_path=job_state_path,
+        video_path=video_path,
+        transcript_path=transcript_path,
+        generate_review_html=generate_review_html,
+        project_name=project_name,
+    )
+
+
+@tool_guard
+def broll_render_impl(
+    kdenlive_path: str,
+    output_mp4_path: str = "",
+    mode: Literal["preview", "final"] = "final",
+    use_nvenc: bool = True,
+    auto_suffix_if_locked: bool = True,
+) -> dict[str, Any]:
+    """Render a B-roll .kdenlive to MP4 explicitly via melt."""
+    result = render_broll_kdenlive(
+        Path(kdenlive_path),
+        Path(output_mp4_path) if output_mp4_path else None,
+        mode=mode,
+        use_nvenc=use_nvenc,
+        auto_suffix_if_locked=auto_suffix_if_locked,
+    )
+    return {"ok": True, **result.model_dump()}
+
+
+@mcp.tool
+def broll_render(
+    kdenlive_path: str,
+    output_mp4_path: str = "",
+    mode: Literal["preview", "final"] = "final",
+    use_nvenc: bool = True,
+    auto_suffix_if_locked: bool = True,
+) -> dict[str, Any]:
+    """Render a B-roll .kdenlive to MP4 explicitly via melt."""
+    return broll_render_impl(
+        kdenlive_path=kdenlive_path,
+        output_mp4_path=output_mp4_path,
+        mode=mode,
+        use_nvenc=use_nvenc,
+        auto_suffix_if_locked=auto_suffix_if_locked,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="vf-broll-mcp")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="print the health JSON and exit",
+    )
+    args = parser.parse_args(argv)
+    if args.check:
+        payload = run_self_check()
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if payload["ok"] else 1
+    mcp.run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -6,7 +6,7 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
 echo ============================================
-echo  vf-studio v1.3.0 - preparar pasta de edicao
+echo  vf-studio v1.4.0 - preparar pasta de edicao
 echo ============================================
 
 where uv >nul 2>nul

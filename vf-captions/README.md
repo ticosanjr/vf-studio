@@ -1,4 +1,4 @@
-# vf-captions v1.0
+# vf-captions v1.1
 
 Legendas karaoke seletivas, nativas do Kdenlive 26.08.2, para projetos
 Kdenlive-first (`2b`, sem MP4 intermediário) ou vídeos avulsos (`2C`).
@@ -17,33 +17,55 @@ Os bats deste pacote são wrappers de compatibilidade.
    ```
 
 O instalador unificado roda `uv sync`, valida FFmpeg/ffprobe, executa os
-health checks e registra todos os MCPs.
+health checks e registra todos os MCPs. O alinhamento CTC é opcional:
+`uv sync --extra align`.
 
 ## CLI
 
 ```bash
 vf-captions health
 vf-captions presets --orientation 9:16
+vf-captions suggest-smart --job-state ./work/job_state.json
 vf-captions generate --output-dir ./captions \
   --job-state ./work/job_state.json \
-  --range 1.0:3.0 --highlight-mode active_word
+  --mode smart --smart-hook-preset opus_punch --align-words off
+vf-captions generate --output-dir ./captions \
+  --job-state ./work/job_state.json --range 1.0:3.0
 vf-captions render ./captions/projeto.kdenlive ./captions/preview.mp4 --mode preview
 ```
 
 `generate` **não** gera MP4. `render` é sempre opt-in e usa `melt`.
 
-## MCP (4 tools)
+## MCP (5 tools)
 
 - `captions_health` — FFmpeg, melt, NVENC, fontes, ASR e versões.
-- `captions_presets` — 6 presets 16:9/9:16.
+- `captions_presets` — 5 estilos elegantes 16:9/9:16 (legados opcionais).
+- `captions_suggest_smart` — momentos-chave somente leitura.
 - `captions_generate` — gera `.ass`/`.srt`, manifesto e `.kdenlive`.
 - `captions_render` — render opt-in via `melt`.
 
-## Presets
+## Estilos
 
-- 16:9: `yt_clean`, `yt_bold_karaoke`, `yt_minimal_box`.
-- 9:16: `short_opus_yellow`, `short_opus_green`, `short_clean_white`.
-- `auto`: vertical → `short_opus_yellow`; horizontal → `yt_bold_karaoke`.
+- `editorial_gold`, `opus_punch`, `cyber_neon`, `cinema_pill`,
+  `mono_terminal`: cada um resolve automaticamente 16:9 ou 9:16.
+- `auto`: horizontal → `editorial_gold`; vertical → `opus_punch`.
+- Legados `yt_*`/`short_*` continuam aceitos por `preset` e aparecem em
+  `captions_presets` com `include_legacy=True`.
+
+## Modos
+
+- `full`: legenda toda a fala.
+- `first_30s`: cobre os primeiros 30 s (+ grace de frase).
+- `smart`: ganchos dos primeiros 30 s + melhores momentos do corpo,
+  respeitando `min_gap_sec` e `max_coverage_ratio`.
+- `ranges`: apenas as faixas informadas (retrocompatível).
+
+## Sincronia
+
+- `tail_linger_sec`: mantém a última palavra visível sem invadir o próximo chunk.
+- `min_last_word_sec`: piso de duração da última palavra.
+- `timing_offset_ms`: deslocamento global com clamp em `0.0`.
+- `align_words`: `off`, `auto` (silencioso sem dependências) ou `ctc`.
 
 ## Desenvolvimento
 

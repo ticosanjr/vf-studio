@@ -1,0 +1,691 @@
+"""Free B-roll provider cascade with keyless fallbacks and safe downloads."""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, Literal
+from uuid import uuid4
+
+import httpx
+from PIL import Image, UnidentifiedImageError
+from vf_core.ffmpeg import CoreMediaError, probe_media
+
+from .models import BrollCandidate
+
+USER_AGENT = "vf-broll/1.0"
+HTTP_TIMEOUT_SEC = 20.0
+MIN_LONG_SIDE = 640
+SearchKind = Literal["any", "video", "image"]
+Orientation = Literal["landscape", "portrait", "any"]
+
+VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+_OPENVERSE_LICENSES = ("cc0", "pdm", "by", "by-sa")
+_WIKIMEDIA_API = "https://commons.wikimedia.org/w/api.php"
+
+
+def providers_status() -> dict[str, Any]:
+    """Report optional API keys and the always-available keyless providers."""
+    return {
+        "pexels": {
+            "configured": bool(os.environ.get("PEXELS_API_KEY")),
+            "requires_key": True,
+        },
+        "pixabay": {
+            "configured": bool(os.environ.get("PIXABAY_API_KEY")),
+            "requires_key": True,
+        },
+        "openverse": {
+            "configured": True,
+            "requires_key": False,
+        },
+        "wikimedia": {
+            "configured": True,
+            "requires_key": False,
+        },
+    }
+
+
+def _build_client(
+    transport: httpx.BaseTransport | None = None,
+) -> httpx.Client:
+    return httpx.Client(
+        headers={"User-Agent": USER_AGENT},
+        timeout=HTTP_TIMEOUT_SEC,
+        follow_redirects=True,
+        transport=transport,
+    )
+
+
+def _get_json(
+    client: httpx.Client,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+) -> Any:
+    response = client.get(url, params=params, headers=headers)
+    response.raise_for_status()
+    return response.json()
+
+
+def _orientation_matches(
+    width: int,
+    height: int,
+    orientation: Orientation,
+) -> bool:
+    if orientation == "any" or width <= 0 or height <= 0:
+        return True
+    if orientation == "landscape":
+        return width >= height
+    return height > width
+
+
+def _safe_stem(value: str) -> str:
+    stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", value).strip("-_")
+    return (stem or "broll")[:60]
+
+
+def _pexels_candidates(
+    client: httpx.Client,
+    query: str,
+    kind: Literal["video", "image"],
+    orientation: Orientation,
+    limit: int,
+) -> list[BrollCandidate]:
+    key = os.environ.get("PEXELS_API_KEY", "")
+    if not key:
+        return []
+    headers = {"Authorization": key}
+    params: dict[str, Any] = {"query": query, "per_page": max(1, limit)}
+    if orientation != "any":
+        params["orientation"] = orientation
+    if kind == "video":
+        payload = _get_json(
+            client,
+            "https://api.pexels.com/videos/search",
+            params=params,
+            headers=headers,
+        )
+        candidates: list[BrollCandidate] = []
+        for item in (payload.get("videos") or [])[:limit]:
+            files = [
+                entry
+                for entry in item.get("video_files") or []
+                if entry.get("link")
+            ]
+            if not files:
+                continue
+            chosen = max(
+                files,
+                key=lambda entry: (
+                    entry.get("width") or 0,
+                    entry.get("height") or 0,
+                ),
+            )
+            candidates.append(
+                BrollCandidate(
+                    candidate_id=f"pexels-video-{item.get('id')}",
+                    kind="video",
+                    provider="pexels",
+                    title=f"Pexels video {item.get('id')}",
+                    license="Pexels License",
+                    source_url=str(item.get("url") or ""),
+                    download_url=str(chosen["link"]),
+                    width=int(chosen.get("width") or 0),
+                    height=int(chosen.get("height") or 0),
+                    duration_sec=float(item.get("duration") or 0.0),
+                    query=query,
+                )
+            )
+        return candidates
+    payload = _get_json(
+        client,
+        "https://api.pexels.com/v1/search",
+        params=params,
+        headers=headers,
+    )
+    candidates = []
+    for item in (payload.get("photos") or [])[:limit]:
+        source = item.get("src") or {}
+        url = (
+            source.get("original")
+            or source.get("large2x")
+            or source.get("large")
+        )
+        if not url:
+            continue
+        candidates.append(
+            BrollCandidate(
+                candidate_id=f"pexels-image-{item.get('id')}",
+                kind="image",
+                provider="pexels",
+                title=str(item.get("alt") or f"Pexels photo {item.get('id')}"),
+                license="Pexels License",
+                source_url=str(item.get("url") or ""),
+                download_url=str(url),
+                width=int(item.get("width") or 0),
+                height=int(item.get("height") or 0),
+                query=query,
+            )
+        )
+    return candidates
+
+
+def _pixabay_candidates(
+    client: httpx.Client,
+    query: str,
+    kind: Literal["video", "image"],
+    orientation: Orientation,
+    limit: int,
+) -> list[BrollCandidate]:
+    key = os.environ.get("PIXABAY_API_KEY", "")
+    if not key:
+        return []
+    per_page = max(1, min(limit, 200))
+    if kind == "video":
+        payload = _get_json(
+            client,
+            "https://pixabay.com/api/videos/",
+            params={
+                "key": key,
+                "q": query,
+                "per_page": per_page,
+                "safesearch": "true",
+            },
+        )
+        candidates: list[BrollCandidate] = []
+        for item in (payload.get("hits") or [])[:limit]:
+            videos = item.get("videos") or {}
+            chosen: dict[str, Any] | None = None
+            for name in ("large", "medium", "small", "tiny"):
+                entry = videos.get(name) or {}
+                if entry.get("url"):
+                    chosen = entry
+                    break
+            if chosen is None:
+                continue
+            candidates.append(
+                BrollCandidate(
+                    candidate_id=f"pixabay-video-{item.get('id')}",
+                    kind="video",
+                    provider="pixabay",
+                    title=str(item.get("tags") or f"Pixabay video {item.get('id')}"),
+                    license="Pixabay License",
+                    source_url=str(item.get("pageURL") or ""),
+                    download_url=str(chosen["url"]),
+                    width=int(chosen.get("width") or 0),
+                    height=int(chosen.get("height") or 0),
+                    duration_sec=float(item.get("duration") or 0.0),
+                    query=query,
+                )
+            )
+        return candidates
+    params: dict[str, Any] = {
+        "key": key,
+        "q": query,
+        "image_type": "photo",
+        "per_page": per_page,
+        "safesearch": "true",
+    }
+    if orientation == "landscape":
+        params["orientation"] = "horizontal"
+    elif orientation == "portrait":
+        params["orientation"] = "vertical"
+    payload = _get_json(
+        client,
+        "https://pixabay.com/api/",
+        params=params,
+    )
+    candidates = []
+    for item in (payload.get("hits") or [])[:limit]:
+        url = item.get("largeImageURL")
+        if not url:
+            continue
+        candidates.append(
+            BrollCandidate(
+                candidate_id=f"pixabay-image-{item.get('id')}",
+                kind="image",
+                provider="pixabay",
+                title=str(item.get("tags") or f"Pixabay image {item.get('id')}"),
+                license="Pixabay License",
+                source_url=str(item.get("pageURL") or ""),
+                download_url=str(url),
+                width=int(item.get("imageWidth") or 0),
+                height=int(item.get("imageHeight") or 0),
+                query=query,
+            )
+        )
+    return candidates
+
+
+def _openverse_candidates(
+    client: httpx.Client,
+    query: str,
+    limit: int,
+) -> list[BrollCandidate]:
+    payload = _get_json(
+        client,
+        "https://api.openverse.org/v1/images/",
+        params={
+            "q": query,
+            "license": ",".join(_OPENVERSE_LICENSES),
+            "page_size": max(1, limit),
+        },
+    )
+    candidates: list[BrollCandidate] = []
+    for item in (payload.get("results") or [])[:limit]:
+        license_name = str(item.get("license") or "").lower()
+        url = item.get("url")
+        if license_name not in _OPENVERSE_LICENSES or not url:
+            continue
+        candidates.append(
+            BrollCandidate(
+                candidate_id=f"openverse-{item.get('id')}",
+                kind="image",
+                provider="openverse",
+                title=str(item.get("title") or query),
+                license=license_name.upper(),
+                source_url=str(item.get("foreign_landing_url") or ""),
+                download_url=str(url),
+                width=int(item.get("width") or 0),
+                height=int(item.get("height") or 0),
+                query=query,
+            )
+        )
+    return candidates
+
+
+def _wikimedia_candidates(
+    client: httpx.Client,
+    query: str,
+    kind: Literal["video", "image"],
+    limit: int,
+) -> list[BrollCandidate]:
+    if kind == "video":
+        params = {
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrnamespace": 6,
+            "gsrsearch": f"{query} filetype:video",
+            "gsrlimit": max(1, limit),
+            "prop": "videoinfo",
+            "viprop": "url|size|mime|extmetadata",
+            "vilimit": 1,
+        }
+        info_key = "videoinfo"
+        mime_prefix = "video/"
+    else:
+        params = {
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrnamespace": 6,
+            "gsrsearch": f"{query} filetype:bitmap",
+            "gsrlimit": max(1, limit),
+            "prop": "imageinfo",
+            "iiprop": "url|size|mime|extmetadata",
+            "iilimit": 1,
+        }
+        info_key = "imageinfo"
+        mime_prefix = "image/"
+    payload = _get_json(client, _WIKIMEDIA_API, params=params)
+    pages = (payload.get("query") or {}).get("pages") or {}
+    candidates: list[BrollCandidate] = []
+    for page in pages.values():
+        infos = page.get(info_key) or []
+        if not infos:
+            continue
+        info = infos[0]
+        mime = str(info.get("mime") or "")
+        url = info.get("url")
+        if not mime.startswith(mime_prefix) or not url:
+            continue
+        metadata = info.get("extmetadata") or {}
+        license_value = str(
+            (metadata.get("LicenseShortName") or {}).get("value")
+            or "Wikimedia Commons"
+        )
+        candidates.append(
+            BrollCandidate(
+                candidate_id=f"wikimedia-{page.get('pageid')}",
+                kind=kind,
+                provider="wikimedia",
+                title=str(page.get("title") or query),
+                license=license_value,
+                source_url=str(info.get("descriptionurl") or ""),
+                download_url=str(url),
+                width=int(info.get("width") or 0),
+                height=int(info.get("height") or 0),
+                duration_sec=float(info.get("duration") or 0.0),
+                query=query,
+            )
+        )
+    return candidates
+
+
+def _local_candidates(
+    query: str,
+    kind: Literal["video", "image"],
+    orientation: Orientation,
+    limit: int,
+    local_media_dir: Path | str | None,
+) -> list[BrollCandidate]:
+    if not local_media_dir:
+        return []
+    root = Path(local_media_dir).expanduser()
+    if not root.is_dir():
+        return []
+    extensions = VIDEO_EXTENSIONS if kind == "video" else IMAGE_EXTENSIONS
+    candidates: list[BrollCandidate] = []
+    for path in sorted(root.iterdir()):
+        if len(candidates) >= limit:
+            break
+        if not path.is_file() or path.suffix.lower() not in extensions:
+            continue
+        try:
+            if kind == "video":
+                probe = probe_media(path)
+                if not probe.has_video or probe.duration_sec <= 0:
+                    continue
+                width, height = probe.width, probe.height
+                duration = probe.duration_sec
+            else:
+                with Image.open(path) as image:
+                    image.load()
+                    width, height = image.size
+                duration = 0.0
+        except (CoreMediaError, OSError, UnidentifiedImageError):
+            continue
+        if max(width, height) < MIN_LONG_SIDE:
+            continue
+        if not _orientation_matches(width, height, orientation):
+            continue
+        candidates.append(
+            BrollCandidate(
+                candidate_id=_safe_stem(f"local-{path.stem}"),
+                kind=kind,
+                provider="local",
+                title=path.stem,
+                license="local",
+                source_url=str(path),
+                download_url=str(path),
+                local_path=str(path.resolve()),
+                width=width,
+                height=height,
+                duration_sec=duration,
+                query=query,
+            )
+        )
+    return candidates
+
+
+def _validate_image_file(
+    path: Path,
+    min_long_side: int,
+) -> tuple[int, int]:
+    try:
+        with Image.open(path) as image:
+            image.load()
+            width, height = image.size
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError("invalid_image_asset") from exc
+    if max(width, height) < min_long_side:
+        raise ValueError("asset_below_min_resolution")
+    return width, height
+
+
+def _validate_video_file(
+    path: Path,
+    min_long_side: int,
+) -> tuple[int, int, float]:
+    try:
+        probe = probe_media(path)
+    except CoreMediaError as exc:
+        raise ValueError("invalid_video_asset") from exc
+    if not probe.has_video or probe.duration_sec <= 0:
+        raise ValueError("invalid_video_asset")
+    if max(probe.width, probe.height) < min_long_side:
+        raise ValueError("asset_below_min_resolution")
+    return probe.width, probe.height, probe.duration_sec
+
+
+def _video_suffix(url: str) -> str:
+    suffix = Path(url.split("?", 1)[0]).suffix.lower()
+    return suffix if suffix in VIDEO_EXTENSIONS else ".mp4"
+
+
+def _candidate_filename(candidate: BrollCandidate) -> str:
+    stem = _safe_stem(candidate.candidate_id)
+    if candidate.kind == "image":
+        return f"{stem}.png"
+    return f"{stem}{_video_suffix(candidate.download_url)}"
+
+
+def _validated_candidate(
+    candidate: BrollCandidate,
+    destination_dir: Path,
+    client: httpx.Client,
+    *,
+    min_long_side: int,
+    orientation: Orientation,
+) -> BrollCandidate:
+    if candidate.provider == "local":
+        local = Path(candidate.local_path or candidate.download_url)
+        if not local.is_file():
+            raise FileNotFoundError("broll_asset_missing")
+        if candidate.kind == "image":
+            width, height = _validate_image_file(local, min_long_side)
+            duration = candidate.duration_sec
+        else:
+            width, height, duration = _validate_video_file(
+                local,
+                min_long_side,
+            )
+        if not _orientation_matches(width, height, orientation):
+            raise ValueError("asset_orientation_mismatch")
+        return candidate.model_copy(
+            update={
+                "local_path": str(local.resolve()),
+                "width": width,
+                "height": height,
+                "duration_sec": duration,
+            }
+        )
+    if not candidate.download_url:
+        raise ValueError("missing_download_url")
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    destination = destination_dir / _candidate_filename(candidate)
+    temporary = destination.with_name(
+        f"{destination.name}.tmp.{uuid4().hex}"
+    )
+    try:
+        response = client.get(candidate.download_url)
+        response.raise_for_status()
+        temporary.write_bytes(response.content)
+        if candidate.kind == "image":
+            width, height = _validate_image_file(
+                temporary,
+                min_long_side,
+            )
+            if not _orientation_matches(width, height, orientation):
+                raise ValueError("asset_orientation_mismatch")
+            converted = destination.with_name(
+                f"{destination.stem}.tmp.{uuid4().hex}.png"
+            )
+            try:
+                with Image.open(temporary) as image:
+                    image.convert("RGB").save(
+                        converted,
+                        format="PNG",
+                    )
+                converted.replace(destination)
+            finally:
+                converted.unlink(missing_ok=True)
+            duration = candidate.duration_sec
+        else:
+            width, height, duration = _validate_video_file(
+                temporary,
+                min_long_side,
+            )
+            if not _orientation_matches(width, height, orientation):
+                raise ValueError("asset_orientation_mismatch")
+            temporary.replace(destination)
+        return candidate.model_copy(
+            update={
+                "local_path": str(destination.resolve()),
+                "width": width,
+                "height": height,
+                "duration_sec": duration,
+            }
+        )
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def download_candidate(
+    candidate: BrollCandidate,
+    destination_dir: Path,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    min_long_side: int = MIN_LONG_SIDE,
+    orientation: Orientation = "any",
+) -> BrollCandidate:
+    """Download and validate one candidate into ``destination_dir``."""
+    with _build_client(transport) as client:
+        return _validated_candidate(
+            candidate,
+            Path(destination_dir),
+            client,
+            min_long_side=min_long_side,
+            orientation=orientation,
+        )
+
+
+def _provider_order(
+    kind: Literal["video", "image"],
+    providers: Sequence[str] | None,
+) -> list[str]:
+    default = ["pexels", "pixabay"]
+    if kind == "image":
+        default.extend(["openverse", "wikimedia", "local"])
+    else:
+        default.extend(["wikimedia", "local"])
+    if providers is None:
+        return default
+    allowed = set(default)
+    return [name for name in providers if name in allowed]
+
+
+def search_broll(
+    query: str,
+    output_dir: Path,
+    *,
+    kind: SearchKind = "any",
+    orientation: Orientation = "landscape",
+    limit: int = 5,
+    local_media_dir: Path | str | None = None,
+    providers: Sequence[str] | None = None,
+    transport: httpx.BaseTransport | None = None,
+    min_long_side: int = MIN_LONG_SIDE,
+) -> tuple[list[BrollCandidate], list[str]]:
+    """Cascade free providers, download valid media and return warnings."""
+    query = query.strip()
+    if not query:
+        raise ValueError("missing_broll_query")
+    if kind not in {"any", "video", "image"}:
+        raise ValueError("invalid_kind")
+    if orientation not in {"landscape", "portrait", "any"}:
+        raise ValueError("invalid_orientation")
+    if limit <= 0:
+        return [], []
+    kinds: list[Literal["video", "image"]] = (
+        ["video", "image"] if kind == "any" else [kind]
+    )
+    output = Path(output_dir)
+    results: list[BrollCandidate] = []
+    warnings: list[str] = []
+    with _build_client(transport) as client:
+        for current_kind in kinds:
+            for provider in _provider_order(current_kind, providers):
+                if len(results) >= limit:
+                    break
+                if provider == "local" and not local_media_dir:
+                    continue
+                remaining = limit - len(results)
+                try:
+                    if provider == "local":
+                        candidates = _local_candidates(
+                            query,
+                            current_kind,
+                            orientation,
+                            remaining,
+                            local_media_dir,
+                        )
+                    elif provider == "pexels":
+                        candidates = _pexels_candidates(
+                            client,
+                            query,
+                            current_kind,
+                            orientation,
+                            remaining,
+                        )
+                    elif provider == "pixabay":
+                        candidates = _pixabay_candidates(
+                            client,
+                            query,
+                            current_kind,
+                            orientation,
+                            remaining,
+                        )
+                    elif provider == "openverse":
+                        candidates = _openverse_candidates(
+                            client,
+                            query,
+                            remaining,
+                        )
+                    else:
+                        candidates = _wikimedia_candidates(
+                            client,
+                            query,
+                            current_kind,
+                            remaining,
+                        )
+                except (
+                    httpx.HTTPError,
+                    AttributeError,
+                    KeyError,
+                    TypeError,
+                    ValueError,
+                ) as exc:
+                    warnings.append(
+                        f"{provider}: {type(exc).__name__}: {exc}"
+                    )
+                    continue
+                for candidate in candidates:
+                    if len(results) >= limit:
+                        break
+                    try:
+                        validated = _validated_candidate(
+                            candidate,
+                            output,
+                            client,
+                            min_long_side=min_long_side,
+                            orientation=orientation,
+                        )
+                    except (
+                        httpx.HTTPError,
+                        OSError,
+                        ValueError,
+                    ) as exc:
+                        warnings.append(
+                            f"{provider}: "
+                            f"{type(exc).__name__}: {exc}"
+                        )
+                        continue
+                    results.append(validated)
+    return results, warnings

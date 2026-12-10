@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from . import __version__
 from .models import CaptionChunk, CaptionWordTiming
+from .presets import resolve_installed_font
 
 HighlightMode = Literal["active_word", "karaoke_fill"]
 
@@ -67,7 +68,22 @@ def _active_word_events(
     events: list[tuple[float, float, str, str]] = []
     for chunk in chunks:
         lines = _line_groups(chunk)
-        for active in chunk.words:
+        previous_end = chunk.start_sec
+        for index, active in enumerate(chunk.words):
+            start = (
+                chunk.start_sec
+                if index == 0
+                else max(previous_end, active.start_sec)
+            )
+            if index + 1 < len(chunk.words):
+                end = max(
+                    start + 0.01,
+                    chunk.words[index + 1].start_sec,
+                )
+            else:
+                end = max(start + 0.01, chunk.end_sec)
+            if end <= start:
+                end = start + 0.01
             rendered_lines: list[str] = []
             for line in lines:
                 parts: list[str] = []
@@ -75,8 +91,10 @@ def _active_word_events(
                     text = _rendered_word(word, chunk)
                     if word is active:
                         color = chunk.preset.active_ass_color
+                        scale = chunk.preset.active_scale_pct
                         parts.append(
-                            f"{{\\c{color}&\\fscx108\\fscy108}}{text}"
+                            f"{{\\c{color}&\\fscx{scale}\\fscy{scale}}}"
+                            f"{text}"
                         )
                     else:
                         color = chunk.preset.primary_ass_color
@@ -84,8 +102,6 @@ def _active_word_events(
                             f"{{\\c{color}&\\fscx100\\fscy100}}{text}"
                         )
                 rendered_lines.append(" ".join(parts))
-            start = active.start_sec
-            end = max(active.end_sec, start + 0.01)
             events.append(
                 (
                     start,
@@ -94,6 +110,7 @@ def _active_word_events(
                     "\\N".join(rendered_lines),
                 )
             )
+            previous_end = end
     return events
 
 
@@ -142,9 +159,11 @@ def _style_line(chunk: CaptionChunk, highlight_mode: HighlightMode) -> str:
         primary = preset.primary_ass_color
         secondary = preset.primary_ass_color
     bold = "-1" if preset.bold else "0"
+    font_name = resolve_installed_font(preset)
     return (
-        f"Style: {preset.name},{preset.font_name},{preset.font_size},"
-        f"{primary},{secondary},&H00000000,{preset.back_ass_color},"
+        f"Style: {preset.name},{font_name},{preset.font_size},"
+        f"{primary},{secondary},{preset.outline_ass_color},"
+        f"{preset.back_ass_color},"
         f"{bold},0,0,0,100,100,0,0,{preset.border_style},"
         f"{preset.outline},{preset.shadow},{preset.alignment},"
         f"{preset.margin_l},{preset.margin_r},{preset.margin_v},1"

@@ -4,19 +4,20 @@ Política: cada release exige um repomix novo antes da publicação, mantém
 instaladores e assets completos em `releases/<tag>/` e preserva no máximo
 **3 versões**.
 
-## v1.3.0 — Instalador único + TesteRapido (atual)
+## v1.4.0 — vf-captions 1.1.0 + vf-broll 1.0.0 (atual)
 
-- Notas completas: [`v1.3.0/RELEASE_NOTES_v1.3.0.md`](v1.3.0/RELEASE_NOTES_v1.3.0.md)
-- Assets: [`v1.3.0/`](v1.3.0/)
-- Repomix: [`v1.3.0/repomix-vf-studio-v1.3.0.md`](v1.3.0/repomix-vf-studio-v1.3.0.md)
-- Bundle Windows único: `vf-studio-v1.3.0-windows.zip`
-- Pacotes: `vf-core` 1.0.0 + `vf-cut` 4.4.1 + `vf-captions` 1.0.0.
+- Notas completas: [`v1.4.0/RELEASE_NOTES_v1.4.0.md`](v1.4.0/RELEASE_NOTES_v1.4.0.md)
+- Assets: [`v1.4.0/`](v1.4.0/)
+- Repomix: [`v1.4.0/repomix-vf-studio-v1.4.0.md`](v1.4.0/repomix-vf-studio-v1.4.0.md)
+- Bundle Windows único: `vf-studio-v1.4.0-windows.zip`
+- Pacotes: `vf-core` 1.0.0 + `vf-cut` 4.4.1 + `vf-captions` 1.1.0 +
+  `vf-broll` 1.0.0.
 
 ### Windows
 
-1. Extraia `vf-studio-v1.3.0-windows.zip`.
+1. Extraia `vf-studio-v1.4.0-windows.zip`.
 2. Execute `instalar_vf_studio.bat` uma única vez.
-3. O instalador cria `TesteRapido/` já com todos os MCPs.
+3. O instalador cria `TesteRapido/` já com os 3 MCPs.
 4. Para outra pasta:
    ```bat
    preparar_pasta_vf_studio.bat "C:\Caminho\Da\Pasta"
@@ -27,27 +28,31 @@ instaladores e assets completos em `releases/<tag>/` e preserva no máximo
 ```bash
 uv pip install vf_core-1.0.0-py3-none-any.whl
 uv pip install vf_cut-4.4.1-py3-none-any.whl
-uv pip install vf_captions-1.0.0-py3-none-any.whl
+uv pip install vf_captions-1.1.0-py3-none-any.whl
+uv pip install vf_broll-1.0.0-py3-none-any.whl
 vf-core health
 vf-cut health
 vf-captions health
+vf-broll health
 ```
 
 ### Checksums
 
 ```bash
-cd releases/v1.3.0
-sha256sum -c SHA256SUMS-v1.3.0.txt
+cd releases/v1.4.0
+sha256sum -c SHA256SUMS-v1.4.0.txt
 ```
+
+## v1.3.0 — Instalador único + TesteRapido
+
+- Notas completas: [`v1.3.0/RELEASE_NOTES_v1.3.0.md`](v1.3.0/RELEASE_NOTES_v1.3.0.md)
+- Assets: [`v1.3.0/`](v1.3.0/)
+- Repomix: [`v1.3.0/repomix-vf-studio-v1.3.0.md`](v1.3.0/repomix-vf-studio-v1.3.0.md)
+- Bundle Windows único: `vf-studio-v1.3.0-windows.zip`
+- Pacotes: `vf-core` 1.0.0 + `vf-cut` 4.4.1 + `vf-captions` 1.0.0.
 
 ## v1.2.0 — Kdenlive-first `2b` + vf-captions 1.0.0
 
 - Notas: [`v1.2.0/RELEASE_NOTES_v1.2.0.md`](v1.2.0/RELEASE_NOTES_v1.2.0.md)
 - Assets: [`v1.2.0/`](v1.2.0/)
 - Repomix: [`v1.2.0/repomix-vf-studio-v1.2.0.md`](v1.2.0/repomix-vf-studio-v1.2.0.md)
-
-## v1.1.0 — Kdenlive 26.08.2 + ponte vf-cut → vf-core
-
-- Notas: [`v1.1.0/RELEASE_NOTES_v1.1.0.md`](v1.1.0/RELEASE_NOTES_v1.1.0.md)
-- Assets: [`v1.1.0/`](v1.1.0/)
-- Repomix: [`v1.1.0/repomix-vf-studio-v1.1.0.md`](v1.1.0/repomix-vf-studio-v1.1.0.md)

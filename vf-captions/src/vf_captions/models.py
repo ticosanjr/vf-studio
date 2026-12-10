@@ -14,6 +14,26 @@ from pydantic import (
 
 from .presets import CaptionStylePreset
 
+CaptionMode = Literal["full", "first_30s", "smart", "ranges"]
+
+
+class SmartCaptionMoment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(gt=0.0)
+    score: float
+    is_hook: bool = False
+    preset: str = ""
+    text: str = ""
+    signals: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> SmartCaptionMoment:
+        if self.end_sec <= self.start_sec:
+            raise ValueError("moment_invalid_bounds")
+        return self
+
 
 class CaptionRange(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -71,7 +91,13 @@ class CaptionPlan(BaseModel):
     fps_num: int = Field(default=30, gt=0)
     fps_den: int = Field(default=1, gt=0)
     preset: str = "auto"
+    caption_mode: CaptionMode = "full"
     highlight_mode: Literal["active_word", "karaoke_fill"] = "active_word"
+    tail_linger_sec: float = Field(default=0.22, ge=0.0)
+    timing_offset_ms: int = 0
+    selected_moments: list[SmartCaptionMoment] = Field(
+        default_factory=list
+    )
     chunks: list[CaptionChunk] = Field(default_factory=list)
     dialogue_count: int = Field(default=0, ge=0)
 
@@ -89,3 +115,9 @@ class CaptionGenerateResult(BaseModel):
     chunk_count: int = Field(default=0, ge=0)
     dialogue_count: int = Field(default=0, ge=0)
     transcript_origin: str = ""
+    alignment_applied: bool = False
+    aligned_sentences: int = Field(default=0, ge=0)
+    caption_mode: CaptionMode = "full"
+    selected_moments: list[SmartCaptionMoment] = Field(
+        default_factory=list
+    )

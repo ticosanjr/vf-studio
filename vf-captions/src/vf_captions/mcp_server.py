@@ -14,9 +14,15 @@ from typing import Any, Literal
 
 from fastmcp import FastMCP
 from vf_core import __version__ as vf_core_version
+from vf_core.contracts import (
+    EditedTranscript,
+    JobState,
+    read_json_model,
+)
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
+from vf_core.transcript import resolve_transcript
 
 from . import __version__
 from .pipeline import (
@@ -24,6 +30,7 @@ from .pipeline import (
     render_captions_kdenlive,
 )
 from .presets import list_presets, preset_fonts_status
+from .smart_selector import select_smart_caption_ranges
 
 mcp = FastMCP("vf-captions", version=__version__)
 
@@ -37,6 +44,13 @@ _FIX_HINTS = {
     ),
     "overlapping_caption_ranges": (
         "Envie ranges sem sobreposição, ordenados por start_sec."
+    ),
+    "missing_caption_ranges": (
+        "Informe ranges=[...] ou use caption_mode full/first_30s/smart."
+    ),
+    "invalid_first_seconds": "Use first_seconds > 0.",
+    "aligner_unavailable": (
+        "Instale vf-captions[align] ou use align_words off/auto."
     ),
     "empty_ass_events": (
         "Ajuste os ranges/preset: nenhuma palavra caiu nas faixas."
@@ -78,6 +92,9 @@ def _error_code(exc: Exception) -> str:
         "missing_caption_input",
         "unknown_caption_preset",
         "overlapping_caption_ranges",
+        "missing_caption_ranges",
+        "invalid_first_seconds",
+        "aligner_unavailable",
         "empty_ass_events",
         "transcript_not_found",
         "asr_dependency_missing",
@@ -156,6 +173,42 @@ def run_self_check() -> dict[str, Any]:
     return _health_payload()
 
 
+def _read_transcript(path: Path) -> EditedTranscript:
+    if not path.is_file():
+        raise FileNotFoundError("transcript_not_found")
+    try:
+        return read_json_model(path, EditedTranscript)
+    except ValueError as exc:
+        raise ValueError("invalid_transcript_schema") from exc
+
+
+def _suggest_transcript(
+    job_state_path: str,
+    video_path: str,
+    transcript_path: str,
+) -> EditedTranscript:
+    if not job_state_path and not video_path:
+        raise ValueError("missing_caption_input")
+    if job_state_path:
+        job_path = Path(job_state_path).expanduser()
+        job = read_json_model(job_path, JobState)
+        raw = transcript_path or job.edited_transcript_path
+        if not raw:
+            raise FileNotFoundError("transcript_not_found")
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = job_path.parent / path
+        return _read_transcript(path)
+    video = Path(video_path).expanduser().resolve()
+    if transcript_path:
+        return _read_transcript(Path(transcript_path).expanduser())
+    transcript, _ = resolve_transcript(
+        video,
+        work_dir=video.parent,
+    )
+    return transcript
+
+
 @tool_guard
 def captions_health_impl(work_dir: str = "") -> dict[str, Any]:
     """Report FFmpeg, melt, NVENC, fonts, ASR and package versions."""
@@ -171,12 +224,17 @@ def captions_health(work_dir: str = "") -> dict[str, Any]:
 @tool_guard
 def captions_presets_impl(
     orientation: Literal["all", "16:9", "9:16"] = "all",
+    include_legacy: bool = False,
 ) -> dict[str, Any]:
-    """List the six caption presets, optionally filtered by orientation."""
-    presets = list_presets(orientation)
+    """List the five elegant caption presets by orientation."""
+    presets = list_presets(
+        orientation,
+        include_legacy=include_legacy,
+    )
     return {
         "ok": True,
         "orientation": orientation,
+        "include_legacy": include_legacy,
         "presets": [
             preset.model_dump(mode="json") for preset in presets
         ],
@@ -186,9 +244,10 @@ def captions_presets_impl(
 @mcp.tool
 def captions_presets(
     orientation: Literal["all", "16:9", "9:16"] = "all",
+    include_legacy: bool = False,
 ) -> dict[str, Any]:
-    """List the six caption presets, optionally filtered by orientation."""
-    return captions_presets_impl(orientation)
+    """List the five elegant caption presets by orientation."""
+    return captions_presets_impl(orientation, include_legacy)
 
 
 @tool_guard
@@ -199,10 +258,26 @@ def captions_generate_impl(
     transcript_path: str = "",
     preset: str = "auto",
     ranges: list[dict[str, Any]] | None = None,
+    caption_mode: Literal[
+        "",
+        "full",
+        "first_30s",
+        "smart",
+        "ranges",
+    ] = "",
+    first_seconds: float = 30.0,
+    smart_max_moments: int = 8,
+    smart_max_coverage: float = 0.28,
+    smart_hook_window_sec: float = 30.0,
+    smart_hook_preset: str = "",
     highlight_mode: Literal["active_word", "karaoke_fill"] = "active_word",
     max_words_per_line: int = 0,
     max_lines: int = 0,
     uppercase: bool | None = None,
+    tail_linger_sec: float = 0.22,
+    min_last_word_sec: float = 0.22,
+    timing_offset_ms: int = 0,
+    align_words: Literal["off", "auto", "ctc"] = "off",
     language: str = "pt",
     glossary: list[str] | None = None,
     allow_fallback_asr: bool = True,
@@ -220,10 +295,20 @@ def captions_generate_impl(
         ),
         preset=preset,
         ranges=ranges or (),
+        caption_mode=caption_mode or None,
+        first_seconds=first_seconds,
+        smart_max_moments=smart_max_moments,
+        smart_max_coverage=smart_max_coverage,
+        smart_hook_window_sec=smart_hook_window_sec,
+        smart_hook_preset=smart_hook_preset,
         highlight_mode=highlight_mode,
         max_words_per_line=max_words_per_line,
         max_lines=max_lines,
         uppercase=uppercase,
+        tail_linger_sec=tail_linger_sec,
+        min_last_word_sec=min_last_word_sec,
+        timing_offset_ms=timing_offset_ms,
+        align_words=align_words,
         language=language,
         glossary=glossary or (),
         allow_fallback_asr=allow_fallback_asr,
@@ -240,10 +325,26 @@ def captions_generate(
     transcript_path: str = "",
     preset: str = "auto",
     ranges: list[dict[str, Any]] | None = None,
+    caption_mode: Literal[
+        "",
+        "full",
+        "first_30s",
+        "smart",
+        "ranges",
+    ] = "",
+    first_seconds: float = 30.0,
+    smart_max_moments: int = 8,
+    smart_max_coverage: float = 0.28,
+    smart_hook_window_sec: float = 30.0,
+    smart_hook_preset: str = "",
     highlight_mode: Literal["active_word", "karaoke_fill"] = "active_word",
     max_words_per_line: int = 0,
     max_lines: int = 0,
     uppercase: bool | None = None,
+    tail_linger_sec: float = 0.22,
+    min_last_word_sec: float = 0.22,
+    timing_offset_ms: int = 0,
+    align_words: Literal["off", "auto", "ctc"] = "off",
     language: str = "pt",
     glossary: list[str] | None = None,
     allow_fallback_asr: bool = True,
@@ -251,20 +352,110 @@ def captions_generate(
 ) -> dict[str, Any]:
     """Generate a Kdenlive-first caption project without intermediate MP4."""
     return captions_generate_impl(
-        output_dir,
+        output_dir=output_dir,
+        job_state_path=job_state_path,
+        video_path=video_path,
+        transcript_path=transcript_path,
+        preset=preset,
+        ranges=ranges,
+        caption_mode=caption_mode,
+        first_seconds=first_seconds,
+        smart_max_moments=smart_max_moments,
+        smart_max_coverage=smart_max_coverage,
+        smart_hook_window_sec=smart_hook_window_sec,
+        smart_hook_preset=smart_hook_preset,
+        highlight_mode=highlight_mode,
+        max_words_per_line=max_words_per_line,
+        max_lines=max_lines,
+        uppercase=uppercase,
+        tail_linger_sec=tail_linger_sec,
+        min_last_word_sec=min_last_word_sec,
+        timing_offset_ms=timing_offset_ms,
+        align_words=align_words,
+        language=language,
+        glossary=glossary,
+        allow_fallback_asr=allow_fallback_asr,
+        project_name=project_name,
+    )
+
+
+@tool_guard
+def captions_suggest_smart_impl(
+    job_state_path: str = "",
+    video_path: str = "",
+    transcript_path: str = "",
+    hook_window_sec: float = 30.0,
+    max_moments: int = 8,
+    max_coverage_ratio: float = 0.28,
+    min_gap_sec: float = 18.0,
+    hook_preset: str = "opus_punch",
+    body_preset: str = "editorial_gold",
+) -> dict[str, Any]:
+    """Suggest smart caption moments without writing project files."""
+    transcript = _suggest_transcript(
         job_state_path,
         video_path,
         transcript_path,
-        preset,
-        ranges,
-        highlight_mode,
-        max_words_per_line,
-        max_lines,
-        uppercase,
-        language,
-        glossary,
-        allow_fallback_asr,
-        project_name,
+    )
+    moments = select_smart_caption_ranges(
+        transcript,
+        hook_window_sec=hook_window_sec,
+        max_moments=max_moments,
+        max_coverage_ratio=max_coverage_ratio,
+        min_gap_sec=min_gap_sec,
+        hook_preset=hook_preset,
+        body_preset=body_preset,
+    )
+    total = sum(
+        moment.end_sec - moment.start_sec for moment in moments
+    )
+    duration = transcript.edited_duration_sec
+    return {
+        "ok": True,
+        "moments": [
+            moment.model_dump(mode="json") for moment in moments
+        ],
+        "suggested_ranges": [
+            {
+                "start_sec": moment.start_sec,
+                "end_sec": moment.end_sec,
+                "preset": moment.preset,
+            }
+            for moment in moments
+        ],
+        "hook_count": sum(
+            1 for moment in moments if moment.is_hook
+        ),
+        "total_captioned_sec": total,
+        "coverage_ratio": (
+            total / duration if duration > 0 else 0.0
+        ),
+    }
+
+
+@mcp.tool
+def captions_suggest_smart(
+    job_state_path: str = "",
+    video_path: str = "",
+    transcript_path: str = "",
+    hook_window_sec: float = 30.0,
+    max_moments: int = 8,
+    max_coverage_ratio: float = 0.28,
+    min_gap_sec: float = 18.0,
+    hook_preset: str = "opus_punch",
+    body_preset: str = "editorial_gold",
+) -> dict[str, Any]:
+    """Suggest smart caption moments without writing project files."""
+    return captions_suggest_smart_impl(
+        job_state_path=job_state_path,
+        video_path=video_path,
+        transcript_path=transcript_path,
+        hook_window_sec=hook_window_sec,
+        max_moments=max_moments,
+        max_coverage_ratio=max_coverage_ratio,
+        min_gap_sec=min_gap_sec,
+        hook_preset=hook_preset,
+        body_preset=body_preset,
     )
 
 

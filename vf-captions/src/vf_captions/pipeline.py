@@ -25,6 +25,7 @@ from vf_core.envelope import (
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.transcript import resolve_transcript
 
+from .aligner import align_transcript_ranges
 from .ass_writer import (
     dialogue_count,
     write_captions_files,
@@ -33,8 +34,14 @@ from .chunker import build_caption_chunks
 from .models import (
     CaptionChunk,
     CaptionGenerateResult,
+    CaptionMode,
     CaptionPlan,
     CaptionRange,
+    SmartCaptionMoment,
+)
+from .smart_selector import (
+    select_first_seconds_range,
+    select_smart_caption_ranges,
 )
 
 HighlightMode = Literal["active_word", "karaoke_fill"]
@@ -171,10 +178,20 @@ def generate_captions_project(
     transcript_path: Path | None = None,
     preset: str = "auto",
     ranges: Sequence[CaptionRange | dict[str, Any]] = (),
+    caption_mode: CaptionMode | None = None,
+    first_seconds: float = 30.0,
+    smart_max_moments: int = 8,
+    smart_max_coverage: float = 0.28,
+    smart_hook_window_sec: float = 30.0,
+    smart_hook_preset: str = "",
     highlight_mode: HighlightMode = "active_word",
     max_words_per_line: int = 0,
     max_lines: int = 0,
     uppercase: bool | None = None,
+    tail_linger_sec: float = 0.22,
+    min_last_word_sec: float = 0.22,
+    timing_offset_ms: int = 0,
+    align_words: Literal["off", "auto", "ctc"] = "off",
     language: str = "pt",
     glossary: Sequence[str] = (),
     allow_fallback_asr: bool = True,
@@ -212,6 +229,67 @@ def generate_captions_project(
             resolved_transcript,
         )
 
+    explicit_ranges = [
+        raw_range
+        if isinstance(raw_range, CaptionRange)
+        else CaptionRange.model_validate(raw_range)
+        for raw_range in ranges
+    ]
+    effective_mode: CaptionMode = (
+        caption_mode
+        if caption_mode is not None
+        else ("ranges" if explicit_ranges else "full")
+    )
+    selected_moments: list[SmartCaptionMoment] = []
+    computed_ranges = explicit_ranges
+    if effective_mode == "ranges":
+        if not explicit_ranges:
+            raise ValueError("missing_caption_ranges")
+    elif effective_mode == "full":
+        computed_ranges = []
+    elif effective_mode == "first_30s":
+        computed_ranges = select_first_seconds_range(
+            transcript,
+            first_seconds=first_seconds,
+            preset=preset,
+        )
+        if not computed_ranges:
+            raise ValueError("empty_ass_events")
+    else:
+        selected_moments = select_smart_caption_ranges(
+            transcript,
+            hook_window_sec=smart_hook_window_sec,
+            max_moments=smart_max_moments,
+            max_coverage_ratio=smart_max_coverage,
+            hook_preset=smart_hook_preset,
+            body_preset=preset,
+        )
+        if not selected_moments:
+            raise ValueError("empty_ass_events")
+        computed_ranges = [
+            CaptionRange(
+                start_sec=item.start_sec,
+                end_sec=item.end_sec,
+                preset=item.preset,
+            )
+            for item in selected_moments
+        ]
+
+    source_video = _resolve_path(job_path.parent, job.source_video)
+    range_windows = [
+        (item.start_sec, item.end_sec)
+        for item in computed_ranges
+    ]
+    if not range_windows:
+        range_windows = [
+            (0.0, transcript.edited_duration_sec)
+        ]
+    transcript, alignment = align_transcript_ranges(
+        transcript,
+        source_video,
+        range_windows,
+        mode=align_words,
+    )
     width, height, fps_num, fps_den = _project_geometry(
         job,
         job_path,
@@ -219,13 +297,16 @@ def generate_captions_project(
     )
     chunks = build_caption_chunks(
         transcript,
-        ranges,
+        computed_ranges,
         preset=preset,
         width=width,
         height=height,
         max_words_per_line=max_words_per_line,
         max_lines=max_lines,
         uppercase=uppercase,
+        tail_linger_sec=tail_linger_sec,
+        min_last_word_sec=min_last_word_sec,
+        timing_offset_ms=timing_offset_ms,
     )
     stem = _project_stem(job, project_name)
     kdenlive_path = output / f"{stem}.kdenlive"
@@ -247,7 +328,11 @@ def generate_captions_project(
         fps_num=fps_num,
         fps_den=fps_den,
         preset=preset,
+        caption_mode=effective_mode,
         highlight_mode=highlight_mode,
+        tail_linger_sec=tail_linger_sec,
+        timing_offset_ms=timing_offset_ms,
+        selected_moments=selected_moments,
         chunks=chunks,
         dialogue_count=total_dialogues,
     )
@@ -299,6 +384,12 @@ def generate_captions_project(
         chunk_count=len(chunks),
         dialogue_count=total_dialogues,
         transcript_origin=transcript.origin,
+        alignment_applied=bool(alignment.get("applied")),
+        aligned_sentences=int(
+            alignment.get("aligned_sentences", 0)
+        ),
+        caption_mode=effective_mode,
+        selected_moments=selected_moments,
     )
 
 

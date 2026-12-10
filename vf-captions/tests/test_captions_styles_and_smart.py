@@ -1,0 +1,677 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+from vf_core.contracts import (
+    EditedSentence,
+    EditedTranscript,
+    EditedWord,
+    JobState,
+    read_json_model,
+    write_json_atomic,
+)
+from vf_core.envelope import BaseTimeline
+from vf_core.kdenlive import (
+    KdenliveAsset,
+    KdenliveClipItem,
+    KdenliveProfile,
+    KdenliveTrackSpec,
+)
+
+from vf_captions import presets
+from vf_captions.ass_writer import render_ass
+from vf_captions.chunker import build_caption_chunks
+from vf_captions.models import CaptionPlan, SmartCaptionMoment
+from vf_captions.pipeline import generate_captions_project
+from vf_captions.presets import (
+    ASS_COLOR_PATTERN,
+    ELEGANT_PRESETS,
+    PRESETS,
+    list_presets,
+    resolve_installed_font,
+    resolve_preset,
+)
+from vf_captions.smart_selector import (
+    select_first_seconds_range,
+    select_smart_caption_ranges,
+)
+
+_STYLE_CONTRACT: dict[str, dict[str, object]] = {
+    "editorial_gold": {
+        "font_name": "Segoe UI",
+        "bold": True,
+        "uppercase": False,
+        "primary": "&H00F8FAFC",
+        "active": "&H004FBFEE",
+        "outline_color": "&H00141414",
+        "back_color": "&H00000000",
+        "border_style": 1,
+        "outline": 2.4,
+        "shadow": 1.5,
+        "active_scale": 104,
+        "variants": {
+            "16:9": (58, 5, 2, 36, 78),
+            "9:16": (74, 3, 2, 20, 420),
+        },
+    },
+    "opus_punch": {
+        "font_name": "Impact",
+        "bold": False,
+        "uppercase": True,
+        "primary": "&H00FFFFFF",
+        "active": "&H0000E5FF",
+        "outline_color": "&H00000000",
+        "back_color": "&H00000000",
+        "border_style": 1,
+        "outline": 4.2,
+        "shadow": 2.2,
+        "active_scale": 110,
+        "variants": {
+            "16:9": (70, 4, 1, 24, 82),
+            "9:16": (88, 3, 2, 18, 420),
+        },
+    },
+    "cyber_neon": {
+        "font_name": "Bahnschrift",
+        "bold": True,
+        "uppercase": True,
+        "primary": "&H00F0ECE2",
+        "active": "&H00F8BD38",
+        "outline_color": "&H002A170F",
+        "back_color": "&H00000000",
+        "border_style": 1,
+        "outline": 3.2,
+        "shadow": 1.6,
+        "active_scale": 106,
+        "variants": {
+            "16:9": (62, 4, 2, 28, 78),
+            "9:16": (78, 3, 2, 18, 420),
+        },
+    },
+    "cinema_pill": {
+        "font_name": "Calibri",
+        "bold": True,
+        "uppercase": False,
+        "primary": "&H00FFFFFF",
+        "active": "&H0099E86E",
+        "outline_color": "&H6614100C",
+        "back_color": "&H6614100C",
+        "border_style": 3,
+        "outline": 8.0,
+        "shadow": 0.0,
+        "active_scale": 102,
+        "variants": {
+            "16:9": (54, 6, 2, 40, 74),
+            "9:16": (68, 4, 2, 22, 420),
+        },
+    },
+    "mono_terminal": {
+        "font_name": "Consolas",
+        "bold": True,
+        "uppercase": False,
+        "primary": "&H00F1E8E2",
+        "active": "&H003C78FB",
+        "outline_color": "&H5518120B",
+        "back_color": "&H5518120B",
+        "border_style": 3,
+        "outline": 7.0,
+        "shadow": 0.0,
+        "active_scale": 103,
+        "variants": {
+            "16:9": (50, 5, 2, 34, 74),
+            "9:16": (62, 3, 2, 19, 420),
+        },
+    },
+}
+
+_LONG_TEXTS = [
+    "3 erros que ninguém te conta",
+    "linha calma do roteiro a",
+    "linha calma do roteiro b",
+    "linha calma do roteiro c",
+    "Atenção: o segredo é este!",
+    "linha calma do roteiro d",
+    "linha calma do roteiro e",
+    "linha calma do roteiro f",
+    "linha calma do roteiro g",
+    "linha calma do roteiro h",
+    "linha calma do roteiro i",
+    "linha calma do roteiro j",
+    "linha calma do roteiro k",
+    "linha calma do roteiro l",
+    "linha calma do roteiro m",
+    "linha calma do roteiro n",
+    "linha calma do roteiro o",
+    "linha calma do roteiro p",
+    "linha calma do roteiro q",
+    "linha calma do roteiro r",
+    "linha calma do roteiro s",
+    "linha calma do roteiro t",
+    "linha calma do roteiro u",
+    "linha calma do roteiro v",
+    "linha calma do roteiro w",
+    "linha calma do roteiro x",
+    "linha calma do roteiro y",
+    "linha calma do roteiro z",
+    "linha calma do roteiro aa",
+    "linha calma do roteiro ab",
+    "linha calma do roteiro ac",
+    "linha calma do roteiro ad",
+    "linha calma do roteiro ae",
+    "linha calma do roteiro af",
+    "linha calma do roteiro ag",
+    "linha calma do roteiro ah",
+]
+
+
+def _transcript_from_texts(
+    texts: list[str],
+    *,
+    start_sec: float = 0.0,
+    gap_sec: float = 5.0,
+    sentence_sec: float = 3.5,
+    duration_sec: float = 180.0,
+    width: int = 1920,
+    height: int = 1080,
+) -> EditedTranscript:
+    sentences: list[EditedSentence] = []
+    for index, text in enumerate(texts):
+        start = start_sec + index * gap_sec
+        end = start + sentence_sec
+        tokens = text.split()
+        share = sentence_sec / len(tokens)
+        words = [
+            EditedWord(
+                word=token,
+                edited_start_sec=start + position * share,
+                edited_end_sec=start + (position + 1) * share,
+                source_start_sec=start + position * share,
+                source_end_sec=start + (position + 1) * share,
+            )
+            for position, token in enumerate(tokens)
+        ]
+        sentences.append(
+            EditedSentence(
+                id=index,
+                edited_start_sec=start,
+                edited_end_sec=end,
+                source_start_sec=start,
+                source_end_sec=end,
+                text=text,
+                words=words,
+            )
+        )
+    return EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=width,
+        height=height,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=duration_sec,
+        sentences=sentences,
+    )
+
+
+def _word_count(transcript: EditedTranscript) -> int:
+    return sum(len(sentence.words) for sentence in transcript.sentences)
+
+
+def _distance(
+    first: SmartCaptionMoment,
+    second: SmartCaptionMoment,
+) -> float:
+    if first.end_sec <= second.start_sec:
+        return second.start_sec - first.end_sec
+    if second.end_sec <= first.start_sec:
+        return first.start_sec - second.end_sec
+    return 0.0
+
+
+def _style_line(ass_text: str, name: str) -> list[str]:
+    line = next(
+        item
+        for item in ass_text.splitlines()
+        if item.startswith(f"Style: {name},")
+    )
+    return line.split(",")
+
+
+def test_five_elegant_styles_adapt_to_orientation() -> None:
+    assert set(ELEGANT_PRESETS) == set(_STYLE_CONTRACT)
+    transcript = _transcript_from_texts(
+        ["teste"],
+        sentence_sec=1.0,
+        duration_sec=1.5,
+    )
+    outline_colors = set()
+    active_scales = set()
+    for name, contract in _STYLE_CONTRACT.items():
+        variants = contract["variants"]
+        assert isinstance(variants, dict)
+        outline_colors.add(str(contract["outline_color"]))
+        active_scales.add(int(str(contract["active_scale"])))
+        for orientation, variant in variants.items():
+            width, height = (
+                (1920, 1080)
+                if orientation == "16:9"
+                else (1080, 1920)
+            )
+            font_size, max_words, max_lines, max_chars, margin_v = (
+                variant
+            )
+            preset = resolve_preset(name, width, height)
+            assert preset.orientation == orientation
+            assert (preset.width, preset.height) == (width, height)
+            assert preset.font_name == contract["font_name"]
+            assert preset.bold is contract["bold"]
+            assert preset.uppercase is contract["uppercase"]
+            assert preset.primary_ass_color == contract["primary"]
+            assert preset.active_ass_color == contract["active"]
+            assert (
+                preset.outline_ass_color == contract["outline_color"]
+            )
+            assert preset.back_ass_color == contract["back_color"]
+            assert preset.border_style == contract["border_style"]
+            assert preset.outline == contract["outline"]
+            assert preset.shadow == contract["shadow"]
+            assert (
+                preset.active_scale_pct == contract["active_scale"]
+            )
+            assert preset.font_size == font_size
+            assert preset.max_words_per_line == max_words
+            assert preset.max_lines == max_lines
+            assert preset.max_chars_per_line == max_chars
+            assert preset.margin_v == margin_v
+            assert preset.description
+            if orientation == "9:16":
+                assert preset.margin_v >= 400
+            for color in (
+                preset.primary_ass_color,
+                preset.active_ass_color,
+                preset.outline_ass_color,
+                preset.back_ass_color,
+            ):
+                assert re.fullmatch(ASS_COLOR_PATTERN, color)
+
+            chunks = build_caption_chunks(
+                transcript,
+                preset=name,
+                width=width,
+                height=height,
+                tail_linger_sec=0.0,
+            )
+            ass_text = render_ass(chunks)
+            assert "[V4+ Styles]" in ass_text
+            fields = _style_line(ass_text, name)
+            assert fields[1] in (
+                preset.font_name,
+                *preset.font_fallbacks,
+            )
+            assert int(fields[2]) == font_size
+            assert fields[3] == contract["primary"]
+            assert fields[4] == contract["primary"]
+            assert fields[5] == contract["outline_color"]
+            assert fields[6] == contract["back_color"]
+            assert fields[7] == ("-1" if contract["bold"] else "0")
+            scale = int(str(contract["active_scale"]))
+            assert f"\\fscx{scale}\\fscy{scale}" in ass_text
+    assert len(outline_colors) == len(_STYLE_CONTRACT)
+    assert len(active_scales) == len(_STYLE_CONTRACT)
+
+
+def test_legacy_presets_remain_available() -> None:
+    assert len(PRESETS) == 6
+    for name in PRESETS:
+        assert resolve_preset(name, 1920, 1080).name == name
+    legacy = list_presets("all", include_legacy=True)
+    assert len(legacy) == 16
+    assert {preset.name for preset in legacy} >= set(PRESETS)
+    assert len(list_presets("16:9")) == 5
+    assert len(list_presets("9:16")) == 5
+    for preset in list_presets("16:9"):
+        assert preset.orientation == "16:9"
+    for preset in list_presets("9:16"):
+        assert preset.orientation == "9:16"
+    with pytest.raises(ValueError, match="unknown_caption_preset"):
+        resolve_preset("missing", 1920, 1080)
+
+
+def test_font_fallback_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    editorial = resolve_preset("editorial_gold", 1920, 1080)
+    cinema = resolve_preset("cinema_pill", 1920, 1080)
+    mono = resolve_preset("mono_terminal", 1920, 1080)
+
+    monkeypatch.setattr(
+        presets,
+        "_installed_font_keys",
+        lambda: set(),
+    )
+    assert resolve_installed_font(editorial) == "Segoe UI"
+
+    monkeypatch.setattr(
+        presets,
+        "_installed_font_keys",
+        lambda: {"arial"},
+    )
+    assert resolve_installed_font(editorial) == "Arial"
+
+    monkeypatch.setattr(
+        presets,
+        "_installed_font_keys",
+        lambda: {"carlito"},
+    )
+    assert resolve_installed_font(cinema) == "Calibri"
+
+    monkeypatch.setattr(
+        presets,
+        "_installed_font_keys",
+        lambda: {"liberationmono"},
+    )
+    assert resolve_installed_font(mono) == "Consolas"
+
+
+def test_first_seconds_range_contract() -> None:
+    transcript = _transcript_from_texts(_LONG_TEXTS)
+    ranges = select_first_seconds_range(
+        transcript,
+        first_seconds=30.0,
+    )
+    assert len(ranges) == 1
+    assert ranges[0].start_sec == 0.0
+    assert ranges[0].end_sec == 28.5
+    assert ranges[0].preset == ""
+
+    with pytest.raises(ValueError, match="invalid_first_seconds"):
+        select_first_seconds_range(transcript, first_seconds=0.0)
+
+    late_only = _transcript_from_texts(
+        ["fala tardia"],
+        start_sec=40.0,
+        duration_sec=60.0,
+    )
+    assert select_first_seconds_range(late_only) == []
+
+    short = _transcript_from_texts(
+        _LONG_TEXTS[:4],
+        duration_sec=20.0,
+    )
+    short_ranges = select_first_seconds_range(short)
+    assert short_ranges[0].end_sec == 18.5
+
+
+def test_smart_selector_hooks_gap_and_coverage() -> None:
+    transcript = _transcript_from_texts(_LONG_TEXTS)
+    moments = select_smart_caption_ranges(
+        transcript,
+        hook_window_sec=30.0,
+        max_moments=8,
+        max_coverage_ratio=0.28,
+        min_gap_sec=18.0,
+        hook_preset="opus_punch",
+        body_preset="editorial_gold",
+    )
+    assert moments == sorted(moments, key=lambda item: item.start_sec)
+    assert len(moments) <= 8
+    hooks = [moment for moment in moments if moment.is_hook]
+    assert 1 <= len(hooks) <= 2
+    assert all(hook.start_sec < 30.0 for hook in hooks)
+    assert all(hook.preset == "opus_punch" for hook in hooks)
+    assert any(
+        "editorial_turn" in hook.signals
+        and "question_or_emphasis" in hook.signals
+        for hook in hooks
+    )
+    for previous, following in zip(moments, moments[1:], strict=False):
+        assert previous.end_sec <= following.start_sec
+    covered = sum(
+        moment.end_sec - moment.start_sec for moment in moments
+    )
+    assert covered / transcript.edited_duration_sec <= 0.28
+    body = [moment for moment in moments if not moment.is_hook]
+    assert body
+    assert all(moment.preset == "editorial_gold" for moment in body)
+    for moment in body:
+        assert all(
+            _distance(moment, other) >= 18.0
+            for other in moments
+            if other is not moment
+        )
+
+    assert select_smart_caption_ranges(
+        transcript,
+        max_moments=0,
+    ) == []
+
+
+def _pipeline_case(
+    tmp_path: Path,
+    transcript: EditedTranscript,
+    *,
+    name: str,
+) -> Path:
+    work = tmp_path / name
+    work.mkdir(parents=True, exist_ok=True)
+    video = work / "source.mp4"
+    video.write_bytes(b"fake video for envelope compilation")
+    frames = max(
+        1,
+        int(round(transcript.edited_duration_sec * 30)),
+    )
+    profile = KdenliveProfile(
+        width=transcript.width,
+        height=transcript.height,
+        fps_num=30,
+        fps_den=1,
+    )
+    asset = KdenliveAsset(
+        asset_id="source",
+        path=str(video),
+        kind="video",
+        duration_frames=frames,
+        width=transcript.width,
+        height=transcript.height,
+        fps_num=30,
+        fps_den=1,
+    )
+    clip = KdenliveClipItem(
+        asset_id="source",
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=frames,
+        av_group_key="cut-1",
+    )
+    base = BaseTimeline(
+        source_video=str(video),
+        edited_duration_sec=transcript.edited_duration_sec,
+        profile=profile,
+        assets=[asset],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=[clip]),
+            KdenliveTrackSpec(name="V1", kind="video", clips=[clip]),
+        ],
+    )
+    base_path = work / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    transcript_path = work / "edited_transcript.json"
+    write_json_atomic(transcript_path, transcript)
+    job = JobState(
+        job_id=name,
+        project_dir=str(work),
+        source_video=str(video),
+        base_video="",
+        base_timeline_path=str(base_path),
+        edited_transcript_path=str(transcript_path),
+        completed_stages=["cut"],
+        manifests={},
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+    return job_path
+
+
+def test_pipeline_full_first_smart_and_ranges(tmp_path: Path) -> None:
+    transcript = _transcript_from_texts(_LONG_TEXTS)
+    job_path = _pipeline_case(tmp_path, transcript, name="job")
+
+    full = generate_captions_project(
+        output_dir=tmp_path / "full",
+        job_state_path=job_path,
+        caption_mode="full",
+    )
+    assert full.caption_mode == "full"
+    assert full.selected_moments == []
+    assert not list((tmp_path / "full").rglob("*.mp4"))
+    full_plan = read_json_model(
+        Path(full.caption_plan_path),
+        CaptionPlan,
+    )
+    assert full_plan.caption_mode == "full"
+    assert full_plan.selected_moments == []
+    assert (
+        sum(len(chunk.words) for chunk in full_plan.chunks)
+        == _word_count(transcript)
+    )
+    assert full_plan.chunks[-1].end_sec <= 178.72 + 1e-6
+
+    first = generate_captions_project(
+        output_dir=tmp_path / "first",
+        job_state_path=job_path,
+        caption_mode="first_30s",
+    )
+    assert first.caption_mode == "first_30s"
+    first_plan = read_json_model(
+        Path(first.caption_plan_path),
+        CaptionPlan,
+    )
+    assert sum(len(chunk.words) for chunk in first_plan.chunks) == 31
+    assert all(
+        chunk.end_sec <= 28.85 for chunk in first_plan.chunks
+    )
+
+    ranges = generate_captions_project(
+        output_dir=tmp_path / "ranges",
+        job_state_path=job_path,
+        ranges=[{"start_sec": 45.0, "end_sec": 53.5}],
+    )
+    assert ranges.caption_mode == "ranges"
+    ranges_plan = read_json_model(
+        Path(ranges.caption_plan_path),
+        CaptionPlan,
+    )
+    assert (
+        sum(len(chunk.words) for chunk in ranges_plan.chunks) == 10
+    )
+    assert all(
+        45.0 <= chunk.start_sec <= 53.5
+        for chunk in ranges_plan.chunks
+    )
+
+    smart = generate_captions_project(
+        output_dir=tmp_path / "smart",
+        job_state_path=job_path,
+        caption_mode="smart",
+        preset="editorial_gold",
+        smart_hook_preset="opus_punch",
+        smart_max_moments=4,
+    )
+    assert smart.caption_mode == "smart"
+    assert 1 <= len(smart.selected_moments) <= 4
+    assert any(moment.is_hook for moment in smart.selected_moments)
+    smart_plan = read_json_model(
+        Path(smart.caption_plan_path),
+        CaptionPlan,
+    )
+    assert (
+        [moment.model_dump() for moment in smart_plan.selected_moments]
+        == [
+            moment.model_dump()
+            for moment in smart.selected_moments
+        ]
+    )
+    smart_ass = Path(smart.ass_path).read_text(encoding="utf-8")
+    assert "Style: opus_punch," in smart_ass
+    assert "Style: editorial_gold," in smart_ass
+
+    with pytest.raises(ValueError, match="missing_caption_ranges"):
+        generate_captions_project(
+            output_dir=tmp_path / "missing",
+            job_state_path=job_path,
+            caption_mode="ranges",
+        )
+
+
+def test_pipeline_empty_or_invalid_first_seconds(
+    tmp_path: Path,
+) -> None:
+    late = _transcript_from_texts(
+        ["fala tardia"],
+        start_sec=40.0,
+        duration_sec=60.0,
+    )
+    job_path = _pipeline_case(tmp_path, late, name="late")
+    with pytest.raises(ValueError, match="empty_ass_events"):
+        generate_captions_project(
+            output_dir=tmp_path / "late-out",
+            job_state_path=job_path,
+            caption_mode="first_30s",
+        )
+    with pytest.raises(ValueError, match="invalid_first_seconds"):
+        generate_captions_project(
+            output_dir=tmp_path / "bad-first",
+            job_state_path=job_path,
+            caption_mode="first_30s",
+            first_seconds=0.0,
+        )
+    smart = generate_captions_project(
+        output_dir=tmp_path / "late-smart",
+        job_state_path=job_path,
+        caption_mode="smart",
+    )
+    assert smart.chunk_count > 0
+    assert smart.selected_moments
+    assert all(
+        not moment.is_hook for moment in smart.selected_moments
+    )
+
+
+def test_pipeline_short_video_first_and_smart(tmp_path: Path) -> None:
+    transcript = _transcript_from_texts(
+        _LONG_TEXTS[:4],
+        duration_sec=20.0,
+    )
+    job_path = _pipeline_case(tmp_path, transcript, name="short")
+
+    first = generate_captions_project(
+        output_dir=tmp_path / "short-first",
+        job_state_path=job_path,
+        caption_mode="first_30s",
+    )
+    assert first.chunk_count > 0
+    assert first.caption_mode == "first_30s"
+
+    smart = generate_captions_project(
+        output_dir=tmp_path / "short-smart",
+        job_state_path=job_path,
+        caption_mode="smart",
+        smart_hook_preset="opus_punch",
+    )
+    assert smart.chunk_count > 0
+    assert smart.caption_mode == "smart"
+    assert smart.selected_moments
+
+
+def test_smart_moment_rejects_invalid_bounds() -> None:
+    with pytest.raises(ValidationError, match="moment_invalid_bounds"):
+        SmartCaptionMoment(start_sec=5.0, end_sec=5.0, score=1.0)
+    with pytest.raises(ValidationError):
+        SmartCaptionMoment(
+            start_sec=0.0,
+            end_sec=1.0,
+            score=1.0,
+            unexpected=True,
+        )

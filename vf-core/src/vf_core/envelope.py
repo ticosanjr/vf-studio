@@ -326,6 +326,11 @@ def _allocate_tracks(
         entry_kind = _asset_kind(entry) or kind
         start, duration = _entry_frames(entry, profile)
         end = start + duration
+        source_in = max(0, _meta_int(entry.meta, "source_in_frame", 0))
+        asset_frames = max(
+            source_in + duration,
+            _meta_int(entry.meta, "asset_duration_frames", 0),
+        )
         clip = _clip_from_entry(
             entry,
             asset_id=asset_id,
@@ -354,10 +359,7 @@ def _allocate_tracks(
                 entry,
                 asset_id=asset_id,
                 kind=entry_kind,
-                duration_frames=(
-                    duration
-                    + max(0, _meta_int(entry.meta, "source_in_frame", 0))
-                ),
+                duration_frames=asset_frames,
                 profile=profile,
             )
         )

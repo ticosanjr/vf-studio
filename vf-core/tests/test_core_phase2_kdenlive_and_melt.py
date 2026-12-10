@@ -228,6 +228,8 @@ def test_compile_kdenlive_v11_schema_and_rules(tmp_path: Path) -> None:
     assert not list(tmp_path.glob(".*.tmp"))
 
     root = ET.parse(output).getroot()
+    for entry in root.findall(".//entry"):
+        assert entry.find("property[@name='kdenlive:id']") is not None
     assert root.get("version") == "7.43.0"
     assert root.get("root") == tmp_path.resolve().as_posix()
     profile = root.find("profile")

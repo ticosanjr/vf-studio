@@ -1,0 +1,166 @@
+"""Command line interface for vf-broll."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+from .mcp_server import (
+    broll_apply_impl,
+    broll_health_impl,
+    broll_render_impl,
+    broll_search_impl,
+    broll_suggest_slots_impl,
+)
+
+
+def _print(payload: dict[str, Any]) -> int:
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if payload.get("ok") else 1
+
+
+def _read_items(raw: str) -> list[dict[str, Any]]:
+    path = Path(raw).expanduser()
+    if path.is_file():
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    else:
+        payload = json.loads(raw)
+    if not isinstance(payload, list):
+        raise ValueError("items must be a JSON list")
+    return payload
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="vf-broll")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("health")
+
+    slots_parser = subparsers.add_parser("suggest-slots")
+    slots_parser.add_argument("--job-state", default="")
+    slots_parser.add_argument("--video", default="")
+    slots_parser.add_argument("--transcript", default="")
+    slots_parser.add_argument("--max-slots", type=int, default=12)
+    slots_parser.add_argument("--min-gap", type=float, default=10.0)
+    slots_parser.add_argument("--slot-duration", type=float, default=4.0)
+
+    search_parser = subparsers.add_parser("search")
+    search_parser.add_argument("--query", required=True)
+    search_parser.add_argument("--output-dir", required=True)
+    search_parser.add_argument(
+        "--kind",
+        choices=("any", "video", "image"),
+        default="any",
+    )
+    search_parser.add_argument(
+        "--orientation",
+        choices=("landscape", "portrait", "any"),
+        default="landscape",
+    )
+    search_parser.add_argument("--limit", type=int, default=5)
+    search_parser.add_argument("--local-media-dir", default="")
+    search_parser.add_argument("--providers", default="")
+
+    apply_parser = subparsers.add_parser("apply")
+    apply_parser.add_argument("--output-dir", required=True)
+    apply_parser.add_argument(
+        "--items",
+        required=True,
+        help="JSON file or literal list of placements",
+    )
+    apply_parser.add_argument("--job-state", default="")
+    apply_parser.add_argument("--video", default="")
+    apply_parser.add_argument("--transcript", default="")
+    apply_parser.add_argument(
+        "--review",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        dest="generate_review_html",
+    )
+    apply_parser.add_argument("--project-name", default="")
+
+    render_parser = subparsers.add_parser("render")
+    render_parser.add_argument("kdenlive_path")
+    render_parser.add_argument("output_mp4", nargs="?", default="")
+    render_parser.add_argument(
+        "--mode",
+        choices=("preview", "final"),
+        default="final",
+    )
+    render_parser.add_argument("--cpu", action="store_true")
+    render_parser.add_argument(
+        "--no-auto-suffix",
+        action="store_true",
+    )
+
+    args = parser.parse_args(argv)
+    if args.command == "health":
+        return _print(broll_health_impl(""))
+    if args.command == "suggest-slots":
+        return _print(
+            broll_suggest_slots_impl(
+                job_state_path=args.job_state,
+                video_path=args.video,
+                transcript_path=args.transcript,
+                max_slots=args.max_slots,
+                min_gap_sec=args.min_gap,
+                slot_duration_sec=args.slot_duration,
+            )
+        )
+    if args.command == "search":
+        providers = [
+            item.strip()
+            for item in args.providers.split(",")
+            if item.strip()
+        ]
+        return _print(
+            broll_search_impl(
+                query=args.query,
+                output_dir=args.output_dir,
+                kind=args.kind,
+                orientation=args.orientation,
+                limit=args.limit,
+                local_media_dir=args.local_media_dir,
+                providers=providers or None,
+            )
+        )
+    if args.command == "apply":
+        try:
+            items = _read_items(args.items)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return _print(
+                {
+                    "ok": False,
+                    "error_code": "validation_error",
+                    "message": str(exc),
+                    "fix_hint": "Use um arquivo JSON com uma lista.",
+                }
+            )
+        return _print(
+            broll_apply_impl(
+                output_dir=args.output_dir,
+                items=items,
+                job_state_path=args.job_state,
+                video_path=args.video,
+                transcript_path=args.transcript,
+                generate_review_html=args.generate_review_html,
+                project_name=args.project_name,
+            )
+        )
+    if args.command == "render":
+        return _print(
+            broll_render_impl(
+                kdenlive_path=args.kdenlive_path,
+                output_mp4_path=args.output_mp4,
+                mode=args.mode,
+                use_nvenc=not args.cpu,
+                auto_suffix_if_locked=not args.no_auto_suffix,
+            )
+        )
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

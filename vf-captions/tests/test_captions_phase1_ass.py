@@ -90,15 +90,17 @@ def test_caption_models_and_range_validation() -> None:
 
 def test_presets_exact_values_and_auto() -> None:
     assert len(PRESETS) == 6
-    assert len(list_presets("16:9")) == 3
-    assert len(list_presets("9:16")) == 3
+    assert len(list_presets("16:9")) == 5
+    assert len(list_presets("9:16")) == 5
     assert {preset.orientation for preset in list_presets("all")} == {
         "16:9",
         "9:16",
     }
+    assert len(list_presets("all", include_legacy=True)) == 16
     for preset in PRESETS.values():
         assert re.fullmatch(ASS_COLOR_PATTERN, preset.primary_ass_color)
         assert re.fullmatch(ASS_COLOR_PATTERN, preset.active_ass_color)
+        assert re.fullmatch(ASS_COLOR_PATTERN, preset.outline_ass_color)
         assert re.fullmatch(ASS_COLOR_PATTERN, preset.back_ass_color)
 
     bold = PRESETS["yt_bold_karaoke"]
@@ -120,9 +122,12 @@ def test_presets_exact_values_and_auto() -> None:
     assert box.back_ass_color == "&H80000000"
     assert box.border_style == 3
 
-    assert resolve_preset("auto", 1920, 1080).name == "yt_bold_karaoke"
-    assert resolve_preset("auto", 1080, 1920).name == "short_opus_yellow"
+    assert resolve_preset("auto", 1920, 1080).name == "editorial_gold"
+    assert resolve_preset("auto", 1080, 1920).name == "opus_punch"
     assert resolve_preset("yt_clean", 1080, 1920).name == "yt_clean"
+    assert resolve_preset("short_opus_yellow", 1920, 1080).name == (
+        "short_opus_yellow"
+    )
     with pytest.raises(ValueError, match="unknown_caption_preset"):
         resolve_preset("missing", 1920, 1080)
 
@@ -130,6 +135,9 @@ def test_presets_exact_values_and_auto() -> None:
     assert "Arial" in status
     assert "Segoe UI" in status
     assert "Impact" in status
+    assert "Bahnschrift" in status
+    assert "Calibri" in status
+    assert "Consolas" in status
     assert all(isinstance(value, bool) for value in status.values())
 
 

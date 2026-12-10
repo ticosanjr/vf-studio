@@ -12,6 +12,9 @@ from .presets import CaptionStylePreset, resolve_preset
 
 MIN_WORD_SEC = 0.06
 MIN_WORD_CS_SEC = 0.01
+MAX_LAST_WORD_EXTENSION_SEC = 0.45
+CHUNK_TAIL_EPS_SEC = 0.02
+RANGE_TAIL_EPS_SEC = 0.35
 
 
 def _normalise_ranges(
@@ -86,6 +89,65 @@ def _sentence_words(
     return result
 
 
+def _repair_sentence_words(
+    sentence: EditedSentence,
+    next_sentence_start: float | None,
+    edited_duration_sec: float,
+    *,
+    min_last_word_sec: float = 0.22,
+    timing_offset_ms: int = 0,
+) -> list[tuple[str, float, float]]:
+    words = _sentence_words(sentence)
+    if not words:
+        return []
+    delta = timing_offset_ms / 1000.0
+    shifted = [
+        (
+            text,
+            max(0.0, min(start + delta, edited_duration_sec)),
+            max(0.0, min(end + delta, edited_duration_sec)),
+        )
+        for text, start, end in words
+    ]
+    upper_cap = edited_duration_sec
+    if next_sentence_start is not None:
+        upper_cap = max(
+            0.0,
+            min(edited_duration_sec, next_sentence_start - CHUNK_TAIL_EPS_SEC),
+        )
+    text, last_start, last_end = shifted[-1]
+    sentence_end = sentence.edited_end_sec + delta
+    if sentence_end > last_end:
+        extended = min(
+            sentence_end,
+            last_end + MAX_LAST_WORD_EXTENSION_SEC,
+            upper_cap,
+        )
+        if extended > last_end:
+            last_end = extended
+    if last_end - last_start < min_last_word_sec:
+        extended = min(last_start + min_last_word_sec, upper_cap)
+        if extended > last_end:
+            last_end = extended
+    shifted[-1] = (text, last_start, last_end)
+
+    repaired: list[tuple[str, float, float]] = []
+    previous_end = 0.0
+    for index, (text, start, end) in enumerate(shifted):
+        start = max(start, previous_end)
+        start = min(start, edited_duration_sec)
+        end = max(end, start + MIN_WORD_SEC)
+        if index + 1 < len(shifted):
+            next_start = shifted[index + 1][1]
+            end = min(end, max(start + MIN_WORD_CS_SEC, next_start))
+        end = min(end, edited_duration_sec)
+        if end <= start:
+            end = min(edited_duration_sec, start + MIN_WORD_CS_SEC)
+        repaired.append((text, start, end))
+        previous_end = end
+    return repaired
+
+
 def _selected_words(
     transcript: EditedTranscript,
     ranges: list[CaptionRange],
@@ -96,10 +158,24 @@ def _selected_words(
     max_words_per_line: int,
     max_lines: int,
     uppercase: bool | None,
+    min_last_word_sec: float,
+    timing_offset_ms: int,
 ) -> list[tuple[str, float, float, CaptionStylePreset]]:
     selected: list[tuple[str, float, float, CaptionStylePreset]] = []
-    for sentence in transcript.sentences:
-        for text, start, end in _sentence_words(sentence):
+    for index, sentence in enumerate(transcript.sentences):
+        next_sentence_start = (
+            transcript.sentences[index + 1].edited_start_sec
+            if index + 1 < len(transcript.sentences)
+            else None
+        )
+        repaired = _repair_sentence_words(
+            sentence,
+            next_sentence_start,
+            transcript.edited_duration_sec,
+            min_last_word_sec=min_last_word_sec,
+            timing_offset_ms=timing_offset_ms,
+        )
+        for text, start, end in repaired:
             midpoint = (start + end) / 2.0
             chosen = _chosen_range(midpoint, ranges)
             if chosen is None:
@@ -156,6 +232,49 @@ def _new_chunk(
     )
 
 
+def _active_tail_range(
+    chunk: CaptionChunk,
+    ranges: list[CaptionRange],
+) -> CaptionRange | None:
+    for item in ranges:
+        if item.start_sec <= chunk.start_sec <= item.end_sec:
+            return item
+    for item in ranges:
+        if chunk.start_sec < item.end_sec and chunk.end_sec > item.start_sec:
+            return item
+    return None
+
+
+def _apply_chunk_tail_linger(
+    chunks: list[CaptionChunk],
+    *,
+    edited_duration_sec: float,
+    ranges: list[CaptionRange] | None,
+    tail_linger_sec: float = 0.22,
+) -> None:
+    if tail_linger_sec <= 0:
+        return
+    for index, chunk in enumerate(chunks):
+        next_limit = (
+            chunks[index + 1].start_sec - CHUNK_TAIL_EPS_SEC
+            if index + 1 < len(chunks)
+            else edited_duration_sec
+        )
+        limit = min(next_limit, edited_duration_sec)
+        if ranges:
+            active = _active_tail_range(chunk, ranges)
+            if active is not None:
+                limit = min(limit, active.end_sec + RANGE_TAIL_EPS_SEC)
+        target = min(
+            limit,
+            chunk.end_sec + tail_linger_sec,
+        )
+        if target > chunk.end_sec:
+            chunk.end_sec = target
+            if chunk.words:
+                chunk.words[-1].end_sec = target
+
+
 def build_caption_chunks(
     transcript: EditedTranscript,
     ranges: Sequence[CaptionRange | dict[str, Any]] = (),
@@ -166,10 +285,14 @@ def build_caption_chunks(
     max_words_per_line: int = 0,
     max_lines: int = 0,
     uppercase: bool | None = None,
+    tail_linger_sec: float = 0.22,
+    min_last_word_sec: float = 0.22,
+    timing_offset_ms: int = 0,
 ) -> list[CaptionChunk]:
     """Filter transcript words by ranges and group them into caption chunks."""
     project_width = width or transcript.width
     project_height = height or transcript.height
+    explicit_ranges = bool(ranges)
     parsed_ranges = _normalise_ranges(ranges)
     if not parsed_ranges:
         parsed_ranges = [
@@ -187,6 +310,8 @@ def build_caption_chunks(
         max_words_per_line=max_words_per_line,
         max_lines=max_lines,
         uppercase=uppercase,
+        min_last_word_sec=min_last_word_sec,
+        timing_offset_ms=timing_offset_ms,
     )
     normalised = _normalise_words(selected)
     if not normalised:
@@ -239,4 +364,20 @@ def build_caption_chunks(
         line_words += 1
         line_chars += len(text) + (1 if line_words > 1 else 0)
     flush()
+    covers_all = (
+        len(parsed_ranges) == 1
+        and parsed_ranges[0].start_sec <= 0.0
+        and parsed_ranges[0].end_sec
+        >= transcript.edited_duration_sec - 1e-6
+    )
+    _apply_chunk_tail_linger(
+        chunks,
+        edited_duration_sec=transcript.edited_duration_sec,
+        ranges=(
+            parsed_ranges
+            if explicit_ranges and not covers_all
+            else None
+        ),
+        tail_linger_sec=tail_linger_sec,
+    )
     return chunks

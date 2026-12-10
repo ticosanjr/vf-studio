@@ -283,7 +283,7 @@ def test_generate_2b_without_mp4(
     assert Path(result.srt_path).is_file()
     assert Path(result.manifest_path).is_file()
     assert Path(result.caption_plan_path).is_file()
-    assert result.preset_used == "yt_bold_karaoke"
+    assert result.preset_used == "editorial_gold"
     assert result.dialogue_count == 4
     assert result.transcript_origin == "vf_cut"
     report = validate_kdenlive_file(Path(result.kdenlive_path))
@@ -453,7 +453,7 @@ def test_standalone_vertical_auto_preset(
         preset="auto",
     )
     assert not list(output.rglob("*.mp4"))
-    assert result.preset_used == "short_opus_yellow"
+    assert result.preset_used == "opus_punch"
     ass_text = Path(result.ass_path).read_text(encoding="utf-8")
     assert "PlayResX: 1080" in ass_text
     assert "PlayResY: 1920" in ass_text

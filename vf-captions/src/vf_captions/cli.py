@@ -11,6 +11,7 @@ from .mcp_server import (
     captions_health_impl,
     captions_presets_impl,
     captions_render_impl,
+    captions_suggest_smart_impl,
 )
 
 
@@ -44,6 +45,27 @@ def main(argv: list[str] | None = None) -> int:
         choices=("all", "16:9", "9:16"),
         default="all",
     )
+    presets_parser.add_argument(
+        "--include-legacy",
+        action="store_true",
+    )
+
+    suggest_parser = subparsers.add_parser("suggest-smart")
+    suggest_parser.add_argument("--job-state", default="")
+    suggest_parser.add_argument("--video", default="")
+    suggest_parser.add_argument("--transcript", default="")
+    suggest_parser.add_argument("--hook-window", type=float, default=30.0)
+    suggest_parser.add_argument("--max-moments", type=int, default=8)
+    suggest_parser.add_argument("--max-coverage", type=float, default=0.28)
+    suggest_parser.add_argument("--min-gap", type=float, default=18.0)
+    suggest_parser.add_argument(
+        "--hook-preset",
+        default="opus_punch",
+    )
+    suggest_parser.add_argument(
+        "--body-preset",
+        default="editorial_gold",
+    )
 
     generate_parser = subparsers.add_parser("generate")
     generate_parser.add_argument("--output-dir", required=True)
@@ -57,6 +79,47 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         dest="ranges",
         help="START:END[:PRESET]",
+    )
+    generate_parser.add_argument(
+        "--mode",
+        choices=("", "full", "first_30s", "smart", "ranges"),
+        default="",
+        dest="caption_mode",
+    )
+    generate_parser.add_argument(
+        "--first-seconds",
+        type=float,
+        default=30.0,
+    )
+    generate_parser.add_argument(
+        "--smart-max-moments",
+        type=int,
+        default=8,
+    )
+    generate_parser.add_argument(
+        "--smart-hook-preset",
+        default="",
+    )
+    generate_parser.add_argument(
+        "--tail-linger",
+        type=float,
+        default=0.22,
+    )
+    generate_parser.add_argument(
+        "--min-last-word",
+        type=float,
+        default=0.22,
+    )
+    generate_parser.add_argument(
+        "--offset-ms",
+        type=int,
+        default=0,
+        dest="timing_offset_ms",
+    )
+    generate_parser.add_argument(
+        "--align-words",
+        choices=("off", "auto", "ctc"),
+        default="off",
     )
     generate_parser.add_argument(
         "--highlight-mode",
@@ -97,7 +160,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "health":
         return _print(captions_health_impl(""))
     if args.command == "presets":
-        return _print(captions_presets_impl(args.orientation))
+        return _print(
+            captions_presets_impl(
+                args.orientation,
+                args.include_legacy,
+            )
+        )
+    if args.command == "suggest-smart":
+        return _print(
+            captions_suggest_smart_impl(
+                job_state_path=args.job_state,
+                video_path=args.video,
+                transcript_path=args.transcript,
+                hook_window_sec=args.hook_window,
+                max_moments=args.max_moments,
+                max_coverage_ratio=args.max_coverage,
+                min_gap_sec=args.min_gap,
+                hook_preset=args.hook_preset,
+                body_preset=args.body_preset,
+            )
+        )
     if args.command == "generate":
         try:
             ranges = [
@@ -125,10 +207,18 @@ def main(argv: list[str] | None = None) -> int:
                 transcript_path=args.transcript,
                 preset=args.preset,
                 ranges=ranges,
+                caption_mode=args.caption_mode,
+                first_seconds=args.first_seconds,
+                smart_max_moments=args.smart_max_moments,
+                smart_hook_preset=args.smart_hook_preset,
                 highlight_mode=args.highlight_mode,
                 max_words_per_line=args.max_words_per_line,
                 max_lines=args.max_lines,
                 uppercase=args.uppercase,
+                tail_linger_sec=args.tail_linger,
+                min_last_word_sec=args.min_last_word,
+                timing_offset_ms=args.timing_offset_ms,
+                align_words=args.align_words,
                 language=args.language,
                 glossary=glossary,
                 allow_fallback_asr=args.allow_fallback_asr,

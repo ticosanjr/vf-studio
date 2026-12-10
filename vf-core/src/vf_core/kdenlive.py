@@ -616,6 +616,7 @@ def _append_playlist(
     profile: KdenliveProfile,
     kind: Literal["audio", "video"],
     producers: dict[str, str],
+    kdenlive_ids: dict[str, int],
     filter_ids: list[int],
     audio_track: bool,
 ) -> None:
@@ -652,6 +653,7 @@ def _append_playlist(
                 ),
             },
         )
+        _property(entry, "kdenlive:id", kdenlive_ids[clip.asset_id])
         _append_clip_filters(
             entry,
             clip,
@@ -946,6 +948,10 @@ def _append_tracks(
             profile=spec.profile,
             kind=track.kind,
             producers=producers,
+            kdenlive_ids={
+                asset_id: info[1]
+                for asset_id, info in bin_info.items()
+            },
             filter_ids=filter_ids,
             audio_track=track.kind == "audio",
         )
@@ -1167,7 +1173,7 @@ def _append_main_bin(
         spec.profile.resolved_profile_id,
     )
     _property(main_bin, "xml_retain", 1)
-    ET.SubElement(
+    sequence_entry = ET.SubElement(
         main_bin,
         "entry",
         **{
@@ -1176,9 +1182,10 @@ def _append_main_bin(
             "out": seq_out,
         },
     )
+    _property(sequence_entry, "kdenlive:id", 3)
     for asset in spec.assets:
-        mlt_id, _, _ = bin_info[asset.asset_id]
-        ET.SubElement(
+        mlt_id, kdenlive_id, _ = bin_info[asset.asset_id]
+        asset_entry = ET.SubElement(
             main_bin,
             "entry",
             **{
@@ -1191,6 +1198,7 @@ def _append_main_bin(
                 ),
             },
         )
+        _property(asset_entry, "kdenlive:id", kdenlive_id)
 
 
 def _append_project_tractor(

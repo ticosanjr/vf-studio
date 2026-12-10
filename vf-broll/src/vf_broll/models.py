@@ -1,0 +1,108 @@
+"""Pydantic contracts for vf-broll."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_validator,
+)
+
+KenBurnsMotion = Literal[
+    "zoom_in",
+    "zoom_out",
+    "pan_left",
+    "pan_right",
+    "static",
+]
+BrollKind = Literal["video", "image"]
+BrollProvider = Literal[
+    "pexels",
+    "pixabay",
+    "openverse",
+    "wikimedia",
+    "local",
+]
+
+
+class BrollCandidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_id: str = Field(min_length=1)
+    kind: BrollKind
+    provider: BrollProvider
+    title: str = ""
+    license: str = "unknown"
+    source_url: str = ""
+    download_url: str = ""
+    local_path: str = ""
+    width: int = Field(default=0, ge=0)
+    height: int = Field(default=0, ge=0)
+    duration_sec: float = Field(default=0.0, ge=0.0)
+    query: str = ""
+
+
+class BrollSlotSuggestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(gt=0.0)
+    spoken_context: str = ""
+    suggested_queries: list[str] = Field(
+        default_factory=list,
+        min_length=1,
+        max_length=3,
+    )
+    recommended_kind: BrollKind = "video"
+    score: float = 0.0
+    signals: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> BrollSlotSuggestion:
+        if self.end_sec <= self.start_sec:
+            raise ValueError("slot_invalid_bounds")
+        return self
+
+
+class BrollPlacement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    asset_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    local_path: str = Field(min_length=1)
+    kind: BrollKind
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(gt=0.0)
+    source_in_sec: float = Field(default=0.0, ge=0.0)
+    motion: KenBurnsMotion = "zoom_in"
+    zoom_factor: float = Field(default=1.06, ge=1.0, le=1.18)
+    fade_in_sec: float = Field(default=0.20, ge=0.0, le=1.0)
+    fade_out_sec: float = Field(default=0.20, ge=0.0, le=1.0)
+    z_hint: int = Field(default=10, ge=1, le=35)
+    approved: bool = True
+    spoken_context: str = ""
+    title: str = ""
+    provider: str = "local"
+    license: str = "unknown"
+    source_url: str = ""
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> BrollPlacement:
+        if self.end_sec <= self.start_sec:
+            raise ValueError("placement_invalid_bounds")
+        return self
+
+
+class BrollApplyResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    output_dir: str = ""
+    kdenlive_path: str = ""
+    manifest_path: str = ""
+    review_html_path: str = ""
+    job_state_path: str = ""
+    placement_count: int = Field(default=0, ge=0)
+    approved_count: int = Field(default=0, ge=0)
+    warnings: list[str] = Field(default_factory=list)

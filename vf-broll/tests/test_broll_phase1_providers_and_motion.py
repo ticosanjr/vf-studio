@@ -1,0 +1,602 @@
+from __future__ import annotations
+
+import ast
+import sys
+from io import BytesIO
+from pathlib import Path
+
+import httpx
+import pytest
+from PIL import Image
+from pydantic import ValidationError
+from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+from vf_core.kdenlive import KdenliveTransformKeyframe
+
+import vf_broll
+from vf_broll.models import BrollCandidate, BrollPlacement, BrollSlotSuggestion
+from vf_broll.motion import build_ken_burns_keyframes
+from vf_broll.providers import (
+    download_candidate,
+    providers_status,
+    search_broll,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+_ALLOWED_THIRD_PARTY = {
+    "fastmcp",
+    "httpx",
+    "numpy",
+    "PIL",
+    "pydantic",
+    "vf_core",
+}
+
+
+def _png_bytes(width: int, height: int) -> bytes:
+    buffer = BytesIO()
+    Image.new("RGB", (width, height), (200, 30, 40)).save(
+        buffer,
+        format="PNG",
+    )
+    return buffer.getvalue()
+
+
+def _write_png(path: Path, width: int, height: int) -> Path:
+    path.write_bytes(_png_bytes(width, height))
+    return path
+
+
+def _write_mp4(path: Path, *, seconds: float = 2.0) -> Path:
+    ffmpeg = find_ffmpeg()
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=green:s=1280x720:d={seconds}:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=330:sample_rate=48000:duration={seconds}",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "96k",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="broll_test_video",
+    )
+    return path
+
+
+def test_broll_isolated_from_sibling_packages() -> None:
+    source_dir = Path(vf_broll.__file__).parent
+    for path in sorted(source_dir.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            modules: list[str] = []
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and node.level == 0
+            ):
+                modules = [node.module]
+            for module in modules:
+                top = module.split(".", 1)[0]
+                assert top not in {"vf_cut", "vf_captions"}
+                assert (
+                    top in sys.stdlib_module_names
+                    or top in _ALLOWED_THIRD_PARTY
+                ), f"{path}:{module}"
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'vf-broll = "vf_broll.cli:main"' in pyproject
+    assert 'vf-broll-mcp = "vf_broll.mcp_server:main"' in pyproject
+
+
+def test_contracts_and_placement_validation() -> None:
+    placement = BrollPlacement(
+        asset_id="broll_1",
+        local_path="/tmp/a.png",
+        kind="image",
+        start_sec=0.5,
+        end_sec=2.5,
+    )
+    assert placement.motion == "zoom_in"
+    assert placement.zoom_factor == 1.06
+    assert placement.approved is True
+    with pytest.raises(
+        ValidationError,
+        match="placement_invalid_bounds",
+    ):
+        BrollPlacement(
+            asset_id="broll_1",
+            local_path="/tmp/a.png",
+            kind="image",
+            start_sec=2.5,
+            end_sec=2.5,
+        )
+    with pytest.raises(ValidationError):
+        BrollPlacement(
+            asset_id="bad id!",
+            local_path="/tmp/a.png",
+            kind="image",
+            start_sec=0.0,
+            end_sec=1.0,
+        )
+    with pytest.raises(ValidationError):
+        BrollPlacement(
+            asset_id="broll_1",
+            local_path="/tmp/a.png",
+            kind="image",
+            start_sec=0.0,
+            end_sec=1.0,
+            zoom_factor=1.5,
+        )
+    with pytest.raises(ValidationError):
+        BrollPlacement(
+            asset_id="broll_1",
+            local_path="",
+            kind="image",
+            start_sec=0.0,
+            end_sec=1.0,
+        )
+    slot = BrollSlotSuggestion(
+        start_sec=1.0,
+        end_sec=2.0,
+        suggested_queries=["cidade", "rua"],
+    )
+    assert slot.recommended_kind == "video"
+    with pytest.raises(ValidationError, match="slot_invalid_bounds"):
+        BrollSlotSuggestion(
+            start_sec=2.0,
+            end_sec=2.0,
+            suggested_queries=["x"],
+        )
+
+
+def _expected_keyframes(
+    motion: str,
+    canvas_width: int,
+    canvas_height: int,
+    duration_frames: int,
+    zoom_factor: float,
+) -> list[dict[str, object]]:
+    scaled_width = int(round(canvas_width * zoom_factor))
+    scaled_height = int(round(canvas_height * zoom_factor))
+    dx = scaled_width - canvas_width
+    dy = scaled_height - canvas_height
+    end = max(1, duration_frames - 1)
+    center_x = -dx // 2
+    center_y = -dy // 2
+
+    def frame(
+        offset: int,
+        x: int,
+        y: int,
+        width: int,
+        height: int,
+    ) -> dict[str, object]:
+        return {
+            "frame_offset": offset,
+            "x": x,
+            "y": y,
+            "width": width,
+            "height": height,
+            "opacity": 1.0,
+            "rotation": 0.0,
+        }
+
+    if motion == "static":
+        return [frame(0, 0, 0, canvas_width, canvas_height)]
+    if motion == "zoom_in":
+        return [
+            frame(0, 0, 0, canvas_width, canvas_height),
+            frame(
+                end,
+                center_x,
+                center_y,
+                scaled_width,
+                scaled_height,
+            ),
+        ]
+    if motion == "zoom_out":
+        return [
+            frame(
+                0,
+                center_x,
+                center_y,
+                scaled_width,
+                scaled_height,
+            ),
+            frame(end, 0, 0, canvas_width, canvas_height),
+        ]
+    if motion == "pan_left":
+        return [
+            frame(0, 0, center_y, scaled_width, scaled_height),
+            frame(
+                end,
+                -dx,
+                center_y,
+                scaled_width,
+                scaled_height,
+            ),
+        ]
+    return [
+        frame(0, -dx, center_y, scaled_width, scaled_height),
+        frame(end, 0, center_y, scaled_width, scaled_height),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("motion", "canvas_width", "canvas_height"),
+    [
+        ("zoom_in", 1920, 1080),
+        ("zoom_out", 1920, 1080),
+        ("pan_left", 1920, 1080),
+        ("pan_right", 1920, 1080),
+        ("static", 1920, 1080),
+        ("zoom_in", 1080, 1920),
+        ("zoom_out", 1080, 1920),
+        ("pan_left", 1080, 1920),
+        ("pan_right", 1080, 1920),
+        ("static", 1080, 1920),
+    ],
+)
+def test_ken_burns_exact_geometry(
+    motion: str,
+    canvas_width: int,
+    canvas_height: int,
+) -> None:
+    keyframes = build_ken_burns_keyframes(
+        motion,  # type: ignore[arg-type]
+        canvas_width=canvas_width,
+        canvas_height=canvas_height,
+        duration_frames=120,
+        zoom_factor=1.06,
+    )
+    expected = _expected_keyframes(
+        motion,
+        canvas_width,
+        canvas_height,
+        120,
+        1.06,
+    )
+    assert keyframes == expected
+    for keyframe in keyframes:
+        parsed = KdenliveTransformKeyframe.model_validate(keyframe)
+        assert parsed.opacity == 1.0
+    if motion == "static":
+        assert len(keyframes) == 1
+        return
+    for keyframe in keyframes:
+        assert keyframe["x"] <= 0
+        assert keyframe["y"] <= 0
+        assert keyframe["x"] + keyframe["width"] >= canvas_width
+        assert keyframe["y"] + keyframe["height"] >= canvas_height
+    if motion == "pan_left":
+        assert keyframes[0]["x"] == 0
+        assert keyframes[-1]["x"] == -(
+            keyframes[0]["width"] - canvas_width
+        )
+    if motion == "pan_right":
+        assert keyframes[0]["x"] == -(
+            keyframes[0]["width"] - canvas_width
+        )
+        assert keyframes[-1]["x"] == 0
+
+
+def test_ken_burns_rejects_invalid_inputs() -> None:
+    with pytest.raises(ValueError, match="invalid_canvas"):
+        build_ken_burns_keyframes(
+            "zoom_in",
+            canvas_width=0,
+            canvas_height=1080,
+            duration_frames=30,
+        )
+    with pytest.raises(ValueError, match="invalid_duration_frames"):
+        build_ken_burns_keyframes(
+            "zoom_in",
+            canvas_width=1920,
+            canvas_height=1080,
+            duration_frames=0,
+        )
+    with pytest.raises(ValueError, match="invalid_zoom_factor"):
+        build_ken_burns_keyframes(
+            "zoom_in",
+            canvas_width=1920,
+            canvas_height=1080,
+            duration_frames=30,
+            zoom_factor=0.9,
+        )
+    with pytest.raises(ValueError, match="unknown_ken_burns_motion"):
+        build_ken_burns_keyframes(
+            "spin",  # type: ignore[arg-type]
+            canvas_width=1920,
+            canvas_height=1080,
+            duration_frames=30,
+        )
+
+
+def test_keyless_fallback_downloads_openverse_and_wikimedia(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+    status = providers_status()
+    assert status["pexels"]["configured"] is False
+    assert status["pixabay"]["configured"] is False
+    assert status["openverse"] == {
+        "configured": True,
+        "requires_key": False,
+    }
+    assert status["wikimedia"] == {
+        "configured": True,
+        "requires_key": False,
+    }
+    image_bytes = _png_bytes(800, 600)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://api.openverse.org/v1/images/"):
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-1",
+                            "title": "Cidade",
+                            "license": "cc0",
+                            "url": "https://cdn.test/ov.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/ov"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        }
+                    ]
+                },
+            )
+        if url.startswith("https://commons.wikimedia.org/w/api.php"):
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": {
+                            "1": {
+                                "pageid": 1,
+                                "title": "File:Cidade.jpg",
+                                "imageinfo": [
+                                    {
+                                        "url": (
+                                            "https://cdn.test/wm.png"
+                                        ),
+                                        "width": 1024,
+                                        "height": 768,
+                                        "mime": "image/jpeg",
+                                        "descriptionurl": (
+                                            "https://commons.test/1"
+                                        ),
+                                    }
+                                ],
+                            }
+                        }
+                    }
+                },
+            )
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=image_bytes)
+        return httpx.Response(404)
+
+    candidates, warnings = search_broll(
+        "cidade",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=2,
+        transport=httpx.MockTransport(handler),
+    )
+    assert [candidate.provider for candidate in candidates] == [
+        "openverse",
+        "wikimedia",
+    ]
+    assert warnings == []
+    for candidate in candidates:
+        assert Path(candidate.local_path).is_file()
+        assert candidate.local_path.endswith(".png")
+        assert (candidate.width, candidate.height) == (800, 600)
+        assert candidate.query == "cidade"
+
+
+def test_pexels_429_falls_back_to_openverse(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PEXELS_API_KEY", "secret")
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+    image_bytes = _png_bytes(800, 600)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://api.pexels.com/"):
+            return httpx.Response(429, json={"error": "rate limited"})
+        if url.startswith("https://api.openverse.org/v1/images/"):
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-2",
+                            "title": "Rua",
+                            "license": "by",
+                            "url": "https://cdn.test/ov2.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/ov2"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        }
+                    ]
+                },
+            )
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=image_bytes)
+        return httpx.Response(404)
+
+    candidates, warnings = search_broll(
+        "rua",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        transport=httpx.MockTransport(handler),
+    )
+    assert len(candidates) == 1
+    assert candidates[0].provider == "openverse"
+    assert any(
+        "pexels" in warning and "429" in warning
+        for warning in warnings
+    )
+
+
+def test_local_media_dir_finds_real_files(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    video = _write_mp4(media / "clipe.mp4")
+    _write_png(media / "foto.png", 800, 600)
+    _write_png(media / "tiny.png", 100, 100)
+
+    videos, video_warnings = search_broll(
+        "local",
+        tmp_path / "video-out",
+        kind="video",
+        local_media_dir=media,
+        providers=["local"],
+    )
+    assert video_warnings == []
+    assert len(videos) == 1
+    assert videos[0].provider == "local"
+    assert Path(videos[0].local_path) == video.resolve()
+    assert (videos[0].width, videos[0].height) == (1280, 720)
+    assert 1.8 <= videos[0].duration_sec <= 2.2
+
+    images, image_warnings = search_broll(
+        "local",
+        tmp_path / "image-out",
+        kind="image",
+        local_media_dir=media,
+        providers=["local"],
+    )
+    assert image_warnings == []
+    assert len(images) == 1
+    assert images[0].provider == "local"
+    assert Path(images[0].local_path).name == "foto.png"
+    assert (images[0].width, images[0].height) == (800, 600)
+
+
+def test_local_fallback_when_keyless_network_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+    media = tmp_path / "media"
+    media.mkdir()
+    _write_png(media / "foto.png", 800, 600)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline", request=request)
+
+    candidates, warnings = search_broll(
+        "local",
+        tmp_path / "out",
+        kind="image",
+        local_media_dir=media,
+        transport=httpx.MockTransport(handler),
+    )
+    assert len(candidates) == 1
+    assert candidates[0].provider == "local"
+    assert any("openverse" in warning for warning in warnings)
+    assert any("wikimedia" in warning for warning in warnings)
+
+
+def test_image_download_converts_webp_to_rgb_png(
+    tmp_path: Path,
+) -> None:
+    buffer = BytesIO()
+    Image.new("RGB", (800, 600), (10, 20, 30)).save(
+        buffer,
+        format="WEBP",
+    )
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=buffer.getvalue())
+    )
+    candidate = BrollCandidate(
+        candidate_id="webp",
+        kind="image",
+        provider="wikimedia",
+        download_url="https://cdn.test/webp.webp",
+    )
+    downloaded = download_candidate(
+        candidate,
+        tmp_path / "out",
+        transport=transport,
+    )
+    path = Path(downloaded.local_path)
+    assert path.suffix == ".png"
+    with Image.open(path) as image:
+        assert image.format == "PNG"
+        assert image.mode == "RGB"
+        assert image.size == (800, 600)
+
+
+def test_download_rejects_corrupt_and_small_images(
+    tmp_path: Path,
+) -> None:
+    candidate = BrollCandidate(
+        candidate_id="bad",
+        kind="image",
+        provider="openverse",
+        download_url="https://cdn.test/bad.png",
+    )
+    corrupt = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=b"not an image")
+    )
+    with pytest.raises(ValueError, match="invalid_image_asset"):
+        download_candidate(
+            candidate,
+            tmp_path / "bad",
+            transport=corrupt,
+        )
+    assert not [
+        path
+        for path in (tmp_path / "bad").iterdir()
+        if path.is_file()
+    ]
+    small = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            content=_png_bytes(100, 100),
+        )
+    )
+    with pytest.raises(
+        ValueError,
+        match="asset_below_min_resolution",
+    ):
+        download_candidate(
+            candidate,
+            tmp_path / "small",
+            transport=small,
+        )

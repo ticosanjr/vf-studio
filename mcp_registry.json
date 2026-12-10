@@ -18,6 +18,12 @@
       "path": "vf-captions",
       "extras": ["asr"],
       "health_entry": "vf-captions"
+    },
+    {
+      "name": "vf-broll",
+      "path": "vf-broll",
+      "extras": [],
+      "health_entry": "vf-broll"
     }
   ],
   "mcps": [
@@ -34,6 +40,13 @@
       "extras": ["asr"],
       "entry": "vf-captions-mcp",
       "guide": "vf-captions/AGENTS.md"
+    },
+    {
+      "name": "vf-broll",
+      "project": "vf-broll",
+      "extras": [],
+      "entry": "vf-broll-mcp",
+      "guide": "vf-broll/AGENTS.md"
     }
   ]
 }

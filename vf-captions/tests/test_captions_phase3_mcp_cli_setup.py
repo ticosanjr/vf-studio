@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import subprocess
 from pathlib import Path
@@ -142,6 +143,7 @@ def test_mcp_tools_registered_and_generate(
         "captions_health",
         "captions_presets",
         "captions_generate",
+        "captions_suggest_smart",
         "captions_render",
     }
     job_path, _transcript_path, output = _caption_job(tmp_path)
@@ -166,10 +168,10 @@ def test_mcp_tools_registered_and_generate(
 
     health, presets, generated = asyncio.run(_run())
     assert health["ok"] is True
-    assert health["version"] == "1.0.0"
+    assert health["version"] == "1.1.0"
     assert health["vf_core_version"]
     assert health["preset_fonts_status"]
-    assert len(presets["presets"]) == 3
+    assert len(presets["presets"]) == 5
     assert all(
         preset["orientation"] == "9:16"
         for preset in presets["presets"]
@@ -210,6 +212,161 @@ def test_mcp_generate_structured_error(
     assert payload["fix_hint"]
 
 
+def test_mcp_suggest_smart_is_read_only(tmp_path: Path) -> None:
+    job_path, _transcript_path, output = _caption_job(tmp_path)
+
+    async def _run() -> tuple[dict, dict]:
+        async with Client(mcp_server.mcp) as client:
+            suggestion = await client.call_tool(
+                "captions_suggest_smart",
+                {"job_state_path": str(job_path)},
+            )
+            missing = await client.call_tool(
+                "captions_suggest_smart",
+                {},
+            )
+            return suggestion.data, missing.data
+
+    suggestion, missing = asyncio.run(_run())
+    assert suggestion["ok"] is True
+    assert suggestion["moments"]
+    assert suggestion["suggested_ranges"]
+    assert suggestion["hook_count"] == sum(
+        1
+        for moment in suggestion["moments"]
+        if moment["is_hook"]
+    )
+    assert suggestion["total_captioned_sec"] > 0
+    assert suggestion["coverage_ratio"] > 0
+    assert all(
+        preset in {"opus_punch", "editorial_gold"}
+        for preset in (
+            range_item["preset"]
+            for range_item in suggestion["suggested_ranges"]
+        )
+    )
+    assert not output.exists()
+    assert missing["ok"] is False
+    assert missing["error_code"] == "missing_caption_input"
+    assert missing["fix_hint"]
+
+
+def test_mcp_generate_smart_mode(tmp_path: Path) -> None:
+    job_path, _transcript_path, output = _caption_job(tmp_path)
+
+    async def _run() -> dict:
+        async with Client(mcp_server.mcp) as client:
+            generated = await client.call_tool(
+                "captions_generate",
+                {
+                    "output_dir": str(output),
+                    "job_state_path": str(job_path),
+                    "caption_mode": "smart",
+                    "smart_hook_preset": "opus_punch",
+                    "tail_linger_sec": 0.1,
+                    "timing_offset_ms": 0,
+                    "align_words": "off",
+                },
+            )
+            return generated.data
+
+    generated = asyncio.run(_run())
+    assert generated["ok"] is True
+    assert generated["caption_mode"] == "smart"
+    assert generated["selected_moments"]
+    assert generated["alignment_applied"] is False
+    assert generated["aligned_sentences"] == 0
+    assert not list(output.rglob("*.mp4"))
+    ass_text = Path(generated["ass_path"]).read_text(encoding="utf-8")
+    assert "Style: opus_punch," in ass_text
+
+
+@pytest.mark.parametrize(
+    ("extra", "error_code"),
+    [
+        ({"caption_mode": "ranges"}, "missing_caption_ranges"),
+        (
+            {"caption_mode": "first_30s", "first_seconds": 0.0},
+            "invalid_first_seconds",
+        ),
+    ],
+)
+def test_mcp_new_structured_errors(
+    tmp_path: Path,
+    extra: dict,
+    error_code: str,
+) -> None:
+    job_path, _transcript_path, output = _caption_job(tmp_path)
+
+    async def _run() -> dict:
+        async with Client(mcp_server.mcp) as client:
+            result = await client.call_tool(
+                "captions_generate",
+                {
+                    "output_dir": str(output),
+                    "job_state_path": str(job_path),
+                    **extra,
+                },
+            )
+            return result.data
+
+    payload = asyncio.run(_run())
+    assert payload["ok"] is False
+    assert payload["error_code"] == error_code
+    assert payload["fix_hint"]
+
+
+def test_mcp_generate_ctc_without_align_extra(tmp_path: Path) -> None:
+    if (
+        importlib.util.find_spec("torch") is not None
+        and importlib.util.find_spec("transformers") is not None
+    ):
+        pytest.skip("align extra installed; unavailable path not testable")
+    job_path, _transcript_path, output = _caption_job(tmp_path)
+
+    async def _run() -> dict:
+        async with Client(mcp_server.mcp) as client:
+            result = await client.call_tool(
+                "captions_generate",
+                {
+                    "output_dir": str(output),
+                    "job_state_path": str(job_path),
+                    "align_words": "ctc",
+                },
+            )
+            return result.data
+
+    payload = asyncio.run(_run())
+    assert payload["ok"] is False
+    assert payload["error_code"] == "aligner_unavailable"
+    assert payload["fix_hint"]
+
+
+def test_cli_suggest_smart_subprocess(tmp_path: Path) -> None:
+    job_path, _transcript_path, output = _caption_job(tmp_path)
+    result = subprocess.run(
+        [
+            "uv",
+            "run",
+            "vf-captions",
+            "suggest-smart",
+            "--job-state",
+            str(job_path),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert payload["moments"]
+    assert payload["hook_count"] >= 1
+    assert not output.exists()
+
+
 def test_cli_health_subprocess() -> None:
     result = subprocess.run(
         ["uv", "run", "vf-captions", "health"],
@@ -222,7 +379,7 @@ def test_cli_health_subprocess() -> None:
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["ok"] is True
-    assert payload["version"] == "1.0.0"
+    assert payload["version"] == "1.1.0"
     assert "melt_ok" in payload
     assert "preset_fonts_status" in payload
 
@@ -324,11 +481,12 @@ def test_bat_installers_and_agents_contract() -> None:
     assert "vf_studio_setup.py" in lowered_prepare
     assert "prepare" in lowered_prepare
     assert "pause" in lowered_prepare
-    assert len(agents.splitlines()) <= 55
+    assert len(agents.splitlines()) <= 60
     for tool in (
         "captions_health",
         "captions_presets",
         "captions_generate",
+        "captions_suggest_smart",
         "captions_render",
     ):
         assert tool in agents
@@ -337,4 +495,9 @@ def test_bat_installers_and_agents_contract() -> None:
     assert "MP4" in agents or "mp4" in agents
     assert "ranges" in agents.lower()
     assert "16:9" in agents and "9:16" in agents
+    assert "first_30s" in agents and "smart" in agents
+    assert "tail_linger_sec" in agents
+    assert "align_words" in agents
     assert "melt" in readme.lower()
+    assert "first_30s" in readme and "smart" in readme
+    assert "editorial_gold" in readme and "opus_punch" in readme
