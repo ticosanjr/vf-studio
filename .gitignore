@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# vf-cut runtime artifacts
+vf-cut/work/
+vf-cut/out/
+vf-cut/render/
+vf-cut/exports/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

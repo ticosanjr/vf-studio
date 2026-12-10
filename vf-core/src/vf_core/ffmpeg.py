@@ -1,0 +1,425 @@
+"""Safe FFmpeg/ffprobe primitives and media probing."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from uuid import uuid4
+
+FFMPEG_INSTALL_HINT = (
+    "ffmpeg not found. Install it and make sure it is on PATH "
+    "(Windows: winget install Gyan.FFmpeg; Linux: apt install ffmpeg)."
+)
+
+
+class CoreMediaError(RuntimeError):
+    """Raised when a media tool or media file cannot be used."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "media_error",
+        command: str = "",
+        stderr_tail: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.command = command
+        self.stderr_tail = stderr_tail
+
+
+@dataclass(frozen=True)
+class MediaProbe:
+    path: str
+    duration_sec: float
+    width: int
+    height: int
+    fps_num: int
+    fps_den: int
+    sample_rate: int
+    channels: int
+    has_audio: bool
+    total_frames: int
+
+
+def find_ffmpeg() -> str:
+    path = shutil.which("ffmpeg")
+    if path is None:
+        raise CoreMediaError(
+            FFMPEG_INSTALL_HINT,
+            code="ffmpeg_not_found",
+        )
+    return path
+
+
+def find_ffprobe() -> str:
+    path = shutil.which("ffprobe")
+    if path is None:
+        raise CoreMediaError(
+            FFMPEG_INSTALL_HINT.replace("ffmpeg", "ffprobe"),
+            code="ffprobe_not_found",
+        )
+    return path
+
+
+def _command_preview(argv: list[str], limit: int = 500) -> str:
+    text = " ".join(argv)
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."
+
+
+def _stderr_tail(text: str, lines: int = 15) -> str:
+    return "\n".join((text or "").strip().splitlines()[-lines:])
+
+
+def _with_stdin_guards(argv: list[str]) -> list[str]:
+    if not argv:
+        raise CoreMediaError("empty command", code="validation_error")
+    command = list(argv)
+    executable = Path(command[0]).name.lower()
+    guards = ["-nostdin", "-hide_banner", "-nostats"]
+    if "ffprobe" in executable:
+        guards = ["-hide_banner"]
+    missing = [guard for guard in guards if guard not in command]
+    return [command[0], *missing, *command[1:]]
+
+
+def _kill_process_tree(process: subprocess.Popen[str]) -> None:
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    else:
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    try:
+        process.kill()
+    except (ProcessLookupError, OSError):
+        pass
+
+
+def _communicate_after_kill(
+    process: subprocess.Popen[str],
+) -> tuple[str, str]:
+    try:
+        return process.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+            return process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            return ("", "")
+
+
+def run_ffmpeg_safe(
+    argv: list[str],
+    *,
+    timeout: float = 120.0,
+    cancel_event: threading.Event | None = None,
+    stage: str = "ffmpeg",
+) -> subprocess.CompletedProcess[str]:
+    if timeout <= 0:
+        raise CoreMediaError(
+            "timeout must be positive",
+            code="validation_error",
+        )
+    command = _with_stdin_guards(argv)
+    preview = _command_preview(command)
+    popen_kwargs: dict[str, object] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    try:
+        process = subprocess.Popen(
+            command,
+            **popen_kwargs,  # type: ignore[arg-type]
+        )
+    except FileNotFoundError as exc:
+        raise CoreMediaError(
+            f"executable not found: {command[0]}",
+            code="executable_not_found",
+            command=preview,
+        ) from exc
+    except OSError as exc:
+        raise CoreMediaError(
+            f"could not start {command[0]}: {exc}",
+            code="ffmpeg_start_failed",
+            command=preview,
+        ) from exc
+
+    deadline = time.monotonic() + timeout
+    stdout = ""
+    stderr = ""
+    try:
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                _kill_process_tree(process)
+                _, stderr = _communicate_after_kill(process)
+                raise CoreMediaError(
+                    f"{stage} cancelled",
+                    code="render_cancelled",
+                    command=preview,
+                    stderr_tail=_stderr_tail(stderr),
+                )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _kill_process_tree(process)
+                _, stderr = _communicate_after_kill(process)
+                raise CoreMediaError(
+                    f"{stage} timed out after {timeout:.1f}s",
+                    code="ffmpeg_timeout",
+                    command=preview,
+                    stderr_tail=_stderr_tail(stderr),
+                )
+            try:
+                stdout, stderr = process.communicate(
+                    timeout=min(0.25, remaining)
+                )
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        if process.poll() is None:
+            _kill_process_tree(process)
+            _communicate_after_kill(process)
+
+    completed = subprocess.CompletedProcess(
+        command,
+        process.returncode,
+        stdout,
+        stderr,
+    )
+    if completed.returncode != 0:
+        tail = _stderr_tail(completed.stderr or "")
+        raise CoreMediaError(
+            f"{stage} failed (exit {completed.returncode}): {preview}"
+            + (f"\n{tail}" if tail else ""),
+            code="ffmpeg_failed",
+            command=preview,
+            stderr_tail=tail,
+        )
+    return completed
+
+
+@lru_cache(maxsize=1)
+def _supports_filter_complex_file() -> bool:
+    ffmpeg = find_ffmpeg()
+    try:
+        completed = run_ffmpeg_safe(
+            [ffmpeg, "-h"],
+            timeout=15.0,
+            stage="ffmpeg_help",
+        )
+    except CoreMediaError:
+        return False
+    return "-/filter_complex" in (completed.stdout or "")
+
+
+def build_filter_complex_args(
+    graph: str,
+    work_dir: Path,
+    name: str = "filter.txt",
+) -> list[str]:
+    if len(graph) <= 5000:
+        return ["-filter_complex", graph]
+    directory = Path(work_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    script_path = directory / name
+    temporary = script_path.with_name(
+        f".{script_path.name}.{uuid4().hex}.tmp"
+    )
+    try:
+        temporary.write_text(graph, encoding="utf-8")
+        os.replace(temporary, script_path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    if _supports_filter_complex_file():
+        return ["-/filter_complex", str(script_path)]
+    return ["-filter_complex_script", str(script_path)]
+
+
+def atomic_replace_with_lock_fallback(
+    tmp_path: Path,
+    target_path: Path,
+    *,
+    auto_suffix_if_locked: bool = True,
+) -> tuple[Path, str | None]:
+    source = Path(tmp_path)
+    target = Path(target_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    candidates = [target]
+    if auto_suffix_if_locked:
+        candidates.extend(
+            target.with_name(f"{target.stem}_{index}{target.suffix}")
+            for index in range(2, 100)
+        )
+    for candidate in candidates:
+        try:
+            os.replace(source, candidate)
+            if candidate == target:
+                return candidate, None
+            return candidate, "output_file_locked_used_suffix"
+        except PermissionError:
+            if not auto_suffix_if_locked:
+                break
+    raise CoreMediaError(
+        "output file is locked; close it in the player before "
+        "exporting again",
+        code="output_file_locked",
+    )
+
+
+def _as_float(value: object, default: float = 0.0) -> float:
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed == parsed else default
+
+
+def _as_int(value: object, default: int = 0) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_rate(value: object) -> tuple[int, int]:
+    text = str(value or "").strip()
+    if not text:
+        return 0, 1
+    if "/" in text:
+        numerator_text, denominator_text = text.split("/", 1)
+        numerator = _as_int(numerator_text)
+        denominator = _as_int(denominator_text, 1)
+        if numerator > 0 and denominator > 0:
+            return numerator, denominator
+        return 0, 1
+    numerator = _as_int(text)
+    return (numerator, 1) if numerator > 0 else (0, 1)
+
+
+def probe_media(path: str | Path) -> MediaProbe:
+    source = Path(path).resolve()
+    if not source.is_file():
+        raise CoreMediaError(
+            f"media file not found: {source}",
+            code="media_not_found",
+        )
+    ffprobe = find_ffprobe()
+    completed = run_ffmpeg_safe(
+        [
+            ffprobe,
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_streams",
+            "-show_format",
+            str(source),
+        ],
+        timeout=60.0,
+        stage="ffprobe",
+    )
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        raise CoreMediaError(
+            "invalid ffprobe JSON",
+            code="invalid_media",
+            stderr_tail=_stderr_tail(completed.stderr),
+        ) from exc
+    streams = payload.get("streams", [])
+    format_info = payload.get("format", {})
+    if not isinstance(format_info, dict):
+        format_info = {}
+    video = next(
+        (
+            stream
+            for stream in streams
+            if stream.get("codec_type") == "video"
+            and not stream.get("disposition", {}).get("attached_pic", 0)
+        ),
+        None,
+    )
+    if video is None:
+        raise CoreMediaError(
+            f"no video stream found in {source}",
+            code="no_video_stream",
+        )
+    audio = next(
+        (stream for stream in streams if stream.get("codec_type") == "audio"),
+        None,
+    )
+    duration = _as_float(format_info.get("duration"))
+    if duration <= 0:
+        duration = _as_float(video.get("duration"))
+    if duration <= 0:
+        raise CoreMediaError(
+            f"could not determine duration of {source}",
+            code="invalid_media",
+        )
+    fps_num, fps_den = _parse_rate(video.get("r_frame_rate"))
+    if fps_num <= 0:
+        fps_num, fps_den = _parse_rate(video.get("avg_frame_rate"))
+    if fps_num <= 0:
+        raise CoreMediaError(
+            f"could not determine frame rate of {source}",
+            code="invalid_media",
+        )
+    width = _as_int(video.get("width"))
+    height = _as_int(video.get("height"))
+    if width <= 0 or height <= 0:
+        raise CoreMediaError(
+            f"invalid video dimensions in {source}",
+            code="invalid_media",
+        )
+    sample_rate = _as_int(audio.get("sample_rate"), 0) if audio else 0
+    if sample_rate <= 0:
+        sample_rate = 48000
+    channels = _as_int(audio.get("channels"), 0) if audio else 0
+    total_frames = _as_int(video.get("nb_frames"))
+    if total_frames <= 0:
+        total_frames = int(round(duration * fps_num / fps_den))
+    return MediaProbe(
+        path=str(source),
+        duration_sec=duration,
+        width=width,
+        height=height,
+        fps_num=fps_num,
+        fps_den=fps_den,
+        sample_rate=sample_rate,
+        channels=channels,
+        has_audio=audio is not None,
+        total_frames=total_frames,
+    )

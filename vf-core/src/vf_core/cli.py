@@ -1,0 +1,137 @@
+"""vf-core command line interface."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+
+from . import __version__
+from .browser import find_windows_browser
+from .ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
+from .fonts import prepare_isolated_fonts_dir
+from .nvenc import probe_nvenc
+from .review import build_transcript_check_html
+from .transcript import resolve_transcript
+
+
+def _health(work_dir: Path | None) -> dict[str, object]:
+    ffmpeg_path: str | None = None
+    ffprobe_path: str | None = None
+    nvenc_payload: dict[str, object] | None = None
+    try:
+        ffmpeg_path = find_ffmpeg()
+    except CoreMediaError:
+        pass
+    try:
+        ffprobe_path = find_ffprobe()
+    except CoreMediaError:
+        pass
+    try:
+        nvenc_payload = asdict(probe_nvenc())
+    except CoreMediaError:
+        nvenc_payload = None
+
+    fonts_ok = False
+    temporary: tempfile.TemporaryDirectory | None = None
+    if work_dir is None:
+        temporary = tempfile.TemporaryDirectory()
+        font_root = Path(temporary.name)
+    else:
+        font_root = Path(work_dir)
+    try:
+        prepare_isolated_fonts_dir(font_root)
+        fonts_ok = True
+    except CoreMediaError:
+        fonts_ok = False
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
+
+    browser = find_windows_browser()
+    asr_available = importlib.util.find_spec("faster_whisper") is not None
+    ok = bool(ffmpeg_path and ffprobe_path and fonts_ok)
+    return {
+        "ok": ok,
+        "version": __version__,
+        "ffmpeg": ffmpeg_path,
+        "ffprobe": ffprobe_path,
+        "nvenc": nvenc_payload,
+        "fonts_ok": fonts_ok,
+        "browser_path": str(browser) if browser is not None else None,
+        "asr_available": asr_available,
+    }
+
+
+def _check_transcript(args: argparse.Namespace) -> int:
+    video = Path(args.video)
+    transcript_path = (
+        Path(args.transcript) if args.transcript else None
+    )
+    try:
+        transcript, found = resolve_transcript(
+            video,
+            transcript_path=transcript_path,
+            allow_fallback_asr=bool(args.fallback_asr),
+        )
+        output = (
+            Path(args.out)
+            if args.out
+            else video.parent / "transcript_check.html"
+        )
+        html_path = build_transcript_check_html(
+            video,
+            found,
+            output,
+        )
+        payload = {
+            "ok": True,
+            "html_path": str(html_path.resolve()),
+            "sentence_count": len(transcript.sentences),
+            "word_count": sum(
+                len(sentence.words)
+                for sentence in transcript.sentences
+            ),
+            "edited_duration_sec": transcript.edited_duration_sec,
+        }
+    except Exception as exc:
+        payload = {
+            "ok": False,
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="vf-core")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    health_parser = subparsers.add_parser("health")
+    health_parser.add_argument("--work-dir", default=None)
+
+    check_parser = subparsers.add_parser("check-transcript")
+    check_parser.add_argument("video")
+    check_parser.add_argument("--transcript", default=None)
+    check_parser.add_argument("--out", default=None)
+    check_parser.add_argument("--fallback-asr", action="store_true")
+
+    args = parser.parse_args(argv)
+    if args.command == "health":
+        payload = _health(
+            Path(args.work_dir) if args.work_dir else None
+        )
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if payload["ok"] else 1
+    if args.command == "check-transcript":
+        return _check_transcript(args)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

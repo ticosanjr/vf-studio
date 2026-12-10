@@ -1,0 +1,1181 @@
+"""Read-only verification of the edited audio and heard script."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from collections.abc import Callable, Sequence
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from . import asr
+from .acoustic import (
+    compute_hf_rms_db_10ms,
+    estimate_hf_noise_floor_db,
+    estimate_noise_floor_db,
+    find_valley_midpoint,
+)
+from .models import (
+    SAMPLE_RATE,
+    AsrBackend,
+    AtomicClip,
+    CutPlan,
+    VerifySummary,
+)
+
+detect_cuda_available = asr.detect_cuda_available
+
+VERIFY_SAMPLE_RATE = 16000
+SCALE_48K = SAMPLE_RATE // VERIFY_SAMPLE_RATE
+_GENERIC_VERIFY_WORDS = frozenset(
+    {
+        "proprio",
+        "propria",
+        "proprios",
+        "proprias",
+        "mesmo",
+        "mesma",
+        "coisa",
+        "coisas",
+        "forma",
+        "jeito",
+        "tempo",
+        "mundo",
+        "gente",
+    }
+)
+VERIFY_BATCH_SEC = 25.0
+DEAD_SILENCE_MIN_SEC = 0.45
+DEAD_RMS_MARGIN_DB = 4.5
+DEAD_HF_MARGIN_DB = 9.0
+VERIFY_FADE_SEC = 0.005
+_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+_LEADING_ARTICLES = frozenset({"o", "a", "os", "as", "um", "uma"})
+
+
+def _accent_token(text: str) -> str:
+    tokens = _WORD_RE.findall(text.casefold())
+    return tokens[0] if tokens else ""
+
+
+def _rms_db_10ms(audio: np.ndarray) -> np.ndarray:
+    frame = 160
+    if audio.size < frame:
+        return np.empty(0, dtype=np.float64)
+    usable = (audio.size // frame) * frame
+    frames = audio[:usable].astype(np.float64).reshape(-1, frame)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    return np.maximum(20.0 * np.log10(np.maximum(rms, 1e-9)), -80.0)
+
+
+def compute_plan_signature(plan: CutPlan) -> str:
+    """Return a deterministic signature for plan changes that affect verify."""
+    payload = {
+        "segments": [
+            segment.model_dump(mode="json") for segment in plan.segments
+        ],
+        "dropped_clip_ids": sorted(plan.dropped_clip_ids),
+        "applied_trims": [
+            trim.model_dump(mode="json") for trim in plan.applied_trims
+        ],
+    }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _kept_clips(
+    clips: Sequence[AtomicClip],
+    plan: CutPlan,
+) -> list[AtomicClip]:
+    dropped = set(plan.dropped_clip_ids)
+    return [clip for clip in clips if clip.clip_id not in dropped]
+
+
+def _build_verify_chunks(
+    audio: np.ndarray,
+    mapping: Sequence[dict[str, object]],
+    *,
+    max_sec: float = VERIFY_BATCH_SEC,
+) -> list[tuple[int, int]]:
+    if not mapping:
+        return []
+    max_samples = max(1, int(round(max_sec * VERIFY_SAMPLE_RATE)))
+    groups: list[tuple[int, int]] = []
+    current_start: int | None = None
+    current_end = 0
+    for item in mapping:
+        start = int(item["edit_start_sample"])
+        end = int(item["edit_end_sample"])
+        if end <= start:
+            continue
+        if current_start is None:
+            current_start = start
+            current_end = end
+            continue
+        if end - current_start <= max_samples:
+            current_end = end
+            continue
+        groups.append((current_start, current_end))
+        current_start = start
+        current_end = end
+    if current_start is not None:
+        groups.append((current_start, current_end))
+
+    chunks: list[tuple[int, int]] = []
+    rms: np.ndarray | None = None
+    for start, end in groups:
+        if end - start <= max_samples:
+            chunks.append((start, end))
+            continue
+        cursor = start
+        while end - cursor > max_samples:
+            window_start_sec = (
+                cursor + int(18.0 * VERIFY_SAMPLE_RATE)
+            ) / VERIFY_SAMPLE_RATE
+            window_end_sec = min(
+                end,
+                cursor + max_samples,
+            ) / VERIFY_SAMPLE_RATE
+            if rms is None:
+                rms = _rms_db_10ms(audio)
+            valley = find_valley_midpoint(
+                rms,
+                window_start_sec,
+                window_end_sec,
+                min_margin_sec=0.0,
+            )
+            split = int(round(valley.split_sec * VERIFY_SAMPLE_RATE))
+            split = max(cursor + 1, min(split, end - 1))
+            chunks.append((cursor, split))
+            cursor = split
+        if end > cursor:
+            chunks.append((cursor, end))
+    return [chunk for chunk in chunks if chunk[1] > chunk[0]]
+
+
+def _clip_ids_for_range(
+    clips: Sequence[AtomicClip],
+    source_in: int,
+    source_out: int,
+) -> list[int]:
+    return [
+        clip.clip_id
+        for clip in clips
+        if clip.start_sample < source_out and clip.end_sample > source_in
+    ]
+
+
+def _stitch_audio(
+    plan: CutPlan,
+    clips: Sequence[AtomicClip],
+    audio_16k: np.ndarray,
+) -> tuple[np.ndarray, list[dict[str, object]]]:
+    audio = np.asarray(audio_16k, dtype=np.float32)
+    parts: list[np.ndarray] = []
+    mapping: list[dict[str, object]] = []
+    edit_cursor = 0
+    fade = max(1, int(round(VERIFY_FADE_SEC * VERIFY_SAMPLE_RATE)))
+    for segment in plan.segments:
+        start = min(
+            audio.size,
+            max(0, (segment.audio_source_in_sample * VERIFY_SAMPLE_RATE) // 48000),
+        )
+        end = min(
+            audio.size,
+            max(start, (segment.audio_source_out_sample * VERIFY_SAMPLE_RATE) // 48000),
+        )
+        if end <= start:
+            continue
+        chunk = audio[start:end].copy()
+        local_fade = min(fade, chunk.size // 2)
+        if local_fade > 0:
+            ramp = np.linspace(0.0, 1.0, local_fade, dtype=np.float32)
+            chunk[:local_fade] *= ramp
+            chunk[-local_fade:] *= ramp[::-1]
+        edit_start = edit_cursor
+        edit_cursor += chunk.size
+        parts.append(chunk)
+        mapping.append(
+            {
+                "edit_start_sample": edit_start,
+                "edit_end_sample": edit_cursor,
+                "source_start_sample": start,
+                "source_end_sample": end,
+                "clip_ids": _clip_ids_for_range(
+                    clips,
+                    segment.audio_source_in_sample,
+                    segment.audio_source_out_sample,
+                ),
+            }
+        )
+    if not parts:
+        return np.empty(0, dtype=np.float32), []
+    return np.concatenate(parts), mapping
+
+
+def _clip_ids_at(
+    mapping: Sequence[dict[str, object]],
+    edit_sec: float,
+) -> list[int]:
+    sample = int(round(edit_sec * VERIFY_SAMPLE_RATE))
+    for item in mapping:
+        if (
+            int(item["edit_start_sample"])
+            <= sample
+            <= int(item["edit_end_sample"])
+        ):
+            return list(item["clip_ids"])  # type: ignore[arg-type]
+    return []
+
+
+def _dead_silences(
+    audio: np.ndarray,
+    mapping: Sequence[dict[str, object]],
+    *,
+    source_noise_floor_db: float | None = None,
+    source_hf_floor_db: float | None = None,
+) -> list[dict[str, object]]:
+    if audio.size == 0:
+        return []
+    rms = _rms_db_10ms(audio)
+    hf = np.asarray(compute_hf_rms_db_10ms(audio), dtype=np.float64)
+    size = min(rms.size, hf.size)
+    if size == 0:
+        return []
+    rms = rms[:size]
+    hf = hf[:size]
+    rms_floor = (
+        float(source_noise_floor_db)
+        if source_noise_floor_db is not None
+        else estimate_noise_floor_db(rms)
+    )
+    hf_floor = (
+        float(source_hf_floor_db)
+        if source_hf_floor_db is not None
+        else estimate_hf_noise_floor_db(hf)
+    )
+    silent = (rms <= rms_floor + DEAD_RMS_MARGIN_DB) & (
+        hf <= hf_floor + DEAD_HF_MARGIN_DB
+    )
+    runs: list[tuple[int, int]] = []
+    start: int | None = None
+    for index, value in enumerate(silent):
+        if value and start is None:
+            start = index
+        elif not value and start is not None:
+            runs.append((start, index))
+            start = None
+    if start is not None:
+        runs.append((start, size))
+    dead: list[dict[str, object]] = []
+    for start, end in runs:
+        duration = (end - start) * 0.01
+        if duration < DEAD_SILENCE_MIN_SEC:
+            continue
+        edit_sec = start * 0.01
+        dead.append(
+            {
+                "edit_sec": round(edit_sec, 3),
+                "duration_sec": round(duration, 3),
+                "nearby_clip_ids": _clip_ids_at(
+                    mapping,
+                    edit_sec + duration / 2.0,
+                ),
+            }
+        )
+    return dead
+
+
+def _transcribe_stitched(
+    audio: np.ndarray,
+    mapping: Sequence[dict[str, object]],
+    *,
+    language: str | None,
+    model_size: str,
+    asr_backend: AsrBackend,
+    hotwords: str | None,
+    model_factory: Callable[..., Any] | None,
+) -> tuple[list[dict[str, object]], list[str]]:
+    if audio.size == 0:
+        return [], []
+    requested_device = (
+        "cuda" if detect_cuda_available() else "cpu"
+    )
+    compute_type = "float16" if requested_device == "cuda" else "int8"
+    chunks = _build_verify_chunks(audio, mapping)
+
+    def attempt(device: str, selected_compute: str):
+        model = asr._build_clip_model(
+            model_size=model_size,
+            asr_backend=asr_backend,
+            device=device,
+            compute_type=selected_compute,
+            model_factory=model_factory,
+        )
+        heard: list[dict[str, object]] = []
+        texts: list[str] = []
+        for chunk_start, chunk_end in chunks:
+            chunk = audio[chunk_start:chunk_end]
+            kwargs: dict[str, object] = {
+                "language": language,
+                "word_timestamps": True,
+                "vad_filter": False,
+                "condition_on_previous_text": False,
+                "beam_size": 5,
+            }
+            if hotwords:
+                kwargs["hotwords"] = hotwords
+            segments, _info = model.transcribe(chunk, **kwargs)
+            chunk_offset = chunk_start / VERIFY_SAMPLE_RATE
+            for segment in segments:
+                text = str(getattr(segment, "text", "")).strip()
+                if text and asr._CREDIT_RE.search(text):
+                    continue
+                if text:
+                    texts.append(text)
+                raw_words = list(getattr(segment, "words", None) or [])
+                if raw_words:
+                    for raw in raw_words:
+                        word = str(getattr(raw, "word", "")).strip()
+                        if not word:
+                            continue
+                        start = float(
+                            getattr(raw, "start", 0.0) or 0.0
+                        )
+                        end = float(
+                            getattr(raw, "end", start) or start
+                        )
+                        heard.append(
+                            {
+                                "word": word,
+                                "start_sec": round(chunk_offset + start, 3),
+                                "end_sec": round(chunk_offset + end, 3),
+                            }
+                        )
+                elif text:
+                    tokens = _WORD_RE.findall(text)
+                    for token in tokens:
+                        heard.append(
+                            {
+                                "word": token,
+                                "start_sec": round(chunk_offset, 3),
+                                "end_sec": round(chunk_offset, 3),
+                            }
+                        )
+        return heard, texts
+
+    return asr._run_with_cpu_fallback(
+        requested_device,
+        compute_type,
+        attempt,
+    )[0]
+
+
+def _repetition_action(
+    mapping: Sequence[dict[str, object]],
+    edit_sec: float,
+) -> dict[str, object]:
+    clip_ids = _clip_ids_at(mapping, edit_sec)
+    if clip_ids:
+        return {"drop_clip_ids": clip_ids}
+    return {"inspect_edit_sec": round(edit_sec, 3)}
+
+
+def _is_rhetorical_contrast(
+    tokens: Sequence[str],
+    index: int,
+    length: int,
+) -> bool:
+    window = tokens[max(0, index - 5) : index + length + 5]
+    return (
+        window.count("quem") >= 2
+        and ("usa" in window or "usam" in window)
+        and "de" in window
+    )
+
+
+def _is_content_word(token: str) -> bool:
+    if len(token) < 4:
+        return False
+    normalized = asr._normalize_tokens(token)
+    key = normalized[0] if normalized else token
+    return key not in asr._STOPWORDS
+
+
+def _is_fuzzy_content(token: str) -> bool:
+    return len(token) >= 5 and _is_content_word(token)
+
+
+def _tokens_match(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    if len(left) >= 5 and len(right) >= 5 and left[:5] == right[:5]:
+        return True
+    return SequenceMatcher(None, left, right).ratio() >= 0.80
+
+
+def _edit_sec_to_source(
+    mapping: Sequence[dict[str, object]],
+    edit_sec: float,
+) -> tuple[float, int] | None:
+    sample = int(round(edit_sec * VERIFY_SAMPLE_RATE))
+    for index, item in enumerate(mapping):
+        edit_start_raw = item.get("edit_start_sample")
+        edit_end_raw = item.get("edit_end_sample")
+        source_start_raw = item.get("source_start_sample")
+        if (
+            edit_start_raw is None
+            or edit_end_raw is None
+            or source_start_raw is None
+        ):
+            continue
+        edit_start = int(edit_start_raw)
+        edit_end = int(edit_end_raw)
+        if edit_start <= sample <= edit_end:
+            source_start = int(source_start_raw)
+            return (
+                (
+                    source_start + (sample - edit_start)
+                )
+                / VERIFY_SAMPLE_RATE,
+                index,
+            )
+    return None
+
+
+def _edit_sec_to_source_sec(
+    mapping: Sequence[dict[str, object]],
+    edit_sec: float,
+) -> float | None:
+    located = _edit_sec_to_source(mapping, edit_sec)
+    return located[0] if located is not None else None
+
+
+def _discard_range_suggestion(
+    mapping: Sequence[dict[str, object]],
+    first_sec: float,
+    second_sec: float,
+) -> dict[str, object] | None:
+    first = _edit_sec_to_source(mapping, first_sec)
+    second = _edit_sec_to_source(mapping, second_sec)
+    if first is None or second is None:
+        return None
+    if first[1] != second[1] or second[0] <= first[0]:
+        return None
+    return {
+        "start_sec": round(first[0], 3),
+        "end_sec": round(second[0], 3),
+        "reason": "verify_heard_repetition",
+    }
+
+
+def _attach_discard_suggestion(
+    item: dict[str, object],
+    mapping: Sequence[dict[str, object]],
+    first_sec: float,
+    second_sec: float,
+) -> None:
+    suggestion = _discard_range_suggestion(
+        mapping,
+        first_sec,
+        second_sec,
+    )
+    if suggestion is not None:
+        item["discard_range_suggestion"] = suggestion
+
+
+def _is_autocorrection(
+    tokens: Sequence[str],
+    first_end: int,
+    second_end: int,
+) -> bool:
+    after_first = tokens[first_end : first_end + 2]
+    after_second = tokens[second_end : second_end + 2]
+    if not after_first or not after_second:
+        return False
+    return set(after_first).isdisjoint(after_second)
+
+
+def _numbered_words_for_ids(
+    clip_ids: Sequence[int],
+    clips_by_id: dict[int, AtomicClip],
+) -> dict[int, str]:
+    numbered: dict[int, str] = {}
+    for clip_id in clip_ids:
+        clip = clips_by_id.get(clip_id)
+        if clip is None:
+            continue
+        numbered[clip_id] = " ".join(
+            f"{word.index}:{word.text}"
+            for word in clip.words[:80]
+        )
+    return numbered
+
+
+def _heard_repetitions(
+    heard: Sequence[dict[str, object]],
+    mapping: Sequence[dict[str, object]],
+    clips: Sequence[AtomicClip] = (),
+) -> list[dict[str, object]]:
+    repetitions: list[dict[str, object]] = []
+    clips_by_id = {clip.clip_id: clip for clip in clips}
+    tokens = [
+        _accent_token(str(item.get("word", "")))
+        for item in heard
+    ]
+    for index in range(1, len(heard)):
+        token = tokens[index]
+        if (
+            token
+            and token == tokens[index - 1]
+            and token != "que"
+            and token not in asr._EMPHATIC_ECHO_STOPLIST
+        ):
+            previous_sec = float(
+                heard[index - 1].get("start_sec", 0.0) or 0.0
+            )
+            edit_sec = float(heard[index].get("start_sec", 0.0) or 0.0)
+            phrase = (
+                f"{heard[index - 1].get('word')} "
+                f"{heard[index].get('word')}"
+            )
+            clip_ids = _clip_ids_at(mapping, edit_sec)
+            item: dict[str, object] = {
+                "kind": "consecutive_word",
+                "words": phrase,
+                "snippet": phrase,
+                "edit_sec": round(edit_sec, 3),
+                "clip_ids": clip_ids,
+                "numbered_words": _numbered_words_for_ids(
+                    clip_ids,
+                    clips_by_id,
+                ),
+                "suggested_action": _repetition_action(
+                    mapping,
+                    edit_sec,
+                ),
+            }
+            _attach_discard_suggestion(
+                item,
+                mapping,
+                previous_sec,
+                edit_sec,
+            )
+            repetitions.append(item)
+
+    content_positions: list[
+        tuple[tuple[str, ...], float, str, int]
+    ] = []
+    for index in range(len(tokens)):
+        for length in (3, 4, 5):
+            end = index + length
+            if end > len(tokens):
+                continue
+            gram = tuple(tokens[index:end])
+            if length == 3:
+                content_count = sum(
+                    1
+                    for token in gram
+                    if len(token) >= 5
+                    and token not in asr._STOPWORDS
+                    and token not in _GENERIC_VERIFY_WORDS
+                )
+                if content_count < 2:
+                    continue
+            else:
+                content = [
+                    token for token in gram if _is_content_word(token)
+                ]
+                if not (
+                    any(len(token) >= 5 for token in content)
+                    or len(content) >= 2
+                ):
+                    continue
+            edit_sec = float(
+                heard[index].get("start_sec", 0.0) or 0.0
+            )
+            phrase = " ".join(
+                str(heard[index + offset].get("word", ""))
+                for offset in range(length)
+            )
+            content_positions.append(
+                (gram, edit_sec, phrase, index)
+            )
+    seen: set[tuple[tuple[str, ...], int]] = set()
+    for left_index, (gram, edit_sec, phrase, index) in enumerate(
+        content_positions
+    ):
+        if _is_rhetorical_contrast(tokens, index, len(gram)):
+            continue
+        for right_gram, right_sec, _, right_index in content_positions[
+            left_index + 1 :
+        ]:
+            if right_gram != gram or abs(right_sec - edit_sec) > 12.0:
+                continue
+            if _is_rhetorical_contrast(
+                tokens,
+                right_index,
+                len(gram),
+            ):
+                continue
+            key = (gram, int(round(right_sec * 10)))
+            if key in seen:
+                continue
+            seen.add(key)
+            clip_ids = _clip_ids_at(mapping, right_sec)
+            item = {
+                "kind": "ngram_repeat",
+                "words": phrase,
+                "snippet": phrase,
+                "edit_sec": round(right_sec, 3),
+                "clip_ids": clip_ids,
+                "numbered_words": _numbered_words_for_ids(
+                    clip_ids,
+                    clips_by_id,
+                ),
+                "suggested_action": _repetition_action(
+                    mapping,
+                    right_sec,
+                ),
+            }
+            _attach_discard_suggestion(
+                item,
+                mapping,
+                edit_sec,
+                right_sec,
+            )
+            if item.get(
+                "discard_range_suggestion"
+            ) and _is_autocorrection(
+                tokens,
+                index + len(gram),
+                right_index + len(gram),
+            ):
+                item["autocorrection"] = True
+            repetitions.append(item)
+            break
+
+    starts = [
+        float(item.get("start_sec", 0.0) or 0.0)
+        for item in heard
+    ]
+    for index in range(len(tokens)):
+        if not _is_fuzzy_content(tokens[index]):
+            continue
+        for second in range(
+            index + 2,
+            min(len(tokens), index + 9),
+        ):
+            if starts[second] - starts[index] > 10.0:
+                break
+            if not _tokens_match(tokens[index], tokens[second]):
+                continue
+            second_pair = False
+            for inner in range(index + 1, second):
+                if not _is_fuzzy_content(tokens[inner]):
+                    continue
+                for inner_second in range(
+                    second + 1,
+                    min(len(tokens), second + 5),
+                ):
+                    if _tokens_match(
+                        tokens[inner],
+                        tokens[inner_second],
+                    ):
+                        second_pair = True
+                        break
+                if second_pair:
+                    break
+            if not second_pair:
+                continue
+            if any(
+                item["kind"] == "ngram_repeat"
+                and abs(float(item["edit_sec"]) - starts[second])
+                <= 1.0
+                for item in repetitions
+            ):
+                continue
+            phrase = " ".join(
+                str(heard[offset].get("word", ""))
+                for offset in range(index, second + 1)
+            )
+            second_start_sec = starts[second]
+            clip_ids = _clip_ids_at(mapping, second_start_sec)
+            item = {
+                "kind": "fuzzy_restart",
+                "words": phrase,
+                "snippet": phrase,
+                "edit_sec": round(second_start_sec, 3),
+                "clip_ids": clip_ids,
+                "numbered_words": _numbered_words_for_ids(
+                    clip_ids,
+                    clips_by_id,
+                ),
+                "suggested_action": _repetition_action(
+                    mapping,
+                    second_start_sec,
+                ),
+            }
+            _attach_discard_suggestion(
+                item,
+                mapping,
+                starts[index],
+                second_start_sec,
+            )
+            if item.get(
+                "discard_range_suggestion"
+            ) and _is_autocorrection(
+                tokens,
+                index + 1,
+                second + 1,
+            ):
+                item["autocorrection"] = True
+            repetitions.append(item)
+            break
+    return repetitions
+
+
+def _clip_text_in_range(
+    clip: AtomicClip,
+    start_sample: int,
+    end_sample: int,
+) -> str:
+    """Slice clip words; both bounds must be in 48 kHz samples."""
+    if not clip.words:
+        return clip.text
+    return " ".join(
+        word.text
+        for word in clip.words
+        if word.end_sample > start_sample
+        and word.start_sample < end_sample
+    )
+
+
+def _ordered_token_match_count(
+    small: Sequence[str],
+    large: Sequence[str],
+) -> int:
+    if not small:
+        return 0
+    matched = 0
+    cursor = 0
+    for token in large:
+        if cursor < len(small) and _tokens_match(small[cursor], token):
+            matched += 1
+            cursor += 1
+    return matched
+
+
+def _junction_text_repetitions(
+    clips: Sequence[AtomicClip],
+    mapping: Sequence[dict[str, object]],
+) -> list[dict[str, object]]:
+    by_id = {clip.clip_id: clip for clip in clips}
+    items: list[dict[str, object]] = []
+    for index in range(1, len(mapping)):
+        left_entry = mapping[index - 1]
+        right_entry = mapping[index]
+        left_ids = list(left_entry["clip_ids"])  # type: ignore[arg-type]
+        right_ids = list(right_entry["clip_ids"])  # type: ignore[arg-type]
+        if not left_ids or not right_ids:
+            continue
+        left_text = " ".join(
+            _clip_text_in_range(
+                by_id[clip_id],
+                int(left_entry["source_start_sample"]) * SCALE_48K,
+                int(left_entry["source_end_sample"]) * SCALE_48K,
+            )
+            for clip_id in left_ids
+            if clip_id in by_id
+        )
+        right_text = " ".join(
+            _clip_text_in_range(
+                by_id[clip_id],
+                int(right_entry["source_start_sample"]) * SCALE_48K,
+                int(right_entry["source_end_sample"]) * SCALE_48K,
+            )
+            for clip_id in right_ids
+            if clip_id in by_id
+        )
+        left_tokens = asr._normalize_tokens(left_text)
+        right_tokens = asr._normalize_tokens(right_text)
+        if not left_tokens or not right_tokens:
+            continue
+        pair_ids = sorted({left_ids[-1], right_ids[0]})
+        edit_sec = (
+            int(mapping[index]["edit_start_sample"])
+            / VERIFY_SAMPLE_RATE
+        )
+        numbered = _numbered_words_for_ids(pair_ids, by_id)
+        action = {"drop_clip_ids": [left_ids[-1]]}
+
+        if len(left_tokens) >= 5:
+            left_content = [
+                token for token in left_tokens if _is_content_word(token)
+            ]
+            if len(left_content) >= 2:
+                right_head = right_tokens[: len(left_tokens) + 3]
+                matched = _ordered_token_match_count(
+                    left_tokens,
+                    right_head,
+                )
+                ratio = matched / len(left_tokens)
+                if ratio >= 0.85:
+                    phrase = " ".join(
+                        right_text.split()[: len(left_tokens) + 3]
+                    )
+                    items.append(
+                        {
+                            "kind": "junction_retake",
+                            "words": phrase,
+                            "snippet": phrase,
+                            "edit_sec": round(edit_sec, 3),
+                            "clip_ids": pair_ids,
+                            "numbered_words": numbered,
+                            "suggested_action": action,
+                        }
+                    )
+                    continue
+
+        left_content = [
+            token for token in left_tokens[-14:]
+            if _is_content_word(token)
+        ]
+        right_content = [
+            token for token in right_tokens[:24]
+            if _is_content_word(token)
+        ]
+        if _ordered_token_match_count(
+            left_content,
+            right_content,
+        ) >= 3:
+            phrase = " ".join(right_text.split()[:24])
+            items.append(
+                {
+                    "kind": "junction_retake",
+                    "words": phrase,
+                    "snippet": phrase,
+                    "edit_sec": round(edit_sec, 3),
+                    "clip_ids": pair_ids,
+                    "numbered_words": numbered,
+                    "suggested_action": action,
+                }
+            )
+            continue
+
+        if (
+            2 <= len(left_tokens) <= 4
+            and left_tokens == right_tokens[: len(left_tokens)]
+        ):
+            phrase = " ".join(
+                right_text.split()[: len(left_tokens)]
+            )
+            items.append(
+                {
+                    "kind": "junction_retake",
+                    "words": phrase,
+                    "snippet": phrase,
+                    "edit_sec": round(edit_sec, 3),
+                    "clip_ids": pair_ids,
+                    "numbered_words": numbered,
+                    "suggested_action": action,
+                }
+            )
+            continue
+
+        matched_subsequence = False
+        if (
+            3 <= len(left_tokens) <= 4
+            and any(
+                token not in asr._STOPWORDS and len(token) >= 3
+                for token in left_tokens
+            )
+        ):
+            for offset in range(
+                0,
+                len(right_tokens) - len(left_tokens) + 1,
+            ):
+                if (
+                    right_tokens[offset : offset + len(left_tokens)]
+                    != left_tokens
+                ):
+                    continue
+                phrase = " ".join(
+                    right_text.split()[: offset + len(left_tokens)]
+                )
+                items.append(
+                    {
+                        "kind": "junction_retake",
+                        "words": phrase,
+                        "snippet": phrase,
+                        "edit_sec": round(edit_sec, 3),
+                        "clip_ids": pair_ids,
+                        "numbered_words": numbered,
+                        "suggested_action": action,
+                    }
+                )
+                matched_subsequence = True
+                break
+        if matched_subsequence:
+            continue
+
+        if (
+            len(right_tokens) >= 2
+            and right_tokens[0] in _LEADING_ARTICLES
+            and left_tokens[-1] == right_tokens[1]
+            and (
+                len(left_tokens[-1]) >= 4
+                or any(ch.isdigit() for ch in left_tokens[-1])
+            )
+        ):
+            phrase = " ".join(right_text.split()[:2])
+            items.append(
+                {
+                    "kind": "junction_echo",
+                    "words": phrase,
+                    "snippet": phrase,
+                    "edit_sec": round(edit_sec, 3),
+                    "clip_ids": pair_ids,
+                    "numbered_words": numbered,
+                    "suggested_action": action,
+                }
+            )
+            continue
+
+        best = 0
+        if 2 <= len(left_tokens) <= 4:
+            for length in range(len(left_tokens), 1, -1):
+                if left_tokens[-length:] == right_tokens[:length]:
+                    best = length
+                    break
+        if not best:
+            for length in range(
+                min(8, len(left_tokens), len(right_tokens)),
+                1,
+                -1,
+            ):
+                left_slice = left_tokens[-length:]
+                if left_slice != right_tokens[:length]:
+                    continue
+                if not any(
+                    _is_content_word(token) for token in left_slice
+                ):
+                    continue
+                best = length
+                break
+        if best:
+            phrase = " ".join(right_text.split()[:best])
+            items.append(
+                {
+                    "kind": "junction_echo",
+                    "words": phrase,
+                    "snippet": phrase,
+                    "edit_sec": round(edit_sec, 3),
+                    "clip_ids": pair_ids,
+                    "numbered_words": numbered,
+                    "suggested_action": action,
+                }
+            )
+    return items
+
+
+def _junction_lines(
+    clips: Sequence[AtomicClip],
+    mapping: Sequence[dict[str, object]],
+) -> list[str]:
+    by_id = {clip.clip_id: clip for clip in clips}
+    lines: list[str] = []
+    for index in range(1, len(mapping)):
+        left_entry = mapping[index - 1]
+        right_entry = mapping[index]
+        left_ids = list(left_entry["clip_ids"])  # type: ignore[arg-type]
+        right_ids = list(right_entry["clip_ids"])  # type: ignore[arg-type]
+        left_text = " ".join(
+            _clip_text_in_range(
+                by_id[clip_id],
+                int(left_entry["source_start_sample"]) * SCALE_48K,
+                int(left_entry["source_end_sample"]) * SCALE_48K,
+            )
+            for clip_id in left_ids
+            if clip_id in by_id
+        )
+        right_text = " ".join(
+            _clip_text_in_range(
+                by_id[clip_id],
+                int(right_entry["source_start_sample"]) * SCALE_48K,
+                int(right_entry["source_end_sample"]) * SCALE_48K,
+            )
+            for clip_id in right_ids
+            if clip_id in by_id
+        )
+        left_tail = " ".join(left_text.split()[-6:]) or "[sem texto]"
+        right_head = " ".join(right_text.split()[:6]) or "[sem texto]"
+        edit_sec = (
+            int(mapping[index]["edit_start_sample"])
+            / VERIFY_SAMPLE_RATE
+        )
+        left_label = (
+            f"C{left_ids[-1]}" if left_ids else "[sem clipe]"
+        )
+        right_label = (
+            f"C{right_ids[0]}" if right_ids else "[sem clipe]"
+        )
+        lines.append(
+            f"J{index} [EDIT {edit_sec:07.2f}] {left_label} "
+            f"\"...{left_tail}\" || {right_label} \"{right_head}...\""
+        )
+    return lines
+
+
+def _continuous_script(texts: Sequence[str]) -> str:
+    joined = " ".join(text.strip() for text in texts if text.strip())
+    if not joined:
+        return "Nenhuma fala ouvida no áudio editado."
+    sentences = re.split(r"(?<=[.!?])\s+", joined)
+    paragraphs: list[str] = []
+    for index in range(0, len(sentences), 3):
+        paragraphs.append(
+            " ".join(sentences[index : index + 3]).strip()
+        )
+    return "\n\n".join(paragraph for paragraph in paragraphs if paragraph)
+
+
+def run_read_only_verify(
+    plan: CutPlan,
+    clips: Sequence[AtomicClip],
+    audio_16k: np.ndarray,
+    work_dir: Path,
+    *,
+    language: str | None = "pt",
+    model_size: str = "large-v3",
+    asr_backend: AsrBackend = "faster_whisper",
+    hotwords: str | None = None,
+    source_noise_floor_db: float | None = None,
+    source_hf_floor_db: float | None = None,
+    model_factory: Callable[..., Any] | None = None,
+) -> VerifySummary:
+    """Audit the edited audio without mutating the cut plan."""
+    started = time.perf_counter()
+    work = Path(work_dir)
+    work.mkdir(parents=True, exist_ok=True)
+    audio = np.asarray(audio_16k, dtype=np.float32)
+    if audio.ndim != 1:
+        raise ValueError("audio_16k must be one-dimensional")
+
+    kept_clips = _kept_clips(clips, plan)
+    stitched, mapping = _stitch_audio(plan, kept_clips, audio)
+    dead = _dead_silences(
+        stitched,
+        mapping,
+        source_noise_floor_db=source_noise_floor_db,
+        source_hf_floor_db=source_hf_floor_db,
+    )
+    heard, texts = _transcribe_stitched(
+        stitched,
+        mapping,
+        language=language,
+        model_size=model_size,
+        asr_backend=asr_backend,
+        hotwords=hotwords,
+        model_factory=model_factory,
+    )
+    repetitions = _heard_repetitions(heard, mapping, kept_clips)
+    existing_pairs: set[tuple[int, ...]] = set()
+    for item in repetitions:
+        clip_ids = item.get("clip_ids")
+        if isinstance(clip_ids, list):
+            existing_pairs.add(
+                tuple(sorted(int(value) for value in clip_ids))
+            )
+    for item in _junction_text_repetitions(kept_clips, mapping):
+        clip_ids = item.get("clip_ids")
+        pair = (
+            tuple(sorted(int(value) for value in clip_ids))
+            if isinstance(clip_ids, list)
+            else ()
+        )
+        if pair and pair in existing_pairs:
+            continue
+        repetitions.append(item)
+        if pair:
+            existing_pairs.add(pair)
+    elapsed = time.perf_counter() - started
+
+    report_path = work / "verify_report.json"
+    script_path = work / "verify_script.md"
+    summary = VerifySummary(
+        dead_silences_count=len(dead),
+        dead_silences=dead,
+        heard_repetitions_count=len(repetitions),
+        heard_repetitions=repetitions,
+        elapsed_sec=round(elapsed, 3),
+        verify_script_path=str(script_path),
+        verify_report_path=str(report_path),
+        plan_signature=compute_plan_signature(plan),
+    )
+    report_path.write_text(
+        json.dumps(
+            summary.model_dump(mode="json"),
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    lines = [
+        "# Verify Script",
+        "",
+        "## Problemas Ouvidos no Áudio Editado",
+        "",
+    ]
+    if dead:
+        for item in dead:
+            lines.append(
+                f"- Silêncio morto em EDIT {float(item['edit_sec']):.2f} s "
+                f"({float(item['duration_sec']):.2f} s): "
+                f"C{item['nearby_clip_ids']}"
+            )
+    else:
+        lines.append("- Nenhum silêncio morto >= 0.45 s.")
+    if repetitions:
+        for item in repetitions:
+            line = (
+                f"- {item['kind']}: \"{item['words']}\" em "
+                f"EDIT {float(item['edit_sec']):.2f} s "
+                f"(C{item['clip_ids']})"
+            )
+            suggestion = item.get("discard_range_suggestion")
+            if isinstance(suggestion, dict):
+                line += (
+                    " | discard_ranges: "
+                    f"{float(suggestion['start_sec']):.3f}–"
+                    f"{float(suggestion['end_sec']):.3f}"
+                )
+            lines.append(line)
+    else:
+        lines.append("- Nenhuma repetição ouvida.")
+    lines.extend(["", "## Emendas para Conferência", ""])
+    junction_lines = _junction_lines(kept_clips, mapping)
+    lines.extend(junction_lines or ["Nenhuma emenda interna."])
+    lines.extend(
+        [
+            "",
+            "## Roteiro Contínuo Ouvido (Passada 2 da LLM)",
+            "",
+            _continuous_script(texts),
+            "",
+        ]
+    )
+    script_path.write_text("\n".join(lines), encoding="utf-8")
+    return summary

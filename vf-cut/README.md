@@ -1,0 +1,219 @@
+# vf-cut v4.4.1
+
+Motor standalone de decupagem **Clipe-Primeiro / Silêncio-Primeiro** para
+vídeos falados. Detecta fala com gate dual-band, transcreve apenas os clipes,
+planeja cortes determinísticos, aplica guardas editoriais e exporta MP4,
+Projetos NLE e Recut.
+
+## Instalação em 2 passos
+
+1. **Instalar o motor (uma única vez):**
+   dê duplo clique em `instalar_vf_cut.bat`.
+   O script instala/valida `uv`, roda `uv sync --extra align`, verifica
+   FFmpeg/ffprobe e executa `vf-cut health`. O health agora prova um forward
+   real do CTC e mostra `aligner.probe.ok`/`device_used`; ele **não** pergunta
+   pasta de projeto e **não** instala Qwen.
+
+2. **Preparar cada pasta de edição:**
+   execute:
+   ```bat
+   preparar_pasta_vf_cut.bat "C:\Edicao\Meu Video"
+   ```
+   Sem argumento, o script pede o caminho. Ele registra o MCP apenas em
+   `<pasta>\opencode.json`, copia o `AGENTS.md` e preserva configurações
+   existentes.
+
+Requisitos: Windows 11 x64 ou Linux, Python >= 3.11, `uv`, FFmpeg/ffprobe no
+PATH e internet na primeira execução. O modelo Whisper `large-v3` é baixado no
+primeiro `cut_analyze`.
+
+No Windows, o instalador encerra `vf-cut-mcp.exe`, seta `PYTHONUTF8=1` e
+`PYTHONIOENCODING=utf-8` e grava essas variáveis no `opencode.json`; o
+`setup_local.py` preserva outras configurações existentes.
+
+## Arquitetura real v4.4.1
+
+1. **Gate Recut dual-band** (`clips.py`): RMS + fricativas `2,5–7,5 kHz`,
+   snap acústico, proteção de `/s/` final, offset A/V OBS clampado em
+   `[-0,5, 0,5] s` e preservação de blocos `non_speech_audio`.
+2. **Auto-Glossário** (`asr.py`): com `sample_only=True`, transcreve até
+   três fatias reais de ~30 s (`<= 90 s`), devolve `sample_text` e reutiliza
+   WAV/RMS. No modo amostra (`sample_only=True`), não grava
+   `transcript.json`; a análise completa reutiliza WAV/RMS e `raw_clips.json`.
+3. **Whisper `large-v3` + alinhador CTC** (`asr.py`/`aligner.py`):
+   transcrição isolada por clipe (`isolate_clips=True`, 1 chamada por clipe,
+   pad de `0,25 s`), split de clipe `> 25 s` no vale RMS, resgate de clipes
+   subtranscritos, alucinações isoladas (`Tchau`, `Aham`, `Ahem, ahem`,
+   `Cof, cof`, `Teste`, `E aí` isolado, créditos), pontuação isolada,
+   sussurros e timestamps absolutos. Nos clipes aparados, `aligner.py`
+   realinha fonemas com wav2vec2 CTC: monta `Wav2Vec2Processor` com
+   `Wav2Vec2FeatureExtractor` + `Wav2Vec2CTCTokenizer` (sem `AutoProcessor`,
+   `pyctcdecode` ou `kenlm`), move os inputs para o device real do modelo,
+   usa Viterbi vetorizado, separador `|` e acentos nativos PT-BR, cache em
+   memória + `aligned_words.json`, fallback único CUDA → CPU e
+   `aligner_error` explícito. Em clipes alinhados, o corte de cauda nunca
+   recua antes de `lower`; a extensão pós-spike vai até `+60 ms` e para no 1º
+   mínimo local.
+4. **Planner modular + Gate Triplo** (`planner.py`, `planner_trims.py`,
+   `planner_gates.py`, `planner_reports.py` e `planner_build.py`): retakes,
+   `short_boundary_echo` com offsets `0..2`, `destructive_drop_warnings`
+   fail-closed e `broken_continuity_warnings`. Inversão de take (inclusive via
+   `trim_start`) é inviolável; conteúdo editorial único exige `>= 5` palavras
+   para confirmação de descarte; eco de 1 palavra após `.!?` é bloqueante.
+   Cobertura de descarte usa janelas locais de clipes mantidos
+   (`max_adjacent=2` para clipe único e `3` para grupos); `ABORTED` longo é
+   inviolável; sujeito antes de pronome anafórico, eco com `, tá?`/`, né?`,
+   prefixo exato `2..4` e overlap `14/24` também bloqueiam.
+5. **`trim_clips` + `excise_ranges`**: corte no início, fim, ambos ou no
+   meio do clipe; validação fail-closed de `expected_start_word`/
+   `expected_end_before_word`; `_tail_protected_cut` usa vale físico
+   pico-a-pico entre a palavra mantida e a descartada, preserva decaimento
+   RMS/HF, adiciona cushion de até `+35 ms` na cauda e `15 ms` no ataque, sem
+   invadir a palavra vizinha; fade normal `5 ms` e fade forçado `6 ms` no
+   `tight`; padding nunca re-invade a borda aparada. Em fala colada sem vale
+   seguro, `suggested_action` inclui `force: True`; preposição suspensa
+   (`no...`, `do...`) sugere `trim_end` apenas da última palavra.
+6. **Silêncios longos**: gaps `>= 30 s` recebem probe visual
+   `static_pause` / `active_visual_broll` fora de `dry_run`.
+7. **Verificação read-only** (`verify.py`): `cut_plan(..., verify_audio=True)`
+   costura o áudio editado em RAM só em fronteiras de segmento, mede
+   silêncios mortos `>= 0,45 s`, roda Whisper sem cortar nada e grava
+   `verify_report.json` + `verify_script.md` com problemas ouvidos, emendas e
+   o roteiro contínuo para a 2ª passada da LLM. As emendas fatiam o texto em
+   48 kHz, sem `[sem texto]` falso. A checagem textual de junção detecta
+   ecos/retakes mesmo quando o Whisper deduplica (`junction_echo`/
+   `junction_retake`). `plan_signature` detecta plano alterado depois do
+   verify; pendências de repetição trazem `numbered_words`, `fuzzy_restart` e
+   `discard_range_suggestion` em `source_sec`. A checagem de junção também
+   cobre prefixo curto `2..4` e overlap `14/24`. Autocorreção com troca de
+   palavra (`autocorrection: true`) é inviolável e não pode ser liberada por
+   `confirm_verify_clip_ids`.
+8. **Gate de exportação**: `cut_plan` retorna `verify_passed`; a tool pública
+   `cut_export` usa `require_verify=True` e bloqueia com `verify_not_run` ou
+   `verify_issues_pending` até o verify passar limpo. `confirm_verify_clip_ids`
+   é separado de `confirmed_keep_clip_ids`, só deve ser usado em ênfase
+   retórica idêntica e nunca em autocorreção; liste no relatório final.
+   Guardas adicionais: retake curto, conteúdo único/data exclusiva,
+   `excise_ranges`/`discard_ranges` e CTA editorial único.
+9. **Exportação** (`render.py` e `nle.py`): preview/final MP4, Resolve,
+   Premiere, Kdenlive e Recut com validação de frames, loudness e offsets.
+10. **Autonomia**: `AGENTS.md` define um único bloco inicial com
+    `tight` + `hard` + `preview` + `recut`; depois disso, zero perguntas até
+    o export.
+
+### Planner modular v4.3.0
+
+`planner.py` ficou como orquestrador (<= 650 linhas) e delega para módulos sem
+import circular: `planner_trims.py` (cortes acústicos e trims),
+`planner_gates.py` (gate triplo, guardas e cobertura), `planner_reports.py`
+(auditoria, review script e CSV) e `planner_build.py` (quantização, grupos,
+J/L-cut e montagem do `CutPlan`). Todos os símbolos continuam re-exportados
+por `vf_cut.planner`.
+
+Ajustes editoriais/acústicos da v4.3.0:
+
+1. Vale CTC ampliado até 300 ms em pausas reais.
+2. Eco discursivo de 1 conteúdo + tag não bloqueia `trim_start`.
+3. `ABORTED` é removido após `trim_end` que deixa a frase limpa.
+4. Split VAD colado em preposição não dispara `trailing_preposition`.
+5. Match contíguo de 2 tokens só bloqueia quando está na borda real.
+6. Cobertura local por clipes adjacentes + guarda para clipe único com 0% de
+   cobertura.
+7. `prefer_trim_tail` orienta o corte de cauda em clipes longos com `...`.
+
+### Correções v4.4.0
+
+1. Exports concorrentes usam lock por `work_dir`, blocos atômicos e temporários
+   com UUID; o MP4 final não colide no mesmo `output_dir`.
+2. `cut_plan(verify_audio=True)` faz auto-merge do plano salvo e preserva
+   `discard_ranges` com `reason="range"` no `update_mode="merge"`.
+3. Reinício interno fuzzy sem pontuação (`C81`) e
+   `discard_range_suggestion` preservam integralmente o 2º take.
+4. `verify._junction_text_repetitions` fecha os escapes `C56→C57`,
+   `C88→C90` e `C98→C101`.
+5. Vale alinhado aceita queda menor que 3 dB e não avança sobre RMS crescente.
+6. `planner_gates` blinda `C56`, `C88`, `C90`, `C98`, `C61`, `C89`, `C34`,
+   `C69`, `C10`, `C58` e `C120→C124`.
+
+### Instaladores separados v4.4.1
+
+O core e o cut têm instaladores e pastas independentes:
+
+- **vf-core:** `instalar_vf_core.bat` e `preparar_pasta_vf_core.bat`
+  instalam/validam o `vf-core` e criam `work/`, `output/`, `vf_core.json` e
+  `VF_CORE_GUIDE.md`, sem registrar MCP e sem tocar no `opencode.json` global.
+- **vf-cut:** `instalar_vf_cut.bat` e `preparar_pasta_vf_cut.bat` continuam
+  responsáveis pelo motor de decupagem, MCP local e projeto de edição.
+
+A ponte entre os dois é feita pelos arquivos `edited_transcript.json` e
+`job_state.json` gerados no `cut_plan`/`cut_export`.
+
+**Aplicando o preset v4.4.1:** rode `instalar_vf_cut.bat` e
+`preparar_pasta_vf_cut.bat` uma vez; depois rode
+`cut_health(work_dir, probe_aligner=True)` e confirme `aligner.probe.ok: true`.
+O `opencode.json` deve conter `PYTHONUTF8=1` e `PYTHONIOENCODING=utf-8`.
+Use `cut_analyze(..., force=True)` se o extra `align` tiver mudado; nas
+próximas execuções o cache do ASR é reutilizado.
+
+## Tools MCP
+
+| Tool | Função |
+| --- | --- |
+| `cut_health` | FFmpeg, CUDA/NVENC, disco, Silero VAD, `code_mtime` e probe real do alinhador CTC (`aligner.probe.ok`/`device_used`). |
+| `cut_analyze` | Detecta clipes e transcreve fala; aceita `sample_only`. |
+| `cut_transcript` | Lista clipes com `start_sec`/`end_sec`, flags e palavras. |
+| `cut_plan` | Gate Triplo, `excise_ranges`, gaps visuais, `verify_audio`, `verify_passed`, `confirm_verify_clip_ids`, `aligned_clip_ids`, `aligner_error` e `dry_run`. |
+| `cut_export` | Preview, final, 3 NLEs e Recut; `require_verify=True` bloqueia gates pendentes. |
+
+O playbook operacional está em `AGENTS.md`.
+
+## CLI
+
+```bash
+vf-cut health
+vf-cut analyze video.mp4 ./work --language pt --model-size large-v3
+vf-cut analyze video.mp4 ./work --sample-only
+vf-cut analyze video.mp4 ./work --glossary "Sam Altman" --glossary "Anthropic"
+vf-cut plan ./work --dry-run
+vf-cut plan ./work --verify-audio
+vf-cut plan ./work --discard-clip-id 3
+vf-cut plan ./work --update-mode merge --add-discard-clip-id 7
+vf-cut plan ./work --confirm-verify-clip-id 12
+vf-cut export ./work --output-dir ./exports
+```
+
+### Benchmark
+
+```bash
+uv run python -m vf_cut.benchmark \
+  --video video.mp4 \
+  --golden tests/fixtures/golden.json \
+  --aggressiveness balanced
+```
+
+O comando grava `benchmark_report.json` e `benchmark_report.md`.
+
+## Instalação manual
+
+```bash
+uv sync --extra align
+uv run vf-cut health
+```
+
+O alinhador CTC usa o extra `align` (PyTorch + transformers) e monta o
+processor com `Wav2Vec2FeatureExtractor` + `Wav2Vec2CTCTokenizer`; não usa
+`pyctcdecode` nem `kenlm`. Há fallback CPU, mas CUDA é recomendado para os
+clipes aparados. O backend opcional `crisper_whisper` usa:
+
+```bash
+uv sync --extra crisper
+```
+
+## Validação
+
+```bash
+uv run ruff check src tests
+uv run pytest -q
+uv run vf-cut health
+uv sync --dry-run --extra align --python-platform x86_64-pc-windows-msvc
+```

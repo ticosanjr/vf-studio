@@ -1,0 +1,227 @@
+"""Thin command-line entrypoint for vf-cut."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import Any
+
+from . import __version__
+from .mcp_server import (
+    ExportTarget,
+    _analyze_impl,
+    _export_impl,
+    _health_impl,
+    _plan_impl,
+)
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, indent=2)
+
+
+def _parse_json(value: str, label: str) -> Any:
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{label} must be valid JSON: {exc}") from exc
+
+
+def _parse_output_names(values: list[str]) -> dict[str, str]:
+    names: dict[str, str] = {}
+    for value in values:
+        target, separator, name = value.partition("=")
+        if not separator or not target or not name:
+            raise ValueError("--output-name must use TARGET=NAME")
+        names[target] = name
+    return names
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="vf-cut")
+    parser.add_argument("--version", action="version", version=__version__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    health = subparsers.add_parser("health")
+    health.add_argument("--work-dir", default="")
+
+    analyze = subparsers.add_parser("analyze")
+    analyze.add_argument("video_path")
+    analyze.add_argument("work_dir")
+    analyze.add_argument("--language", default="pt")
+    analyze.add_argument("--model-size", default="large-v3")
+    analyze.add_argument("--force", action="store_true")
+    analyze.add_argument("--initial-prompt", default="")
+    analyze.add_argument("--glossary", action="append", default=[])
+    analyze.add_argument("--topic", default="")
+    analyze.add_argument(
+        "--asr-backend",
+        choices=["faster_whisper", "crisper_whisper"],
+        default="faster_whisper",
+    )
+    analyze.add_argument("--min-silence-ms", type=int, default=220)
+    analyze.add_argument("--silence-threshold-db", type=float, default=None)
+    analyze.add_argument("--sample-only", action="store_true")
+
+    plan = subparsers.add_parser("plan")
+    plan.add_argument("work_dir")
+    plan.add_argument(
+        "--discard-range",
+        action="append",
+        default=[],
+        help="JSON object with start_sec/end_sec or samples.",
+    )
+    plan.add_argument(
+        "--aggressiveness",
+        choices=["relaxed", "balanced", "tight"],
+        default="balanced",
+    )
+    plan.add_argument(
+        "--cut-mode",
+        choices=["hard", "j_cut", "l_cut"],
+        default="hard",
+    )
+    plan.add_argument("--cut-offset-ms", type=int, default=120)
+    plan.add_argument("--no-handle-check", action="store_true")
+    plan.add_argument("--max-pause-ms", type=int)
+    plan.add_argument("--min-silence-ms", type=int)
+    plan.add_argument("--pad-before-ms", type=int)
+    plan.add_argument("--pad-after-ms", type=int)
+    plan.add_argument("--no-auto-drop-hallucinations", action="store_true")
+    plan.add_argument("--auto-drop-retakes", action="store_true")
+    plan.add_argument("--discard-clip-id", action="append", type=int, default=[])
+    plan.add_argument("--confirm-keep-clip-id", action="append", type=int, default=[])
+    plan.add_argument(
+        "--update-mode",
+        choices=["replace", "merge"],
+        default="replace",
+    )
+    plan.add_argument("--add-discard-clip-id", action="append", type=int, default=[])
+    plan.add_argument("--remove-discard-clip-id", action="append", type=int, default=[])
+    plan.add_argument("--add-confirm-keep-clip-id", action="append", type=int, default=[])
+    plan.add_argument("--confirm-drop-clip-id", action="append", type=int, default=[])
+    plan.add_argument("--add-confirm-drop-clip-id", action="append", type=int, default=[])
+    plan.add_argument("--confirm-verify-clip-id", action="append", type=int, default=[])
+    plan.add_argument("--add-confirm-verify-clip-id", action="append", type=int, default=[])
+    plan.add_argument("--no-inspect-long-gaps", action="store_true")
+    plan.add_argument("--verify-audio", action="store_true")
+    plan.add_argument("--dry-run", action="store_true")
+
+    export = subparsers.add_parser("export")
+    export.add_argument("work_dir")
+    export.add_argument("--output-dir", default="")
+    export.add_argument(
+        "--target",
+        action="append",
+        choices=[
+            "preview",
+            "final",
+            "resolve",
+            "premiere",
+            "kdenlive",
+            "recut",
+        ],
+        default=None,
+    )
+    export.add_argument("--dry-run", action="store_true")
+    export.add_argument("--preview-height", type=int, default=480)
+    export.add_argument("--preview-fps", type=int, default=30)
+    export.add_argument("--preview-preset", default="p1")
+    export.add_argument("--preview-cq", type=int, default=28)
+    export.add_argument("--normalize-preview-audio", action="store_true")
+    export.add_argument("--no-cleanup-temp", action="store_true")
+    export.add_argument("--output-name", action="append", default=[])
+    export.add_argument("--filename-prefix", default="")
+    export.add_argument("--no-auto-suffix", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    try:
+        if args.command == "health":
+            payload = _health_impl(args.work_dir)
+        elif args.command == "analyze":
+            payload = _analyze_impl(
+                args.video_path,
+                args.work_dir,
+                args.language,
+                args.model_size,
+                args.force,
+                initial_prompt=args.initial_prompt,
+                glossary=args.glossary,
+                topic=args.topic,
+                asr_backend=args.asr_backend,
+                min_silence_ms=args.min_silence_ms,
+                silence_threshold_db=args.silence_threshold_db,
+                sample_only=args.sample_only,
+            )
+        elif args.command == "plan":
+            payload = _plan_impl(
+                args.work_dir,
+                args.aggressiveness,
+                args.cut_mode,
+                args.cut_offset_ms,
+                not args.no_handle_check,
+                args.max_pause_ms,
+                args.min_silence_ms,
+                args.pad_before_ms,
+                args.pad_after_ms,
+                not args.no_auto_drop_hallucinations,
+                args.auto_drop_retakes,
+                args.dry_run,
+                discard_ranges=[
+                    _parse_json(value, "--discard-range")
+                    for value in args.discard_range
+                ],
+                discard_clip_ids=args.discard_clip_id,
+                confirm_keep_clip_ids=args.confirm_keep_clip_id,
+                update_mode=args.update_mode,
+                add_discard_clip_ids=args.add_discard_clip_id,
+                remove_discard_clip_ids=args.remove_discard_clip_id,
+                add_confirm_keep_clip_ids=args.add_confirm_keep_clip_id,
+                confirm_drop_clip_ids=args.confirm_drop_clip_id,
+                add_confirm_drop_clip_ids=args.add_confirm_drop_clip_id,
+                confirm_verify_clip_ids=args.confirm_verify_clip_id,
+                add_confirm_verify_clip_ids=args.add_confirm_verify_clip_id,
+                inspect_long_gaps=not args.no_inspect_long_gaps,
+                require_full_read=False,
+                verify_audio=args.verify_audio,
+            )
+        else:
+            targets: list[ExportTarget] | None = (
+                list(args.target) if args.target else None
+            )
+            payload = _export_impl(
+                args.work_dir,
+                args.output_dir,
+                targets,
+                args.dry_run,
+                preview_height=args.preview_height,
+                preview_fps=args.preview_fps,
+                preview_preset=args.preview_preset,
+                preview_cq=args.preview_cq,
+                normalize_preview_audio=args.normalize_preview_audio,
+                cleanup_temp=not args.no_cleanup_temp,
+                output_names=_parse_output_names(args.output_name),
+                filename_prefix=args.filename_prefix,
+                auto_suffix_if_locked=not args.no_auto_suffix,
+            )
+    except Exception as exc:
+        print(
+            _json(
+                {
+                    "ok": False,
+                    "error_code": "cli_error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            )
+        )
+        return 1
+    print(_json(payload))
+    return 0 if payload.get("ok", True) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

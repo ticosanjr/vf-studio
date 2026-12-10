@@ -1,0 +1,2426 @@
+"""FastMCP server exposing the four vf-cut tools."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import inspect
+import json
+import os
+import platform
+import shutil
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import asdict
+from datetime import UTC, datetime
+from functools import wraps
+from pathlib import Path
+from typing import Any, Literal, get_type_hints
+
+import numpy as np
+from fastmcp import Context, FastMCP
+from vf_core.contracts import (
+    EditedTranscript,
+    JobState,
+    read_json_model,
+    write_json_atomic,
+)
+
+from . import __version__, aligner, nle, planner, recut, render, verify
+from .asr import (
+    build_hotwords,
+    detect_cuda_available,
+    sample_clips_for_glossary,
+    transcribe_clips,
+)
+from .clips import detect_atomic_clips
+from .media import (
+    NORM_VERSION,
+    MediaError,
+    ensure_analysis_assets,
+    find_ffmpeg,
+    find_ffprobe,
+    load_wav_16k_float32,
+    probe_media,
+    probe_nvenc,
+    run_ffmpeg_safe,
+)
+from .models import (
+    SAMPLE_RATE,
+    AsrBackend,
+    AtomicClip,
+    ClipTrim,
+    CutPlan,
+    DiscardRange,
+)
+
+Aggressiveness = Literal["relaxed", "balanced", "tight"]
+CutMode = Literal["hard", "j_cut", "l_cut"]
+ExportTarget = Literal[
+    "preview", "final", "resolve", "premiere", "kdenlive", "recut"
+]
+
+EXPORT_TARGETS: tuple[ExportTarget, ...] = (
+    "preview",
+    "final",
+    "resolve",
+    "premiere",
+    "kdenlive",
+    "recut",
+)
+
+mcp = FastMCP("vf-cut", version=__version__)
+_PROGRESS_LOCK = threading.Lock()
+
+
+def _safe_stderr(message: str) -> None:
+    try:
+        print(message, file=sys.stderr)
+    except (UnicodeEncodeError, OSError):
+        try:
+            sys.stderr.write(
+                message.encode("ascii", "replace").decode("ascii") + "\n"
+            )
+        except (UnicodeEncodeError, OSError):
+            pass
+
+
+def _write_progress(work: Path, stage: str, current: int, total: int) -> None:
+    percent = round(100.0 * current / total, 1) if total > 0 else 0.0
+    payload = {
+        "stage": stage,
+        "current": current,
+        "total": total,
+        "percent": percent,
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+    with _PROGRESS_LOCK:
+        work.mkdir(parents=True, exist_ok=True)
+        temporary = work / ".progress.tmp"
+        temporary.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, work / "progress.json")
+    _safe_stderr(f"[vf-cut] {stage} {current}/{total}")
+
+
+ProgressCallback = Callable[[str, int, int], None]
+
+
+def _emit_progress(
+    work: Path,
+    stage: str,
+    current: int,
+    total: int,
+    callback: ProgressCallback | None,
+) -> None:
+    _write_progress(work, stage, current, total)
+    if callback is not None:
+        callback(stage, current, total)
+
+
+def _report_context_progress(
+    loop: asyncio.AbstractEventLoop,
+    ctx: Context | None,
+    stage: str,
+    current: int,
+    total: int,
+) -> None:
+    if ctx is None:
+        return
+    try:
+        future = asyncio.run_coroutine_threadsafe(
+            ctx.report_progress(
+                progress=float(current),
+                total=float(total),
+                message=stage,
+            ),
+            loop,
+        )
+        future.result(timeout=2.0)
+    except Exception as exc:
+        _safe_stderr(
+            f"[vf-cut] progress warning: {type(exc).__name__}: {exc}"
+        )
+
+
+async def _run_with_progress(
+    ctx: Context | None,
+    fn: Callable[..., dict[str, object]],
+    *args: object,
+    **kwargs: object,
+) -> dict[str, object]:
+    loop = asyncio.get_running_loop()
+
+    def progress(stage: str, current: int, total: int) -> None:
+        _report_context_progress(loop, ctx, stage, current, total)
+
+    kwargs["progress_cb"] = progress
+    return await asyncio.to_thread(fn, *args, **kwargs)
+
+
+_FIX_HINTS = {
+    "validation_error": "Revise os parametros da tool antes de repetir.",
+    "file_not_found": "Confira o caminho do video/work_dir e rode cut_analyze.",
+    "executable_not_found": (
+        "Instale o FFmpeg/ffprobe e garanta que estao no PATH."
+    ),
+    "ffmpeg_timeout": (
+        "Reduza a duracao/qualidade, feche outros processos ou aumente "
+        "VF_CUT_FFMPEG_TIMEOUT."
+    ),
+    "render_cancelled": "Outro bloco falhou; corrija o erro e reinicie o export.",
+    "media_error": "Leia stderr_tail, corrija o comando/arquivo e repita.",
+    "output_file_locked": "Feche o MP4 no player e exporte novamente.",
+    "insufficient_disk_space": "Libere espaco em disco antes de exportar.",
+    "repetition_gate_blocked": (
+        "Rode cut_plan e resolva residual_repetitions antes do cut_export."
+    ),
+    "destructive_drop_unconfirmed": (
+        "Confirme os clipes únicos em confirm_drop_clip_ids ou restaure "
+        "com remove_discard_clip_ids antes do cut_export."
+    ),
+    "verify_not_run": (
+        "Rode cut_plan(verify_audio=True, dry_run=False) antes do cut_export."
+    ),
+    "verify_issues_pending": (
+        "Resolva os silêncios e repetições em verify_script.md usando "
+        "numbered_words e trim_clips/excise_ranges/discard_clip_ids; "
+        "autocorreção (palavra trocada) NÃO pode ser liberada com "
+        "confirm_verify_clip_ids; use a confirmação só para ênfase "
+        "idêntica. Depois rode verify_audio=True de novo."
+    ),
+    "aligner_probe_failed": (
+        "O forward CTC falhou. Rode uv sync --extra align, confira CUDA "
+        "e o campo aligner.probe.error antes de analisar."
+    ),
+    "incomplete_transcript_read": (
+        "Leia 100% dos blocos com cut_transcript(limit=40, overlap=5) "
+        "antes de chamar cut_plan."
+    ),
+    "render_gate_failed": (
+        "Verifique frames/duracao do preview e o plano de corte."
+    ),
+    "recut_project_must_live_beside_source": (
+        "Grave o .recutproj na mesma pasta do video original."
+    ),
+    "recut_source_dir_not_writable": (
+        "De permissao de escrita na pasta do video ou mova o arquivo."
+    ),
+    "recut_output_locked": (
+        "Feche o .recutproj no Recut e exporte novamente."
+    ),
+    "recut_invalid_manual_silence": (
+        "Regere o .recutproj a partir de um cut_plan valido."
+    ),
+    "internal_error": "Leia a mensagem de erro e os logs do servidor MCP.",
+}
+
+
+def _tool_error(fn: Callable[..., dict[str, object]], exc: Exception) -> dict[str, object]:
+    if isinstance(exc, MediaError):
+        code = exc.code or "media_error"
+        payload: dict[str, object] = {
+            "ok": False,
+            "tool": fn.__name__,
+            "error": f"{type(exc).__name__}: {exc}",
+            "error_code": code,
+            "fix_hint": _FIX_HINTS.get(code, _FIX_HINTS["internal_error"]),
+        }
+        for key in ("stage", "command_preview", "stderr_tail", "exit_code"):
+            value = getattr(exc, key, None)
+            if value:
+                payload[key] = value
+        return payload
+
+    if isinstance(exc, FileNotFoundError):
+        code = "file_not_found"
+    elif isinstance(exc, PermissionError):
+        code = "output_file_locked"
+    elif isinstance(exc, (ValueError, TypeError)):
+        code = "validation_error"
+    else:
+        code = "internal_error"
+    return {
+        "ok": False,
+        "tool": fn.__name__,
+        "error": f"{type(exc).__name__}: {exc}",
+        "error_code": code,
+        "fix_hint": _FIX_HINTS.get(code, _FIX_HINTS["internal_error"]),
+    }
+
+
+def _resolved_tool_signature(
+    fn: Callable[..., Any],
+) -> tuple[inspect.Signature, dict[str, Any]]:
+    try:
+        signature = inspect.signature(fn, eval_str=True)
+    except Exception:
+        signature = inspect.signature(fn)
+    try:
+        hints = get_type_hints(fn, include_extras=True)
+    except Exception:
+        hints = {}
+    return signature, hints
+
+
+def tool_guard(fn: Callable[..., Any]) -> Callable[..., Any]:
+    signature, hints = _resolved_tool_signature(fn)
+    if inspect.iscoroutinefunction(fn):
+        @wraps(fn)
+        async def async_guarded(*args: object, **kwargs: object) -> object:
+            try:
+                return await fn(*args, **kwargs)
+            except Exception as exc:
+                return _tool_error(fn, exc)
+
+        async_guarded.__signature__ = signature  # type: ignore[attr-defined]
+        if hints:
+            async_guarded.__annotations__ = hints
+        return async_guarded
+
+    @wraps(fn)
+    def guarded(*args: object, **kwargs: object) -> dict[str, object]:
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            return _tool_error(fn, exc)
+
+    guarded.__signature__ = signature  # type: ignore[attr-defined]
+    if hints:
+        guarded.__annotations__ = hints
+    return guarded
+
+
+def _write_json(path: Path, payload: object) -> None:
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _write_json_atomic(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=path.parent,
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+            )
+        os.replace(temp_name, path)
+    except Exception:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _transcript_sha256(work: Path) -> str:
+    return hashlib.sha256(
+        (work / "transcript.json").read_bytes()
+    ).hexdigest()
+
+
+def _clip_ids_from_transcript(transcript: dict[str, object]) -> set[int]:
+    clips = transcript.get("clips")
+    if not isinstance(clips, list):
+        return set()
+    ids: set[int] = set()
+    for clip in clips:
+        if not isinstance(clip, dict):
+            continue
+        clip_id = clip.get("clip_id")
+        if isinstance(clip_id, int) and not isinstance(clip_id, bool):
+            ids.add(clip_id)
+    return ids
+
+
+def _read_state(work: Path) -> dict[str, object] | None:
+    path = work / "read_state.json"
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _state_read_ids(state: dict[str, object] | None) -> set[int]:
+    if state is None:
+        return set()
+    raw = state.get("read_clip_ids", [])
+    if not isinstance(raw, list):
+        return set()
+    return {
+        item
+        for item in raw
+        if isinstance(item, int) and not isinstance(item, bool)
+    }
+
+
+def _reset_read_state(
+    work: Path,
+    transcript: dict[str, object],
+) -> dict[str, object]:
+    ids = _clip_ids_from_transcript(transcript)
+    state: dict[str, object] = {
+        "analysis_sha256": _transcript_sha256(work),
+        "total_clips": len(ids),
+        "read_clip_ids": [],
+    }
+    _write_json_atomic(work / "read_state.json", state)
+    return state
+
+
+def _record_read_state(
+    work: Path,
+    transcript: dict[str, object],
+    clip_ids: Sequence[int],
+) -> dict[str, object]:
+    all_ids = _clip_ids_from_transcript(transcript)
+    sha = _transcript_sha256(work)
+    state = _read_state(work)
+    if (
+        state is None
+        or state.get("analysis_sha256") != sha
+        or state.get("total_clips") != len(all_ids)
+    ):
+        read_ids: set[int] = set()
+    else:
+        read_ids = _state_read_ids(state) & all_ids
+    read_ids.update(clip_id for clip_id in clip_ids if clip_id in all_ids)
+    updated: dict[str, object] = {
+        "analysis_sha256": sha,
+        "total_clips": len(all_ids),
+        "read_clip_ids": sorted(read_ids),
+    }
+    _write_json_atomic(work / "read_state.json", updated)
+    return {
+        "read": len(read_ids),
+        "total": len(all_ids),
+        "complete": read_ids == all_ids,
+    }
+
+
+def _incomplete_read_payload(
+    work: Path,
+) -> dict[str, object] | None:
+    transcript = _load_transcript(work)
+    all_ids = _clip_ids_from_transcript(transcript)
+    if not all_ids:
+        return None
+    state = _read_state(work)
+    sha = _transcript_sha256(work)
+    if (
+        state is None
+        or state.get("analysis_sha256") != sha
+        or state.get("total_clips") != len(all_ids)
+    ):
+        read_ids: set[int] = set()
+    else:
+        read_ids = _state_read_ids(state) & all_ids
+    missing = sorted(all_ids - read_ids)
+    if not missing:
+        return None
+    ordered = sorted(all_ids)
+    next_offset = ordered.index(missing[0])
+    return {
+        "ok": False,
+        "error_code": "incomplete_transcript_read",
+        "unread_count": len(missing),
+        "next_unread_offset": next_offset,
+        "fix_hint": (
+            "Leia 100% dos blocos com "
+            f"cut_transcript(offset={next_offset}, limit=40, overlap=5) "
+            "antes de chamar cut_plan."
+        ),
+    }
+
+
+def _manifest_matches(
+    work: Path,
+    video: Path,
+    language: str,
+    model_size: str,
+    min_silence_ms: int,
+    silence_threshold_db: float | None,
+    non_speech_min_sec: float,
+    non_speech_min_db: float,
+    vad_threshold: float,
+    initial_prompt: str,
+    prompt_sha256: str | None = None,
+    norm_version: str = NORM_VERSION,
+    asr_backend: AsrBackend = "faster_whisper",
+    hotwords: str | None = None,
+) -> bool:
+    expected_prompt_hash = prompt_sha256 or hashlib.sha256(
+        initial_prompt.encode()
+    ).hexdigest()
+    manifest_path = work / "manifest.json"
+    required = (
+        work / "media.json",
+        work / "analysis.json",
+        work / "analysis_16k.wav",
+        work / "rms_10ms.npy",
+        work / "transcript.json",
+        work / "clips.json",
+    )
+    if not manifest_path.is_file() or not all(path.is_file() for path in required):
+        return False
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    stat = video.stat()
+    return (
+        manifest.get("version") == __version__
+        and manifest.get("source_path") == str(video)
+        and manifest.get("source_mtime_ns") == stat.st_mtime_ns
+        and manifest.get("source_size") == stat.st_size
+        and manifest.get("language") == language
+        and manifest.get("model_size") == model_size
+        and manifest.get("model_used", model_size) == model_size
+        and bool(manifest.get("device_used"))
+        and bool(manifest.get("compute_type"))
+        and manifest.get("min_silence_ms") == min_silence_ms
+        and manifest.get("silence_threshold_db") == silence_threshold_db
+        and manifest.get("non_speech_min_sec") == non_speech_min_sec
+        and manifest.get("non_speech_min_db") == non_speech_min_db
+        and manifest.get("vad_threshold") == vad_threshold
+        and manifest.get("asr_backend", "faster_whisper") == asr_backend
+        and manifest.get("initial_prompt") == initial_prompt
+        and manifest.get("prompt_sha256") == expected_prompt_hash
+        and manifest.get("hotwords_used") == hotwords
+        and manifest.get("norm_version") == norm_version
+    )
+
+
+def _load_transcript(work: Path) -> dict[str, object]:
+    path = work / "transcript.json"
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"transcript.json not found in {work}; run cut_analyze first"
+        )
+    payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(payload, dict):
+        raise ValueError("transcript.json must contain an object")
+    return payload
+
+
+def _av_start_offset_sec(info: object) -> float:
+    return float(
+        getattr(info, "audio_start_time_sec", 0.0)
+        or 0.0
+    ) - float(
+        getattr(info, "video_start_time_sec", 0.0)
+        or 0.0
+    )
+
+
+def _raw_clips_cache_key(
+    video: Path,
+    *,
+    min_silence_ms: int,
+    silence_threshold_db: float | None,
+    av_start_offset_sec: float,
+) -> dict[str, object]:
+    stat = video.stat()
+    return {
+        "version": __version__,
+        "source_size": stat.st_size,
+        "source_mtime_ns": stat.st_mtime_ns,
+        "norm_version": NORM_VERSION,
+        "min_silence_ms": min_silence_ms,
+        "silence_threshold_db": silence_threshold_db,
+        "av_start_offset_sec": round(float(av_start_offset_sec), 6),
+    }
+
+
+def _load_or_detect_raw_clips(
+    video: Path,
+    work: Path,
+    audio: np.ndarray,
+    rms: np.ndarray,
+    *,
+    min_silence_ms: int,
+    silence_threshold_db: float | None,
+    non_speech_min_sec: float,
+    non_speech_min_db: float,
+    vad_threshold: float,
+    av_start_offset_sec: float,
+) -> list[AtomicClip]:
+    cache_path = work / "raw_clips.json"
+    key = _raw_clips_cache_key(
+        video,
+        min_silence_ms=min_silence_ms,
+        silence_threshold_db=silence_threshold_db,
+        av_start_offset_sec=av_start_offset_sec,
+    )
+    if cache_path.is_file():
+        try:
+            payload = json.loads(
+                cache_path.read_text(encoding="utf-8-sig")
+            )
+            raw = payload.get("clips") if isinstance(payload, dict) else None
+            if (
+                isinstance(payload, dict)
+                and isinstance(raw, list)
+                and all(payload.get(name) == value for name, value in key.items())
+            ):
+                return [
+                    AtomicClip.model_validate(item)
+                    for item in raw
+                ]
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+
+    clips = detect_atomic_clips(
+        audio,
+        rms,
+        min_silence_ms=min_silence_ms,
+        silence_threshold_db=silence_threshold_db,
+        non_speech_min_sec=non_speech_min_sec,
+        non_speech_min_db=non_speech_min_db,
+        vad_threshold=vad_threshold,
+        av_start_offset_sec=av_start_offset_sec,
+    )
+    _write_json(
+        cache_path,
+        {
+            **key,
+            "clips": [clip.model_dump(mode="json") for clip in clips],
+        },
+    )
+    return clips
+
+
+def _analyze_impl(
+    video_path: str,
+    work_dir: str,
+    language: str,
+    model_size: str,
+    force: bool,
+    initial_prompt: str = "",
+    glossary: list[str] | None = None,
+    topic: str = "",
+    asr_backend: AsrBackend = "faster_whisper",
+    min_silence_ms: int = 220,
+    silence_threshold_db: float | None = None,
+    non_speech_min_sec: float = 1.2,
+    non_speech_min_db: float = -24.0,
+    vad_threshold: float = 0.30,
+    progress_cb: ProgressCallback | None = None,
+    sample_only: bool = False,
+) -> dict[str, object]:
+    video = Path(video_path).resolve()
+    if not video.is_file():
+        raise FileNotFoundError(f"video not found: {video}")
+    work = Path(work_dir).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    glossary_terms = [term for term in (glossary or []) if term.strip()]
+    resolved_prompt = initial_prompt.strip()
+    hotwords_used = build_hotwords(glossary_terms, topic)
+    prompt_sha256 = hashlib.sha256(
+        f"{resolved_prompt}\0{hotwords_used or ''}".encode()
+    ).hexdigest()
+    _emit_progress(work, "analyze", 0, 3, progress_cb)
+    analysis_path = work / "analysis.json"
+
+    if sample_only:
+        assets = ensure_analysis_assets(video, work, force=force)
+        info = assets.media
+        audio = load_wav_16k_float32(assets.wav_path)
+        rms = np.load(assets.rms_path, allow_pickle=False)
+        av_offset = _av_start_offset_sec(info)
+        clips = _load_or_detect_raw_clips(
+            video,
+            work,
+            audio,
+            rms,
+            min_silence_ms=min_silence_ms,
+            silence_threshold_db=silence_threshold_db,
+            non_speech_min_sec=non_speech_min_sec,
+            non_speech_min_db=non_speech_min_db,
+            vad_threshold=vad_threshold,
+            av_start_offset_sec=av_offset,
+        )
+        sample = sample_clips_for_glossary(
+            clips,
+            audio,
+            language=language,
+            model_size=model_size,
+            asr_backend=asr_backend,
+        )
+        _emit_progress(work, "analyze", 3, 3, progress_cb)
+        return {
+            "ok": True,
+            "sample_only": True,
+            "cached": assets.cached,
+            "work_dir": str(work),
+            "analysis_json": str(assets.analysis_json),
+            "transcript_path": None,
+            "clips_path": None,
+            "duration_sec": info.duration_sec,
+            "detected_clip_count": len(clips),
+            "speech_clip_count": sum(
+                clip.kind == "speech" for clip in clips
+            ),
+            "av_start_offset_sec": av_offset,
+            "model_size": model_size,
+            "language": language,
+            "asr_backend": asr_backend,
+            **sample,
+        }
+
+    if not force and _manifest_matches(
+        work,
+        video,
+        language,
+        model_size,
+        min_silence_ms,
+        silence_threshold_db,
+        non_speech_min_sec,
+        non_speech_min_db,
+        vad_threshold,
+        resolved_prompt,
+        prompt_sha256,
+        NORM_VERSION,
+        asr_backend=asr_backend,
+        hotwords=hotwords_used,
+    ):
+        transcript = _load_transcript(work)
+        clips_payload = transcript.get("clips", [])
+        if not isinstance(clips_payload, list):
+            clips_payload = []
+        analysis_payload: dict[str, object] = {}
+        if analysis_path.is_file():
+            try:
+                loaded = json.loads(
+                    analysis_path.read_text(encoding="utf-8-sig")
+                )
+                if isinstance(loaded, dict):
+                    analysis_payload = loaded
+            except (OSError, json.JSONDecodeError):
+                analysis_payload = {}
+        device_used = str(
+            analysis_payload.get("device_used")
+            or transcript.get("device_used")
+            or transcript.get("device")
+            or ""
+        )
+        speech_count = sum(
+            item.get("kind", "speech") == "speech"
+            for item in clips_payload
+            if isinstance(item, dict)
+        )
+        _emit_progress(work, "analyze", 3, 3, progress_cb)
+        return {
+            "ok": True,
+            "cached": True,
+            "work_dir": str(work),
+            "analysis_json": str(analysis_path),
+            "clips_path": str(work / "clips.json"),
+            "clip_count": len(clips_payload),
+            "speech_clip_count": speech_count,
+            "non_speech_clip_count": len(clips_payload) - speech_count,
+            "model_size": model_size,
+            "model_used": str(
+                analysis_payload.get("model_used") or model_size
+            ),
+            "language": str(transcript.get("language") or language),
+            "device": device_used,
+            "device_used": device_used,
+            "device_requested": analysis_payload.get("device_requested"),
+            "cuda_fallback_reason": analysis_payload.get(
+                "cuda_fallback_reason"
+            ),
+            "asr_backend": transcript.get("asr_backend", asr_backend),
+            "min_silence_ms": min_silence_ms,
+            "silence_threshold_db": silence_threshold_db,
+            "non_speech_min_sec": non_speech_min_sec,
+            "non_speech_min_db": non_speech_min_db,
+            "vad_threshold": vad_threshold,
+            "editorial_counts": transcript.get("editorial_counts", {}),
+            "hotwords_used": transcript.get("hotwords_used"),
+            "initial_prompt": resolved_prompt,
+            "initial_prompt_used": resolved_prompt,
+            "prompt_sha256": prompt_sha256,
+            "norm_version": NORM_VERSION,
+            "input_lufs": float(
+                analysis_payload.get("input_lufs", 0.0) or 0.0
+            ),
+            "applied_gain_db": float(
+                analysis_payload.get("applied_gain_db", 0.0) or 0.0
+            ),
+            "output_lufs": float(
+                analysis_payload.get("output_lufs", 0.0) or 0.0
+            ),
+        }
+
+    assets = ensure_analysis_assets(video, work, force=force)
+    _emit_progress(work, "analyze", 1, 3, progress_cb)
+    info = assets.media
+    audio = load_wav_16k_float32(assets.wav_path)
+    rms = np.load(assets.rms_path, allow_pickle=False)
+    clips = _load_or_detect_raw_clips(
+        video,
+        work,
+        audio,
+        rms,
+        min_silence_ms=min_silence_ms,
+        silence_threshold_db=silence_threshold_db,
+        non_speech_min_sec=non_speech_min_sec,
+        non_speech_min_db=non_speech_min_db,
+        vad_threshold=vad_threshold,
+        av_start_offset_sec=_av_start_offset_sec(info),
+    )
+    transcription = transcribe_clips(
+        clips,
+        audio,
+        language=language,
+        model_size=model_size,
+        asr_backend=asr_backend,
+        glossary=glossary_terms,
+        topic=topic,
+        initial_prompt=resolved_prompt,
+    )
+    clips_out = transcription.clips
+    clips_payload = [
+        clip.model_dump(mode="json") for clip in clips_out
+    ]
+    speech_count = sum(clip.kind == "speech" for clip in clips_out)
+    editorial_counts = transcription.editorial_counts
+    transcript = {
+        "version": "3.3",
+        "clips": clips_payload,
+        "clip_count": len(clips_out),
+        "speech_clip_count": speech_count,
+        "non_speech_clip_count": len(clips_out) - speech_count,
+        "language": transcription.language,
+        "language_probability": transcription.language_probability,
+        "duration_sec": transcription.duration_sec,
+        "model_size": transcription.model_size,
+        "model_used": transcription.model_size,
+        "device": transcription.device_used,
+        "device_used": transcription.device_used,
+        "device_requested": transcription.device_requested,
+        "cuda_fallback_reason": transcription.cuda_fallback_reason,
+        "compute_type": transcription.compute_type,
+        "asr_backend": asr_backend,
+        "min_silence_ms": min_silence_ms,
+        "silence_threshold_db": silence_threshold_db,
+        "non_speech_min_sec": non_speech_min_sec,
+        "non_speech_min_db": non_speech_min_db,
+        "vad_threshold": vad_threshold,
+        "editorial_counts": editorial_counts,
+        "hotwords_used": hotwords_used,
+        "initial_prompt": resolved_prompt,
+        "prompt_sha256": prompt_sha256,
+        "norm_version": NORM_VERSION,
+        "input_lufs": assets.input_lufs,
+        "applied_gain_db": assets.applied_gain_db,
+        "output_lufs": assets.output_lufs,
+    }
+    _write_json(work / "transcript.json", transcript)
+    _write_json(
+        work / "clips.json",
+        {"version": "3.3", "clips": clips_payload},
+    )
+    _reset_read_state(work, transcript)
+    _emit_progress(work, "analyze", 3, 3, progress_cb)
+
+    analysis_payload = json.loads(
+        assets.analysis_json.read_text(encoding="utf-8-sig")
+    )
+    analysis_payload.update(
+        {
+            "version": __version__,
+            "model_size": transcription.model_size,
+            "model_used": transcription.model_size,
+            "device_used": transcription.device_used,
+            "device_requested": transcription.device_requested,
+            "cuda_fallback_reason": transcription.cuda_fallback_reason,
+            "compute_type": transcription.compute_type,
+            "clip_count": len(clips_out),
+            "speech_clip_count": speech_count,
+            "non_speech_clip_count": len(clips_out) - speech_count,
+            "language": transcription.language,
+            "editorial_counts": editorial_counts,
+            "min_silence_ms": min_silence_ms,
+            "silence_threshold_db": silence_threshold_db,
+            "non_speech_min_sec": non_speech_min_sec,
+            "non_speech_min_db": non_speech_min_db,
+            "vad_threshold": vad_threshold,
+            "asr_backend": asr_backend,
+            "hotwords_used": hotwords_used,
+            "initial_prompt": resolved_prompt,
+            "initial_prompt_used": resolved_prompt,
+            "prompt_sha256": prompt_sha256,
+            "norm_version": NORM_VERSION,
+            "input_lufs": assets.input_lufs,
+            "applied_gain_db": assets.applied_gain_db,
+            "output_lufs": assets.output_lufs,
+            "cache_hit": False,
+            "transcript_path": str(work / "transcript.json"),
+            "clips_path": str(work / "clips.json"),
+            "manifest_path": str(work / "manifest.json"),
+        }
+    )
+    _write_json(assets.analysis_json, analysis_payload)
+    _write_json(work / "analysis_cache.json", analysis_payload)
+
+    stat = video.stat()
+    _write_json(
+        work / "manifest.json",
+        {
+            "version": __version__,
+            "source_path": str(video),
+            "source_mtime_ns": stat.st_mtime_ns,
+            "source_size": stat.st_size,
+            "language": language,
+            "model_size": model_size,
+            "model_used": transcription.model_size,
+            "device": transcription.device_used,
+            "device_used": transcription.device_used,
+            "device_requested": transcription.device_requested,
+            "cuda_fallback_reason": transcription.cuda_fallback_reason,
+            "compute_type": transcription.compute_type,
+            "analysis_json": str(assets.analysis_json),
+            "min_silence_ms": min_silence_ms,
+            "silence_threshold_db": silence_threshold_db,
+            "non_speech_min_sec": non_speech_min_sec,
+            "non_speech_min_db": non_speech_min_db,
+            "vad_threshold": vad_threshold,
+            "asr_backend": asr_backend,
+            "hotwords_used": hotwords_used,
+            "initial_prompt": resolved_prompt,
+            "prompt_sha256": prompt_sha256,
+            "norm_version": NORM_VERSION,
+            "input_lufs": assets.input_lufs,
+            "applied_gain_db": assets.applied_gain_db,
+            "output_lufs": assets.output_lufs,
+            "clip_count": len(clips_out),
+            "speech_clip_count": speech_count,
+            "non_speech_clip_count": len(clips_out) - speech_count,
+            "editorial_counts": editorial_counts,
+        },
+    )
+
+    return {
+        "ok": True,
+        "cached": False,
+        "work_dir": str(work),
+        "analysis_json": str(assets.analysis_json),
+        "clips_path": str(work / "clips.json"),
+        "duration_sec": info.duration_sec,
+        "clip_count": len(clips_out),
+        "speech_clip_count": speech_count,
+        "non_speech_clip_count": len(clips_out) - speech_count,
+        "model_size": transcription.model_size,
+        "model_used": transcription.model_size,
+        "device": transcription.device_used,
+        "device_used": transcription.device_used,
+        "device_requested": transcription.device_requested,
+        "cuda_fallback_reason": transcription.cuda_fallback_reason,
+        "compute_type": transcription.compute_type,
+        "language": transcription.language,
+        "asr_backend": asr_backend,
+        "min_silence_ms": min_silence_ms,
+        "silence_threshold_db": silence_threshold_db,
+        "non_speech_min_sec": non_speech_min_sec,
+        "non_speech_min_db": non_speech_min_db,
+        "vad_threshold": vad_threshold,
+        "editorial_counts": editorial_counts,
+        "hotwords_used": hotwords_used,
+        "initial_prompt": resolved_prompt,
+        "initial_prompt_used": resolved_prompt,
+        "prompt_sha256": prompt_sha256,
+        "norm_version": NORM_VERSION,
+        "input_lufs": assets.input_lufs,
+        "applied_gain_db": assets.applied_gain_db,
+        "output_lufs": assets.output_lufs,
+    }
+
+
+def _compact_clip_words(clip: dict[str, object]) -> list[dict[str, object]]:
+    words = clip.get("words", [])
+    if not isinstance(words, list):
+        return []
+    compact: list[dict[str, object]] = []
+    for index, word in enumerate(words):
+        if not isinstance(word, dict):
+            continue
+        compact.append(
+            {
+                "index": word.get("index", index),
+                "word": word.get("text", ""),
+                "start_sec": int(word.get("start_sample", 0)) / SAMPLE_RATE,
+                "end_sec": int(word.get("end_sample", 0)) / SAMPLE_RATE,
+            }
+        )
+    return compact
+
+
+_NUMBERED_WORD_FLAGS = frozenset(
+    {"INTERNAL_RESTART", "INTERNAL_STUTTER", "RETAKE_CANDIDATE"}
+)
+_NUMBERED_WORDS_MAX = 80
+
+
+def _numbered_words(clip: dict[str, object]) -> str:
+    words = clip.get("words", [])
+    if not isinstance(words, list):
+        return ""
+    parts: list[str] = []
+    for position, word in enumerate(words):
+        if not isinstance(word, dict):
+            continue
+        text = str(word.get("text", "")).strip()
+        if not text:
+            continue
+        index = word.get("index", position)
+        if isinstance(index, bool) or not isinstance(index, int):
+            index = position
+        parts.append(f"{index}:{text}")
+        if len(parts) >= _NUMBERED_WORDS_MAX:
+            break
+    return " ".join(parts)
+
+
+def _transcript_impl(
+    work_dir: str,
+    offset: int,
+    limit: int,
+    include_words: bool = False,
+    overlap: int | None = None,
+) -> dict[str, object]:
+    if offset < 0:
+        raise ValueError("offset must be >= 0")
+    if not 1 <= limit <= 1000:
+        raise ValueError("limit must be in 1..1000")
+    if overlap is None:
+        overlap = min(5, max(0, limit - 1))
+    if overlap < 0 or overlap >= limit:
+        raise ValueError("overlap must be >= 0 and < limit")
+    work = Path(work_dir).resolve()
+    transcript = _load_transcript(work)
+    clips_payload = transcript.get("clips")
+    if isinstance(clips_payload, list):
+        total = len(clips_payload)
+        page = clips_payload[offset : offset + limit]
+        next_offset = (
+            max(offset + 1, offset + limit - overlap)
+            if offset + limit < total
+            else None
+        )
+        compact_clips: list[dict[str, object]] = []
+        filler_count = 0
+        for clip in page:
+            if not isinstance(clip, dict):
+                continue
+            flags = clip.get("flags", [])
+            if not isinstance(flags, list):
+                flags = []
+            if "FILLER" in flags:
+                filler_count += 1
+            start_sample = int(clip.get("start_sample", 0))
+            end_sample = int(clip.get("end_sample", start_sample))
+            words = clip.get("words", [])
+            if not isinstance(words, list):
+                words = []
+            compact_clip: dict[str, object] = {
+                "clip_id": clip.get("clip_id"),
+                "kind": clip.get("kind", "speech"),
+                "start_sec": round(start_sample / SAMPLE_RATE, 3),
+                "end_sec": round(end_sample / SAMPLE_RATE, 3),
+                "duration_sec": round(
+                    (end_sample - start_sample) / SAMPLE_RATE, 3
+                ),
+                "text": clip.get("text", ""),
+                "flags": flags,
+                "retake_group": clip.get("retake_group"),
+                "word_count": len(words),
+            }
+            if include_words:
+                compact_clip["words"] = _compact_clip_words(clip)
+            elif words and any(
+                flag in _NUMBERED_WORD_FLAGS for flag in flags
+            ):
+                numbered = _numbered_words(clip)
+                if numbered:
+                    compact_clip["numbered_words"] = numbered
+            compact_clips.append(compact_clip)
+        next_step = None
+        if filler_count:
+            next_step = (
+                f"Encontrados {filler_count} clipes [FILLER]. Por padrao "
+                "MANTENHA-OS; pergunte antes de descartar."
+            )
+        page_ids = [
+            int(item["clip_id"])
+            for item in compact_clips
+            if isinstance(item.get("clip_id"), int)
+            and not isinstance(item.get("clip_id"), bool)
+        ]
+        read_progress = _record_read_state(work, transcript, page_ids)
+        payload: dict[str, object] = {
+            "ok": True,
+            "time_unit": "seconds",
+            "sample_rate": SAMPLE_RATE,
+            "clips": compact_clips,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "next_offset": next_offset,
+            "filler_count": filler_count,
+            "read_progress": read_progress,
+            "next_step": next_step,
+        }
+        if offset == 0:
+            payload["editorial_counts"] = transcript.get(
+                "editorial_counts", {}
+            )
+            payload["hotwords_used"] = transcript.get("hotwords_used")
+        return payload
+
+    raise planner.PlannerError(
+        "transcript.json v3.3 requires clips; "
+        "rerun cut_analyze with force=True"
+    )
+
+
+def _validate_trim_word_proofs(trims: Sequence[ClipTrim]) -> None:
+    for trim in trims:
+        if (
+            trim.trim_start_at_word_index is not None
+            and not trim.expected_start_word
+        ):
+            raise ValueError(
+                "trim_clips require expected_start_word when "
+                "trim_start_at_word_index is set; read "
+                "cut_transcript(include_words=True) before trimming"
+            )
+        if (
+            trim.trim_end_before_word_index is not None
+            and not trim.expected_end_before_word
+        ):
+            raise ValueError(
+                "trim_clips require expected_end_before_word when "
+                "trim_end_before_word_index is set; read "
+                "cut_transcript(include_words=True) before trimming"
+            )
+        for excision in trim.excise_ranges:
+            if not excision.expected_start_word:
+                raise ValueError(
+                    "trim_clips excise_ranges require "
+                    "expected_start_word; read "
+                    "cut_transcript(include_words=True) before trimming"
+                )
+            if not excision.expected_end_before_word:
+                raise ValueError(
+                    "trim_clips excise_ranges require "
+                    "expected_end_before_word; read "
+                    "cut_transcript(include_words=True) before trimming"
+                )
+
+
+def _unconfirmed_verify_repetitions(
+    plan: CutPlan,
+) -> list[dict[str, object]]:
+    summary = plan.verify_summary
+    if summary is None:
+        return []
+    confirmed = set(plan.confirm_verify_clip_ids)
+    pending: list[dict[str, object]] = []
+    for item in summary.heard_repetitions:
+        if (
+            item.get("autocorrection") is True
+            and item.get("discard_range_suggestion")
+        ):
+            pending.append(item)
+            continue
+        clip_ids = item.get("clip_ids")
+        if not isinstance(clip_ids, list):
+            clip_ids = []
+        if not any(clip_id in confirmed for clip_id in clip_ids):
+            pending.append(item)
+    return pending
+
+
+def _verify_passed(plan: CutPlan) -> bool:
+    summary = plan.verify_summary
+    if (
+        summary is None
+        or summary.plan_signature != verify.compute_plan_signature(plan)
+    ):
+        return False
+    if summary.dead_silences_count or summary.dead_silences:
+        return False
+    return not _unconfirmed_verify_repetitions(plan)
+
+
+def _verify_gate_payload(plan: CutPlan) -> dict[str, object] | None:
+    summary = plan.verify_summary
+    if (
+        summary is None
+        or summary.plan_signature != verify.compute_plan_signature(plan)
+    ):
+        return {
+            "ok": False,
+            "error_code": "verify_not_run",
+            "fix_hint": _FIX_HINTS["verify_not_run"],
+        }
+    pending_repetitions = _unconfirmed_verify_repetitions(plan)
+    if summary.dead_silences_count or summary.dead_silences:
+        pending_dead = list(summary.dead_silences)
+    else:
+        pending_dead = []
+    if pending_dead or pending_repetitions:
+        return {
+            "ok": False,
+            "error_code": "verify_issues_pending",
+            "pending_dead_silences": pending_dead,
+            "pending_heard_repetitions": pending_repetitions,
+            "fix_hint": _FIX_HINTS["verify_issues_pending"],
+        }
+    return None
+
+
+def _plan_impl(
+    work_dir: str,
+    aggressiveness: Aggressiveness,
+    cut_mode: CutMode,
+    cut_offset_ms: int,
+    handle_check: bool,
+    max_pause_ms: int | None,
+    min_silence_ms: int | None,
+    pad_before_ms: int | None,
+    pad_after_ms: int | None,
+    auto_drop_hallucinations: bool,
+    auto_drop_retakes: bool,
+    dry_run: bool,
+    discard_ranges: list[dict[str, object]] | None = None,
+    discard_clip_ids: list[int] | None = None,
+    confirm_keep_clip_ids: list[int] | None = None,
+    update_mode: Literal["replace", "merge"] = "replace",
+    add_discard_clip_ids: list[int] | None = None,
+    remove_discard_clip_ids: list[int] | None = None,
+    add_confirm_keep_clip_ids: list[int] | None = None,
+    require_full_read: bool = False,
+    trim_clips: list[dict[str, object]] | None = None,
+    add_trim_clips: list[dict[str, object]] | None = None,
+    remove_trim_clip_ids: list[int] | None = None,
+    confirm_drop_clip_ids: list[int] | None = None,
+    add_confirm_drop_clip_ids: list[int] | None = None,
+    confirm_verify_clip_ids: list[int] | None = None,
+    add_confirm_verify_clip_ids: list[int] | None = None,
+    inspect_long_gaps: bool = True,
+    require_trim_words: bool = False,
+    verify_audio: bool = False,
+    verify_model_factory: Callable[..., object] | None = None,
+) -> dict[str, object]:
+    work = Path(work_dir).resolve()
+    if require_full_read and not dry_run:
+        blocked = _incomplete_read_payload(work)
+        if blocked is not None:
+            return blocked
+    ranges = (
+        None
+        if discard_ranges is None
+        else [DiscardRange.model_validate(item) for item in discard_ranges]
+    )
+    trim_models = (
+        None
+        if trim_clips is None
+        else [ClipTrim.model_validate(item) for item in trim_clips]
+    )
+    add_trim_models = [
+        ClipTrim.model_validate(item) for item in (add_trim_clips or [])
+    ]
+    if require_trim_words:
+        _validate_trim_word_proofs(
+            [*(trim_models or []), *add_trim_models]
+        )
+    plan = planner.build_cut_plan(
+        work,
+        discard_ranges=ranges,
+        aggressiveness=aggressiveness,
+        cut_mode=cut_mode,
+        cut_offset_ms=cut_offset_ms,
+        handle_check=handle_check,
+        max_pause_ms=max_pause_ms,
+        min_silence_ms=min_silence_ms,
+        pad_before_ms=pad_before_ms,
+        pad_after_ms=pad_after_ms,
+        auto_drop_hallucinations=auto_drop_hallucinations,
+        auto_drop_retakes=auto_drop_retakes,
+        discard_clip_ids=discard_clip_ids,
+        confirm_keep_clip_ids=confirm_keep_clip_ids,
+        update_mode=update_mode,
+        add_discard_clip_ids=add_discard_clip_ids or [],
+        remove_discard_clip_ids=remove_discard_clip_ids or [],
+        add_confirm_keep_clip_ids=add_confirm_keep_clip_ids or [],
+        confirm_drop_clip_ids=confirm_drop_clip_ids,
+        add_confirm_drop_clip_ids=add_confirm_drop_clip_ids or [],
+        confirm_verify_clip_ids=confirm_verify_clip_ids,
+        add_confirm_verify_clip_ids=add_confirm_verify_clip_ids or [],
+        inspect_long_gaps=inspect_long_gaps,
+        dry_run=dry_run,
+        trim_clips=trim_models,
+        add_trim_clips=add_trim_models,
+        remove_trim_clip_ids=remove_trim_clip_ids or [],
+        verify_audio=verify_audio,
+        verify_model_factory=verify_model_factory,
+    )
+    next_steps: list[str] = []
+    if not plan.repetition_gate_passed:
+        next_steps.append(
+            "Revise residual_repetitions e rode cut_plan novamente "
+            "descartando os IDs repetidos, ajustando confirm_keep_clip_ids "
+            "ou trim_clips antes do cut_export."
+        )
+    if plan.review_flags:
+        next_steps.append(
+            "Leia dropped_clips_diff.md e review_flags antes do export."
+        )
+    if plan.destructive_drop_warnings:
+        next_steps.append(
+            "Confirme os clipes únicos em confirm_drop_clip_ids ou "
+            "restaure-os com remove_discard_clip_ids antes do cut_export."
+        )
+    if plan.broken_continuity_warnings:
+        next_steps.append(
+            "Leia ## Continuidade Suspeita no review_script.md."
+        )
+    if plan.destructive_drop_warnings:
+        status = "needs_confirmation"
+    elif plan.repetition_gate_passed and next_steps:
+        status = "needs_review"
+    elif plan.repetition_gate_passed:
+        status = "ok"
+    else:
+        status = "needs_cleanup"
+    return {
+        "ok": True,
+        "dry_run": dry_run,
+        "profile_used": plan.aggressiveness,
+        "verify_summary": (
+            plan.verify_summary.model_dump(mode="json")
+            if plan.verify_summary is not None
+            else None
+        ),
+        "verify_passed": _verify_passed(plan),
+        "plan_path": None if dry_run else str(work / "cut_plan.json"),
+        "audit_path": None if dry_run else str(work / "cut_audit.md"),
+        "review_script_path": (
+            None if dry_run else str(work / "review_script.md")
+        ),
+        "csv_path": None if dry_run else str(work / "cut_plan.csv"),
+        "edited_transcript_path": (
+            str((work / "edited_transcript.json").resolve())
+            if (work / "edited_transcript.json").is_file()
+            else None
+        ),
+        "segment_count": len(plan.segments),
+        "edited_duration_sec": plan.edited_duration_sec,
+        "expected_frames": plan.segments[-1].timeline_out_frame,
+        "cut_mode": plan.cut_mode,
+        "aggressiveness": plan.aggressiveness,
+        "stats": plan.stats.model_dump(),
+        "repetition_gate_passed": plan.repetition_gate_passed,
+        "residual_repetitions": [
+            item.model_dump(mode="json") for item in plan.residual_repetitions
+        ],
+        "dropped_clip_ids": plan.dropped_clip_ids,
+        "aligned_clip_ids": plan.aligned_clip_ids,
+        "aligner_error": plan.aligner_error,
+        "confirmed_keep_clip_ids": plan.confirmed_keep_clip_ids,
+        "confirm_drop_clip_ids": plan.confirm_drop_clip_ids,
+        "confirm_verify_clip_ids": plan.confirm_verify_clip_ids,
+        "destructive_drop_warnings": [
+            item.model_dump(mode="json")
+            for item in plan.destructive_drop_warnings
+        ],
+        "broken_continuity_warnings": [
+            item.model_dump(mode="json")
+            for item in plan.broken_continuity_warnings
+        ],
+        "review_flags": [
+            item.model_dump(mode="json") for item in plan.review_flags
+        ],
+        "dropped_clips_diff_path": (
+            None
+            if dry_run
+            else str(work / "dropped_clips_diff.md")
+        ),
+        "risky_cuts_count": len(plan.risky_cuts),
+        "risky_cuts": [
+            item.model_dump(mode="json") for item in plan.risky_cuts
+        ],
+        "applied_trims": [
+            item.model_dump(mode="json") for item in plan.applied_trims
+        ],
+        "reverted_trims": plan.reverted_trims,
+        "long_silent_gaps": [
+            item.model_dump(mode="json")
+            for item in plan.long_silent_gaps
+        ],
+        "retake_issues_count": len(plan.residual_repetitions),
+        "offset_status": plan.offset_status,
+        "status": status,
+        "next_step": " ".join(next_steps) if next_steps else None,
+    }
+
+
+def _load_plan(work: Path) -> CutPlan:
+    plan_path = work / "cut_plan.json"
+    if not plan_path.is_file():
+        raise FileNotFoundError(
+            f"cut_plan.json not found in {work}; run cut_plan first"
+        )
+    return CutPlan.model_validate_json(
+        plan_path.read_text(encoding="utf-8-sig")
+    )
+
+
+def _target_fps(
+    plan: CutPlan,
+    target: ExportTarget,
+    preview_fps: int,
+) -> float:
+    if target == "preview":
+        return float(preview_fps)
+    return plan.media.fps_num / plan.media.fps_den
+
+
+def _expected_target_frames(
+    plan: CutPlan,
+    target: ExportTarget,
+    preview_fps: int,
+) -> int:
+    return sum(render._frame_counts(plan, _target_fps(plan, target, preview_fps)))
+
+
+def _export_error_payload(target: str, exc: Exception) -> dict[str, object]:
+    if isinstance(exc, recut.RecutError):
+        code = exc.code or "recut_error"
+    elif isinstance(exc, MediaError):
+        code = exc.code or "media_error"
+    elif isinstance(exc, (ValueError, TypeError)):
+        code = "validation_error"
+    else:
+        code = "internal_error"
+    payload: dict[str, object] = {
+        "target": target,
+        "ok": False,
+        "valid": False,
+        "error_code": code,
+        "error": f"{type(exc).__name__}: {exc}",
+        "fix_hint": _FIX_HINTS.get(code, _FIX_HINTS["internal_error"]),
+    }
+    if isinstance(exc, recut.RecutError):
+        payload["fix_hint"] = exc.fix_hint or payload["fix_hint"]
+        if exc.details:
+            payload["details"] = exc.details
+    if isinstance(exc, MediaError):
+        for key in ("stage", "command_preview", "stderr_tail", "exit_code"):
+            value = getattr(exc, key, None)
+            if value:
+                payload[key] = value
+    return payload
+
+
+_PREFIX_OUTPUT_NAMES: dict[ExportTarget, str] = {
+    "preview": "preview.mp4",
+    "final": "final.mp4",
+    "resolve": "resolve.fcpxml",
+    "premiere": "premiere.xml",
+    "kdenlive": "kdenlive.kdenlive",
+    "recut": "decupado_recut.recutproj",
+}
+_DEFAULT_OUTPUT_SUFFIXES: dict[ExportTarget, str] = {
+    "preview": "_preview.mp4",
+    "final": "_final.mp4",
+    "resolve": "_resolve.fcpxml",
+    "premiere": "_premiere.xml",
+    "kdenlive": "_kdenlive.kdenlive",
+    "recut": ".recutproj",
+}
+_TARGET_EXTENSIONS: dict[ExportTarget, str] = {
+    "preview": ".mp4",
+    "final": ".mp4",
+    "resolve": ".fcpxml",
+    "premiere": ".xml",
+    "kdenlive": ".kdenlive",
+    "recut": ".recutproj",
+}
+
+
+def _resolve_output_name(
+    target: ExportTarget,
+    output_names: dict[str, str] | None,
+    filename_prefix: str,
+    stem: str,
+) -> str:
+    if filename_prefix:
+        if (
+            Path(filename_prefix).name != filename_prefix
+            or "/" in filename_prefix
+            or "\\" in filename_prefix
+        ):
+            raise ValueError("filename_prefix must be a simple file prefix")
+    if output_names and target in output_names:
+        name = output_names[target]
+    elif filename_prefix:
+        # A prefix replaces the video stem, preserving the v1.3+ override.
+        name = f"{filename_prefix}{_PREFIX_OUTPUT_NAMES[target]}"
+    else:
+        name = f"{stem}{_DEFAULT_OUTPUT_SUFFIXES[target]}"
+    candidate = Path(name)
+    if (
+        not name
+        or candidate.is_absolute()
+        or candidate.name != name
+        or ".." in candidate.parts
+        or "\\" in name
+    ):
+        raise ValueError(f"invalid output name for {target}: {name!r}")
+    if output_names and target in output_names and filename_prefix:
+        name = f"{filename_prefix}{name}"
+    if not Path(name).suffix:
+        name = f"{name}{_TARGET_EXTENSIONS[target]}"
+    return name
+
+
+def _resolve_output_path(
+    output: Path,
+    target: ExportTarget,
+    output_names: dict[str, str] | None,
+    filename_prefix: str,
+    stem: str,
+) -> Path:
+    return output / _resolve_output_name(
+        target, output_names, filename_prefix, stem
+    )
+
+
+def _resolve_recut_path(
+    plan: CutPlan,
+    output_names: dict[str, str] | None,
+    filename_prefix: str,
+    source_path_override: Path | None = None,
+) -> Path:
+    source = (
+        source_path_override
+        if source_path_override is not None
+        else Path(plan.source_path)
+    )
+    name = _resolve_output_name(
+        "recut",
+        output_names,
+        filename_prefix,
+        source.stem,
+    )
+    source_dir = Path(source).expanduser().resolve().parent
+    return source_dir / name
+
+
+def _resolve_recut_source(plan: CutPlan, work: Path) -> Path | None:
+    for raw in (plan.media.path, plan.source_path):
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = work / candidate
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
+def _bridge_export_artifacts(
+    work: Path,
+    output: Path,
+    plan: CutPlan,
+    outputs: Sequence[dict[str, object]],
+) -> dict[str, str]:
+    work_transcript = work / "edited_transcript.json"
+    result = {
+        "edited_transcript_path": "",
+        "job_state_path": "",
+    }
+    if not work_transcript.is_file():
+        return result
+    primary = next(
+        (
+            item
+            for item in outputs
+            if item.get("target") == "final"
+            and item.get("valid") is True
+            and item.get("path")
+        ),
+        None,
+    )
+    if primary is None:
+        primary = next(
+            (
+                item
+                for item in outputs
+                if item.get("target") == "preview"
+                and item.get("valid") is True
+                and item.get("path")
+            ),
+            None,
+        )
+    if primary is None:
+        result["edited_transcript_path"] = str(
+            work_transcript.resolve()
+        )
+        return result
+    primary_path = Path(str(primary["path"])).resolve()
+    transcript = read_json_model(work_transcript, EditedTranscript)
+    transcript = transcript.model_copy(
+        update={"edited_video": str(primary_path)}
+    )
+    write_json_atomic(work_transcript, transcript)
+    out_transcript = (
+        output / f"{primary_path.stem}_edited_transcript.json"
+    )
+    write_json_atomic(out_transcript, transcript)
+    job_path = output / f"{primary_path.stem}_job_state.json"
+    job = JobState(
+        job_id=work.name or "job",
+        project_dir=str(work),
+        source_video=str(Path(plan.source_path).resolve()),
+        base_video=str(primary_path),
+        edited_transcript_path=str(out_transcript.resolve()),
+        completed_stages=["cut"],
+    )
+    write_json_atomic(job_path, job)
+    write_json_atomic(work / "job_state.json", job)
+    result["edited_transcript_path"] = str(out_transcript.resolve())
+    result["job_state_path"] = str(job_path.resolve())
+    return result
+
+
+def _export_impl(
+    work_dir: str,
+    output_dir: str,
+    targets: list[ExportTarget] | None,
+    dry_run: bool = False,
+    *,
+    preview_height: int = 480,
+    preview_fps: int = 30,
+    preview_preset: str = "p1",
+    preview_cq: int = 28,
+    normalize_preview_audio: bool = False,
+    cleanup_temp: bool = True,
+    output_names: dict[str, str] | None = None,
+    filename_prefix: str = "",
+    auto_suffix_if_locked: bool = True,
+    require_verify: bool = False,
+    progress_cb: ProgressCallback | None = None,
+) -> dict[str, object]:
+    work = Path(work_dir).resolve()
+    plan = _load_plan(work)
+    stem = Path(plan.source_path).stem
+    if not plan.repetition_gate_passed:
+        return {
+            "ok": False,
+            "error_code": "repetition_gate_blocked",
+            "residual_repetitions": [
+                item.model_dump(mode="json")
+                for item in plan.residual_repetitions
+            ],
+            "fix_hint": "Resolva as repeticoes residuais com cut_plan "
+            "(discard_clip_ids ou trim_clips) antes de exportar.",
+        }
+    if plan.destructive_drop_warnings:
+        return {
+            "ok": False,
+            "error_code": "destructive_drop_unconfirmed",
+            "destructive_drop_warnings": [
+                item.model_dump(mode="json")
+                for item in plan.destructive_drop_warnings
+            ],
+            "fix_hint": _FIX_HINTS["destructive_drop_unconfirmed"],
+        }
+    if require_verify and not dry_run:
+        verify_gate = _verify_gate_payload(plan)
+        if verify_gate is not None:
+            return verify_gate
+    if not 1 <= preview_fps <= 120:
+        raise ValueError("preview_fps must be in 1..120")
+    selected = list(dict.fromkeys(targets or EXPORT_TARGETS))
+    unknown = set(selected).difference(EXPORT_TARGETS)
+    if unknown:
+        raise ValueError(f"unknown export targets: {sorted(unknown)}")
+
+    if dry_run:
+        outputs: list[dict[str, object]] = []
+        for target in selected:
+            if target in ("preview", "final"):
+                outputs.append(
+                    {
+                        "target": target,
+                        "expected_duration_sec": plan.edited_duration_sec,
+                        "expected_frames": _expected_target_frames(
+                            plan, target, preview_fps
+                        ),
+                    }
+                )
+            elif target == "recut":
+                outputs.append(
+                    {
+                        "target": "recut",
+                        "expected_clips": len(plan.segments),
+                        "expected_removed": len(
+                            recut._source_removed_ranges(plan)
+                        ),
+                        "expected_asset": Path(plan.source_path).name,
+                        "project_dir": str(
+                            Path(plan.source_path).resolve().parent
+                        ),
+                        "recut_saved_beside_source": True,
+                    }
+                )
+            else:
+                outputs.append(
+                    {
+                        "target": target,
+                        "expected_clips": len(plan.segments),
+                    }
+                )
+        return {
+            "ok": True,
+            "dry_run": True,
+            "outputs": outputs,
+            "confirm_verify_clip_ids": plan.confirm_verify_clip_ids,
+            "confirmed_keep_clip_ids": plan.confirmed_keep_clip_ids,
+        }
+
+    output = Path(output_dir).resolve() if output_dir else work / "exports"
+    output.mkdir(parents=True, exist_ok=True)
+    outputs: list[dict[str, object]] = []
+
+    def emit(stage: str, current: int, total: int) -> None:
+        _write_progress(work, stage, current, total)
+        if progress_cb is not None:
+            progress_cb(stage, current, total)
+
+    emit("export", 0, len(selected))
+
+    for index, target in enumerate(selected, start=1):
+        try:
+            if target in ("preview", "final"):
+                path = _resolve_output_path(
+                    output,
+                    target,
+                    output_names,
+                    filename_prefix,
+                    stem,
+                )
+                render_stats: dict[str, object] = {}
+                render_work = work / "_render" / f"{target}_{stem}"
+                render_work.mkdir(parents=True, exist_ok=True)
+                path = render.render_mp4(
+                    plan,
+                    path,
+                    mode=target,
+                    work_dir=render_work,
+                    preview_height=preview_height,
+                    preview_fps=preview_fps,
+                    preview_preset=preview_preset,
+                    preview_cq=preview_cq,
+                    normalize_preview_audio=normalize_preview_audio,
+                    preview_gain_db=(
+                        plan.media.applied_gain_db
+                        if target == "preview"
+                        and not normalize_preview_audio
+                        else 0.0
+                    ),
+                    cleanup_temp=cleanup_temp,
+                    auto_suffix_if_locked=auto_suffix_if_locked,
+                    progress=(
+                        lambda stage, current, total, target_name=target: (
+                            emit(
+                                f"{target_name}:{stage}",
+                                current,
+                                total,
+                            )
+                        )
+                    ),
+                    stats=render_stats,
+                )
+                info = probe_media(path)
+                stream = render.probe_stream_info(path)
+                target_fps = _target_fps(plan, target, preview_fps)
+                expected_frames = int(
+                    render_stats.get(
+                        "expected_frames",
+                        _expected_target_frames(plan, target, preview_fps),
+                    )
+                )
+                checks = {
+                    "duration": abs(
+                        stream.video_duration - plan.edited_duration_sec
+                    )
+                    <= max(2.0 / target_fps, 0.08),
+                    "frames": abs(stream.nb_frames - expected_frames) <= 1,
+                    "av_sync": abs(
+                        stream.audio_duration - stream.video_duration
+                    )
+                    <= 0.08,
+                    "resolution": stream.height
+                    == (
+                        preview_height
+                        if target == "preview"
+                        else plan.media.height
+                    ),
+                }
+                outputs.append(
+                    {
+                        "target": target,
+                        "path": str(path),
+                        "ok": all(checks.values()),
+                        "valid": all(checks.values()),
+                        "validation": checks,
+                        "expected_frames": expected_frames,
+                        "total_blocks": render_stats.get("total_blocks"),
+                        "reused_blocks": render_stats.get("reused_blocks"),
+                        "duration_sec": info.duration_sec,
+                        "video_duration_sec": stream.video_duration,
+                        "audio_duration_sec": stream.audio_duration,
+                        "nb_frames": stream.nb_frames,
+                        "width": stream.width,
+                        "height": stream.height,
+                        "dimensions": f"{stream.width}x{stream.height}",
+                        "integrated_lufs": stream.integrated_lufs,
+                        "true_peak": stream.true_peak,
+                        "warning": render_stats.get("warning"),
+                    }
+                )
+                emit("export", index, len(selected))
+                continue
+
+            if target == "recut":
+                source_override = _resolve_recut_source(plan, work)
+                path = _resolve_recut_path(
+                    plan,
+                    output_names,
+                    filename_prefix,
+                    source_override,
+                )
+                path = recut.export_recut_project(
+                    plan,
+                    path,
+                    source_path_override=source_override,
+                    auto_suffix_if_locked=auto_suffix_if_locked,
+                )
+                validation_payload = recut.validate_recut_file(path)
+                if not validation_payload.get("ok"):
+                    raise recut.RecutError(
+                        str(
+                            validation_payload.get(
+                                "error", "recut validation failed"
+                            )
+                        ),
+                        code=str(
+                            validation_payload.get(
+                                "error_code",
+                                "recut_validation_failed",
+                            )
+                        ),
+                        details=(
+                            validation_payload.get("details")
+                            if isinstance(
+                                validation_payload.get("details"), dict
+                            )
+                            else {}
+                        ),
+                    )
+                notes: list[str] = []
+                if path.parent != output:
+                    notes.append(
+                        "recutproj gravado ao lado do video original; "
+                        "assetPath absoluto nativo"
+                    )
+                if plan.cut_mode != "hard":
+                    notes.append(
+                        "Recut manualSilence usa a grade de video; offsets "
+                        "J/L ficam preservados em Resolve/Premiere/Kdenlive/MP4"
+                    )
+                recut_output: dict[str, object] = {
+                    **validation_payload,
+                    "target": "recut",
+                    "ok": True,
+                    "valid": True,
+                    "path": str(path),
+                    "asset_reference": "absolute",
+                    "asset_label": Path(
+                        str(validation_payload["asset"])
+                    ).name,
+                    "requested_output_dir": str(output),
+                    "recut_saved_beside_source": True,
+                }
+                if notes:
+                    recut_output["note"] = " ".join(notes)
+                outputs.append(recut_output)
+                emit("export", index, len(selected))
+                continue
+
+            if target == "resolve":
+                path = _resolve_output_path(
+                    output, "resolve", output_names, filename_prefix, stem
+                )
+                nle.write_resolve(plan, path)
+                kind = "resolve"
+            elif target == "premiere":
+                path = _resolve_output_path(
+                    output, "premiere", output_names, filename_prefix, stem
+                )
+                nle.write_premiere(plan, path)
+                kind = "premiere"
+            else:
+                path = _resolve_output_path(
+                    output, "kdenlive", output_names, filename_prefix, stem
+                )
+                nle.write_kdenlive(plan, path)
+                kind = "kdenlive"
+
+            validation = nle.validate_nle_file(
+                path,
+                kind,  # type: ignore[arg-type]
+                expected_clips=len(plan.segments),
+                expect_audio_offset=(
+                    True if plan.stats.applied_offsets_count > 0 else None
+                ),
+            )
+            validation_payload = asdict(validation)
+            outputs.append(
+                {
+                    "target": target,
+                    "path": str(path),
+                    "ok": bool(validation_payload.get("ok")),
+                    "valid": bool(validation_payload.get("ok")),
+                    **validation_payload,
+                }
+            )
+        except Exception as exc:
+            outputs.append(_export_error_payload(target, exc))
+        emit("export", index, len(selected))
+
+    emit("export", len(selected), len(selected))
+    bridge = _bridge_export_artifacts(
+        work,
+        output,
+        plan,
+        outputs,
+    )
+    return {
+        "ok": all(bool(item.get("valid")) for item in outputs),
+        "outputs": outputs,
+        "confirm_verify_clip_ids": plan.confirm_verify_clip_ids,
+        "confirmed_keep_clip_ids": plan.confirmed_keep_clip_ids,
+        **bridge,
+    }
+
+
+def _executable_version(executable: str) -> str:
+    completed = run_ffmpeg_safe(
+        [executable, "-version"],
+        timeout=15,
+        stage="version",
+    )
+    first_line = (completed.stdout or "").splitlines()
+    return first_line[0] if first_line else ""
+
+
+def _code_mtime() -> str:
+    source_dir = Path(__file__).resolve().parent
+    mtimes = [
+        path.stat().st_mtime
+        for path in source_dir.glob("*.py")
+        if path.is_file()
+    ]
+    if not mtimes:
+        return ""
+    return datetime.fromtimestamp(max(mtimes), UTC).isoformat()
+
+
+def _rms_db_from_audio(audio_16k: np.ndarray) -> np.ndarray:
+    audio = np.asarray(audio_16k, dtype=np.float64)
+    frame = 160
+    usable = (audio.size // frame) * frame
+    if usable == 0:
+        return np.empty(0, dtype=np.float64)
+    frames = audio[:usable].reshape(-1, frame)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    db = 20.0 * np.log10(np.maximum(rms, 1e-9))
+    return np.maximum(db, -80.0)
+
+
+def _health_vad_audio(
+    ffmpeg: str,
+    temp_dir: Path,
+) -> tuple[np.ndarray, str]:
+    audio_path = temp_dir / "health_vad.wav"
+    try:
+        run_ffmpeg_safe(
+            [
+                ffmpeg,
+                "-f",
+                "lavfi",
+                "-i",
+                "flite=text='teste de audio para validacao':voice=slt",
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                "-y",
+                str(audio_path),
+            ],
+            timeout=15,
+            stage="health_vad",
+        )
+        if audio_path.is_file() and audio_path.stat().st_size > 44:
+            audio = load_wav_16k_float32(audio_path)
+            if audio.size and float(np.max(np.abs(audio))) > 1e-6:
+                return audio, "flite"
+    except Exception:
+        pass
+
+    sample_rate = 16000
+    duration = 1.5
+    times = np.arange(int(sample_rate * duration)) / sample_rate
+    carrier = (
+        0.12 * np.sin(2.0 * np.pi * 440.0 * times)
+        + 0.06 * np.sin(2.0 * np.pi * 880.0 * times)
+    )
+    envelope = 0.5 * (1.0 - np.cos(2.0 * np.pi * 4.0 * times))
+    audio = (carrier * (0.2 + 0.8 * envelope)).astype(np.float32)
+    return audio, "modulated_tone"
+
+
+def _health_impl(
+    work_dir: str = "",
+    *,
+    probe_aligner: bool = True,
+) -> dict[str, object]:
+    aligner_payload = aligner.aligner_status()
+    probe: dict[str, object] | None = None
+    if probe_aligner:
+        probe = aligner.probe_aligner()
+        aligner_payload["probe"] = probe
+        aligner_payload["forward_ok"] = bool(probe.get("ok"))
+    else:
+        aligner_payload["probe"] = {
+            "attempted": False,
+            "ok": None,
+            "reason": "disabled",
+        }
+    result: dict[str, object] = {
+        "ok": True,
+        "python": platform.python_version(),
+        "package_version": __version__,
+        "code_mtime": _code_mtime(),
+        "cuda": detect_cuda_available(),
+        "aligner": aligner_payload,
+    }
+    if (
+        probe is not None
+        and aligner_payload.get("ok")
+        and not probe.get("ok")
+    ):
+        result["ok"] = False
+        result["error_code"] = "aligner_probe_failed"
+        result["error"] = str(
+            probe.get("error") or "aligner probe failed"
+        )
+        result["fix_hint"] = _FIX_HINTS["aligner_probe_failed"]
+    temp_root: Path | None = None
+    temporary_dir: Path | None = None
+    try:
+        if work_dir:
+            work = Path(work_dir).resolve()
+            work.mkdir(parents=True, exist_ok=True)
+            probe_file = work / ".vf_cut_health.tmp"
+            probe_file.write_text("ok", encoding="utf-8")
+            probe_file.unlink(missing_ok=True)
+            result["work_dir"] = str(work)
+            result["work_dir_writable"] = True
+            temp_root = work
+            result["free_disk_mb"] = round(
+                shutil.disk_usage(work).free / (1024 * 1024), 1
+            )
+        else:
+            temp_root = Path(tempfile.mkdtemp(prefix="vf-cut-health-"))
+            result["free_disk_mb"] = round(
+                shutil.disk_usage(temp_root).free / (1024 * 1024), 1
+            )
+
+        ffmpeg = find_ffmpeg()
+        result["ffmpeg"] = {
+            "path": ffmpeg,
+            "version": _executable_version(ffmpeg),
+        }
+        ffprobe = find_ffprobe()
+        result["ffprobe"] = {
+            "path": ffprobe,
+            "version": _executable_version(ffprobe),
+        }
+        probe = probe_nvenc()
+        result["nvenc"] = {
+            "available": probe.available,
+            "encoder": probe.encoder,
+            "aq": probe.aq,
+            "reason": probe.reason,
+        }
+        temporary_dir = Path(
+            tempfile.mkdtemp(prefix="vf-cut-health-", dir=temp_root)
+        )
+        vad_status: dict[str, object] = {"ok": False}
+        try:
+            vad_audio, vad_source = _health_vad_audio(
+                ffmpeg,
+                temporary_dir,
+            )
+            rms = _rms_db_from_audio(vad_audio)
+            started = time.perf_counter()
+            vad_clips = detect_atomic_clips(
+                vad_audio,
+                rms,
+                min_silence_ms=300,
+            )
+            inference_ms = (time.perf_counter() - started) * 1000.0
+            active_frames = sum(
+                max(0, clip.end_sample - clip.start_sample)
+                // (SAMPLE_RATE // 100)
+                for clip in vad_clips
+            )
+            vad_status = {
+                "ok": True,
+                "clip_count": len(vad_clips),
+                "checked_non_empty": True,
+                "inference_ms": round(inference_ms, 3),
+                "active_frames": active_frames,
+                "source": vad_source,
+            }
+        except Exception as exc:
+            vad_status = {
+                "ok": False,
+                "checked_non_empty": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        result["vad"] = vad_status
+        result["vad_ok"] = bool(vad_status["ok"])
+
+        sample = temporary_dir / "health.mp4"
+        started = time.perf_counter()
+        run_ffmpeg_safe(
+            [
+                ffmpeg,
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=160x90:d=0.5",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo:d=0.5",
+                "-shortest",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-y",
+                str(sample),
+            ],
+            timeout=15,
+            stage="health_encode",
+        )
+        elapsed = time.perf_counter() - started
+        if not sample.is_file() or sample.stat().st_size <= 0:
+            raise MediaError(
+                "synthetic encode produced no output",
+                code="media_error",
+                stage="health_encode",
+            )
+        result["ffmpeg_probe_ok"] = True
+        result["synthetic_encode_sec"] = round(elapsed, 3)
+        result["synthetic_encode_bytes"] = sample.stat().st_size
+    except Exception as exc:
+        result["ok"] = False
+        result["ffmpeg_probe_ok"] = False
+        if isinstance(exc, MediaError):
+            result["error_code"] = exc.code
+            result["error"] = str(exc)
+            result["stage"] = exc.stage
+            if exc.stderr_tail:
+                result["stderr_tail"] = exc.stderr_tail
+            if exc.command_preview:
+                result["command_preview"] = exc.command_preview
+        else:
+            result["error_code"] = "internal_error"
+            result["error"] = f"{type(exc).__name__}: {exc}"
+        result["fix_hint"] = _FIX_HINTS.get(
+            str(result.get("error_code")),
+            _FIX_HINTS["internal_error"],
+        )
+    finally:
+        if temporary_dir is not None:
+            shutil.rmtree(temporary_dir, ignore_errors=True)
+        if temp_root is not None and not work_dir:
+            shutil.rmtree(temp_root, ignore_errors=True)
+    return result
+
+
+def run_self_check() -> dict[str, object]:
+    result: dict[str, object] = {
+        "ok": True,
+        "python": platform.python_version(),
+        "package_version": __version__,
+        "code_mtime": _code_mtime(),
+        "cuda": detect_cuda_available(),
+        "aligner": aligner.aligner_status(),
+    }
+    try:
+        ffmpeg = find_ffmpeg()
+        result["ffmpeg"] = {
+            "path": ffmpeg,
+            "version": _executable_version(ffmpeg),
+        }
+    except Exception as exc:
+        result["ok"] = False
+        result["ffmpeg"] = {"error": str(exc)}
+
+    try:
+        ffprobe = find_ffprobe()
+        result["ffprobe"] = {
+            "path": ffprobe,
+            "version": _executable_version(ffprobe),
+        }
+    except Exception as exc:
+        result["ok"] = False
+        result["ffprobe"] = {"error": str(exc)}
+
+    try:
+        probe = probe_nvenc()
+        result["nvenc"] = {
+            "available": probe.available,
+            "encoder": probe.encoder,
+            "aq": probe.aq,
+            "reason": probe.reason,
+        }
+    except Exception as exc:
+        result["ok"] = False
+        result["nvenc"] = {"error": str(exc)}
+
+    return result
+
+
+@mcp.tool
+@tool_guard
+async def cut_analyze(
+    video_path: str,
+    work_dir: str,
+    language: str = "pt",
+    model_size: str = "large-v3",
+    force: bool = False,
+    initial_prompt: str = "",
+    glossary: list[str] | None = None,
+    topic: str = "",
+    asr_backend: AsrBackend = "faster_whisper",
+    min_silence_ms: int = 220,
+    silence_threshold_db: float | None = None,
+    non_speech_min_sec: float = 1.2,
+    non_speech_min_db: float = -24.0,
+    vad_threshold: float = 0.30,
+    sample_only: bool = False,
+    ctx: Context | None = None,
+) -> dict[str, object]:
+    """Extract media, detect atomic clips and transcribe only speech."""
+    return await _run_with_progress(
+        ctx,
+        _analyze_impl,
+        video_path,
+        work_dir,
+        language,
+        model_size,
+        force,
+        initial_prompt,
+        glossary=glossary,
+        topic=topic,
+        asr_backend=asr_backend,
+        min_silence_ms=min_silence_ms,
+        silence_threshold_db=silence_threshold_db,
+        non_speech_min_sec=non_speech_min_sec,
+        non_speech_min_db=non_speech_min_db,
+        vad_threshold=vad_threshold,
+        sample_only=sample_only,
+    )
+
+
+@mcp.tool
+@tool_guard
+def cut_transcript(
+    work_dir: str,
+    offset: int = 0,
+    limit: int = 40,
+    include_words: bool = False,
+    overlap: int = 5,
+) -> dict[str, object]:
+    """Return a compact transcript with 40-clip pages by default."""
+    effective_overlap = min(overlap, max(0, limit - 1))
+    return _transcript_impl(
+        work_dir, offset, limit, include_words, effective_overlap
+    )
+
+
+@mcp.tool
+@tool_guard
+def cut_plan(
+    work_dir: str,
+    discard_ranges: list[dict[str, object]] | None = None,
+    aggressiveness: Aggressiveness = "balanced",
+    cut_mode: CutMode = "hard",
+    cut_offset_ms: int = 120,
+    handle_check: bool = True,
+    max_pause_ms: int | None = None,
+    min_silence_ms: int | None = None,
+    pad_before_ms: int | None = None,
+    pad_after_ms: int | None = None,
+    auto_drop_hallucinations: bool = True,
+    auto_drop_retakes: bool = False,
+    dry_run: bool = False,
+    discard_clip_ids: list[int] | None = None,
+    confirm_keep_clip_ids: list[int] | None = None,
+    update_mode: Literal["replace", "merge"] = "replace",
+    add_discard_clip_ids: list[int] | None = None,
+    remove_discard_clip_ids: list[int] | None = None,
+    add_confirm_keep_clip_ids: list[int] | None = None,
+    require_full_read: bool = True,
+    trim_clips: list[dict[str, object]] | None = None,
+    add_trim_clips: list[dict[str, object]] | None = None,
+    remove_trim_clip_ids: list[int] | None = None,
+    confirm_drop_clip_ids: list[int] | None = None,
+    add_confirm_drop_clip_ids: list[int] | None = None,
+    confirm_verify_clip_ids: list[int] | None = None,
+    add_confirm_verify_clip_ids: list[int] | None = None,
+    inspect_long_gaps: bool = True,
+    verify_audio: bool = False,
+) -> dict[str, object]:
+    """Build cut_plan.json and cut_audit.md from the analyzed transcript."""
+    return _plan_impl(
+        work_dir,
+        aggressiveness,
+        cut_mode,
+        cut_offset_ms,
+        handle_check,
+        max_pause_ms,
+        min_silence_ms,
+        pad_before_ms,
+        pad_after_ms,
+        auto_drop_hallucinations,
+        auto_drop_retakes,
+        dry_run,
+        discard_ranges=discard_ranges,
+        discard_clip_ids=discard_clip_ids,
+        confirm_keep_clip_ids=confirm_keep_clip_ids,
+        update_mode=update_mode,
+        add_discard_clip_ids=add_discard_clip_ids,
+        remove_discard_clip_ids=remove_discard_clip_ids,
+        add_confirm_keep_clip_ids=add_confirm_keep_clip_ids,
+        require_full_read=require_full_read,
+        trim_clips=trim_clips,
+        add_trim_clips=add_trim_clips,
+        remove_trim_clip_ids=remove_trim_clip_ids,
+        confirm_drop_clip_ids=confirm_drop_clip_ids,
+        add_confirm_drop_clip_ids=add_confirm_drop_clip_ids,
+        confirm_verify_clip_ids=confirm_verify_clip_ids,
+        add_confirm_verify_clip_ids=add_confirm_verify_clip_ids,
+        inspect_long_gaps=inspect_long_gaps,
+        require_trim_words=True,
+        verify_audio=verify_audio,
+    )
+
+
+@mcp.tool
+@tool_guard
+async def cut_export(
+    work_dir: str,
+    output_dir: str = "",
+    targets: list[ExportTarget] | None = None,
+    dry_run: bool = False,
+    preview_height: int = 480,
+    preview_fps: int = 30,
+    preview_preset: str = "p1",
+    preview_cq: int = 28,
+    normalize_preview_audio: bool = False,
+    cleanup_temp: bool = True,
+    output_names: dict[str, str] | None = None,
+    filename_prefix: str = "",
+    auto_suffix_if_locked: bool = True,
+    require_verify: bool = True,
+    ctx: Context | None = None,
+) -> dict[str, object]:
+    """Render MP4s and write/validate Resolve, Premiere, Kdenlive and Recut."""
+    return await _run_with_progress(
+        ctx,
+        _export_impl,
+        work_dir,
+        output_dir,
+        targets,
+        dry_run,
+        preview_height=preview_height,
+        preview_fps=preview_fps,
+        preview_preset=preview_preset,
+        preview_cq=preview_cq,
+        normalize_preview_audio=normalize_preview_audio,
+        cleanup_temp=cleanup_temp,
+        output_names=output_names,
+        filename_prefix=filename_prefix,
+        auto_suffix_if_locked=auto_suffix_if_locked,
+        require_verify=require_verify,
+    )
+
+
+@mcp.tool
+@tool_guard
+def cut_health(
+    work_dir: str = "",
+    probe_aligner: bool = True,
+) -> dict[str, object]:
+    """Prove that FFmpeg, ffprobe, NVENC and the MCP subprocess path work."""
+    return _health_impl(work_dir, probe_aligner=probe_aligner)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="vf-cut-mcp")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Print a JSON self-check and exit.",
+    )
+    args = parser.parse_args(argv)
+    if args.check:
+        print(json.dumps(run_self_check(), ensure_ascii=False, indent=2))
+        return 0
+    mcp.run(show_banner=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

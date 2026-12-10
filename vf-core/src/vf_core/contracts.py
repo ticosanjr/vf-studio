@@ -1,0 +1,165 @@
+"""Universal Pydantic contracts and atomic JSON I/O."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any, Literal, TypeVar
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class EditedWord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    word: str
+    edited_start_sec: float = Field(ge=0.0)
+    edited_end_sec: float = Field(ge=0.0)
+    source_start_sec: float = Field(ge=0.0)
+    source_end_sec: float = Field(ge=0.0)
+    clip_id: str = ""
+    prob: float = Field(default=1.0, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> EditedWord:
+        if self.edited_end_sec < self.edited_start_sec:
+            raise ValueError("edited_end_sec must be >= edited_start_sec")
+        if self.source_end_sec < self.source_start_sec:
+            raise ValueError("source_end_sec must be >= source_start_sec")
+        return self
+
+
+class EditedSentence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: int = Field(ge=0)
+    clip_id: str = ""
+    edited_start_sec: float = Field(ge=0.0)
+    edited_end_sec: float = Field(ge=0.0)
+    source_start_sec: float = Field(ge=0.0)
+    source_end_sec: float = Field(ge=0.0)
+    text: str
+    words: list[EditedWord] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> EditedSentence:
+        if self.edited_end_sec < self.edited_start_sec:
+            raise ValueError("edited_end_sec must be >= edited_start_sec")
+        if self.source_end_sec < self.source_start_sec:
+            raise ValueError("source_end_sec must be >= source_start_sec")
+        return self
+
+
+class EditedTranscript(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
+    origin: Literal["vf_cut", "fallback_asr"] = "vf_cut"
+    language: str = "pt"
+    source_video: str = Field(min_length=1)
+    edited_video: str = ""
+    fps_num: int = Field(gt=0)
+    fps_den: int = Field(gt=0)
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    edited_duration_sec: float = Field(ge=0.0)
+    sentences: list[EditedSentence] = Field(default_factory=list)
+
+
+class AssetEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    asset_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    stage: Literal["captions", "broll", "motion", "audio", "shorts"]
+    kind: Literal["video", "image", "card", "audio", "music", "sfx", "subtitle"]
+    path: str = Field(min_length=1)
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(gt=0.0)
+    duration_sec: float = Field(gt=0.0)
+    z_hint: int = Field(default=10, ge=0, le=50)
+    has_alpha: bool = False
+    provider: str = "local"
+    license: str = "unknown"
+    source_url: str = ""
+    approved: bool = True
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _check_range(self) -> AssetEntry:
+        if self.end_sec <= self.start_sec:
+            raise ValueError("end_sec must be > start_sec")
+        return self
+
+
+class StageManifest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
+    stage: Literal["captions", "broll", "motion", "audio", "shorts"]
+    base_video: str = Field(min_length=1)
+    assets: list[AssetEntry] = Field(default_factory=list)
+    preview_path: str = ""
+    created_at_utc: str = Field(min_length=1)
+
+
+class JobState(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
+    job_id: str = Field(min_length=1)
+    project_dir: str = Field(min_length=1)
+    source_video: str = Field(min_length=1)
+    base_video: str = ""
+    edited_transcript_path: str = ""
+    completed_stages: list[str] = Field(default_factory=list)
+    skipped_stages: list[str] = Field(default_factory=list)
+    manifests: dict[str, str] = Field(default_factory=dict)
+
+
+class ReviewItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    asset_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    kind: Literal["video", "image", "audio", "card"]
+    local_path: str = Field(min_length=1)
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(gt=0.0)
+    spoken_context: str = ""
+    title: str = ""
+    note: str = ""
+    license: str = ""
+    provider: str = ""
+
+
+def write_json_atomic(
+    path: Path,
+    model_or_dict: BaseModel | dict[str, Any],
+) -> Path:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = (
+        model_or_dict.model_dump(mode="json")
+        if isinstance(model_or_dict, BaseModel)
+        else model_or_dict
+    )
+    temporary = target.with_name(
+        f".{target.name}.{uuid4().hex}.tmp"
+    )
+    try:
+        temporary.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
+def read_json_model(path: Path, model_cls: type[T]) -> T:
+    text = Path(path).read_text(encoding="utf-8-sig")
+    return model_cls.model_validate_json(text)
