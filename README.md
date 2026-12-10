@@ -118,11 +118,13 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v1.5.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v1.5.0):
-**vf-studio v1.5.0 — vf-audio 1.0.0 + receita `/teste-completo`**, com
-`vf-core` 1.0.0, `vf-cut` 4.4.1, `vf-captions` 1.1.0, `vf-broll` 1.0.0 e
-`vf-audio` 1.0.0. Assets e checksums em
-[`releases/v1.5.0/`](releases/v1.5.0/); o histórico fica nas pastas por
+O release atual é [`v1.5.1`](https://github.com/ticosanjr/vf-studio/releases/tag/v1.5.1):
+**vf-studio v1.5.1 — snapshot do código v1.5.0 + plano v2.0**, sem mudanças
+funcionais em relação ao `v1.5.0` (código idêntico a `a2b3ef9`, acrescido de
+`PLAN-vf-studio-v2.md` e repomix/assets reconstruídos). O último release
+funcional é o [`v1.5.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v1.5.0)
+(`vf-audio` 1.0.0 + receita `/teste-completo`). Assets e checksums em
+[`releases/v1.5.1/`](releases/v1.5.1/); o histórico fica nas pastas por
 versão em [`releases/`](releases/).
 
 Cada release exige um repomix novo e mantém no máximo 3 versões em
