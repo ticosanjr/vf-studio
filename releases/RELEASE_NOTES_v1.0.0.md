@@ -116,6 +116,7 @@ pasta de trabalho nem configuração global.
 - `vf_core-1.0.0.tar.gz`
 - `SHA256SUMS-v4.4.1.txt`
 - `repomix-vf-cut-v4.4.1.md`
+- `repomix-vf-studio-v1.0.0.md`
 
 ## Limitações conhecidas
 

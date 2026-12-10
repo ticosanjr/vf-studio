@@ -53,3 +53,9 @@ Os pacotes mantêm seus próprios nomes e versões (`vf_cut` 4.4.1 e
   `vf-cut`, desconsiderando artefatos ignorados.
 - Os checksums dos assets foram validados com
   `sha256sum -c SHA256SUMS-v4.4.1.txt` antes da publicação.
+
+## Pós-migração
+
+- `releases/repomix-vf-studio-v1.0.0.md` — pacote de contexto Repomix do
+  workspace completo (README, MIGRATION, vf-core e vf-cut), gerado após a
+  criação do repositório.

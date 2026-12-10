@@ -6,6 +6,9 @@ Release inicial do `vf-studio`, gerado a partir do snapshot
 `vf-cut@f02a7e0`. Notas completas em
 [`RELEASE_NOTES_v1.0.0.md`](RELEASE_NOTES_v1.0.0.md).
 
+Pacote de contexto do workspace completo:
+[`repomix-vf-studio-v1.0.0.md`](repomix-vf-studio-v1.0.0.md).
+
 ### Windows
 
 1. Baixe `vf-core-1.0.0-windows.zip` e `vf-cut-4.4.1-windows.zip`.
