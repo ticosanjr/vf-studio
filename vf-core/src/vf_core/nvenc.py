@@ -84,17 +84,18 @@ def nvenc_args(
     cq: int | None = None,
 ) -> list[str]:
     if probe.available:
+        effective_cq = (
+            cq
+            if cq is not None
+            else (23 if quality == "preview" else 16)
+        )
         args = [
             "-c:v",
             "h264_nvenc",
             "-preset",
             preset or ("p5" if quality == "preview" else "p7"),
             "-cq",
-            str(
-                cq
-                if quality == "preview" and cq is not None
-                else (23 if quality == "preview" else 16)
-            ),
+            str(effective_cq),
             "-b:v",
             "0",
             "-pix_fmt",
@@ -105,7 +106,7 @@ def nvenc_args(
         return args
     crf = (
         cq
-        if quality == "preview" and cq is not None
+        if cq is not None
         else (20 if quality == "preview" else 14)
     )
     return [

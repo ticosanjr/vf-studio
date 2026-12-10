@@ -194,6 +194,7 @@ document.getElementById('copy-decisions').addEventListener('click', async () => 
 </html>
 """
     output = base / output_name
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(document, encoding="utf-8")
     return output
 

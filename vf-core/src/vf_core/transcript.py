@@ -18,6 +18,7 @@ from .contracts import (
 )
 from .ffmpeg import (
     CoreMediaError,
+    MediaProbe,
     find_ffmpeg,
     probe_media,
     run_ffmpeg_safe,
@@ -51,7 +52,7 @@ def _clamp(value: float, lower: float, upper: float) -> float:
 
 def _build_transcript(
     video_path: Path,
-    probe: Any,
+    probe: MediaProbe,
     segments: Sequence[Any],
     language: str,
 ) -> EditedTranscript:

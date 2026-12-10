@@ -102,6 +102,7 @@ class StageManifest(BaseModel):
     stage: Literal["captions", "broll", "motion", "audio", "shorts"]
     base_video: str = Field(min_length=1)
     assets: list[AssetEntry] = Field(default_factory=list)
+    kdenlive_path: str = ""
     preview_path: str = ""
     created_at_utc: str = Field(min_length=1)
 
@@ -115,6 +116,7 @@ class JobState(BaseModel):
     source_video: str = Field(min_length=1)
     base_video: str = ""
     edited_transcript_path: str = ""
+    kdenlive_path: str = ""
     completed_stages: list[str] = Field(default_factory=list)
     skipped_stages: list[str] = Field(default_factory=list)
     manifests: dict[str, str] = Field(default_factory=dict)

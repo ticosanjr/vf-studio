@@ -1559,6 +1559,21 @@ def _bridge_export_artifacts(
     }
     if not work_transcript.is_file():
         return result
+    kdenlive = next(
+        (
+            item
+            for item in outputs
+            if item.get("target") == "kdenlive"
+            and item.get("valid") is True
+            and item.get("path")
+        ),
+        None,
+    )
+    kdenlive_path = (
+        str(Path(str(kdenlive["path"])).resolve())
+        if kdenlive is not None
+        else ""
+    )
     primary = next(
         (
             item
@@ -1581,9 +1596,21 @@ def _bridge_export_artifacts(
             None,
         )
     if primary is None:
+        job_path = work / "job_state.json"
+        job = JobState(
+            job_id=work.name or "job",
+            project_dir=str(work),
+            source_video=str(Path(plan.source_path).resolve()),
+            base_video="",
+            edited_transcript_path=str(work_transcript.resolve()),
+            kdenlive_path=kdenlive_path,
+            completed_stages=["cut"],
+        )
+        write_json_atomic(job_path, job)
         result["edited_transcript_path"] = str(
             work_transcript.resolve()
         )
+        result["job_state_path"] = str(job_path.resolve())
         return result
     primary_path = Path(str(primary["path"])).resolve()
     transcript = read_json_model(work_transcript, EditedTranscript)
@@ -1602,6 +1629,7 @@ def _bridge_export_artifacts(
         source_video=str(Path(plan.source_path).resolve()),
         base_video=str(primary_path),
         edited_transcript_path=str(out_transcript.resolve()),
+        kdenlive_path=kdenlive_path,
         completed_stages=["cut"],
     )
     write_json_atomic(job_path, job)

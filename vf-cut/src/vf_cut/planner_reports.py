@@ -103,20 +103,7 @@ def build_edited_transcript(
                     segment_source_out,
                 )
                 if clipped_end <= clipped_start:
-                    midpoint = (
-                        word.start_sample + word.end_sample
-                    ) // 2
-                    if not (
-                        segment_source_in
-                        <= midpoint
-                        < segment_source_out
-                    ):
-                        continue
-                    clipped_start = midpoint
-                    clipped_end = max(
-                        midpoint,
-                        min(word.end_sample, segment_source_out),
-                    )
+                    continue
                 edited_start = _clamp_seconds(
                     (clipped_start + offset_samples) / SAMPLE_RATE,
                     duration,

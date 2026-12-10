@@ -10,10 +10,11 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
 
 FFMPEG_INSTALL_HINT = (
     "ffmpeg not found. Install it and make sure it is on PATH "
@@ -38,18 +39,30 @@ class CoreMediaError(RuntimeError):
         self.stderr_tail = stderr_tail
 
 
-@dataclass(frozen=True)
-class MediaProbe:
-    path: str
-    duration_sec: float
-    width: int
-    height: int
-    fps_num: int
-    fps_den: int
-    sample_rate: int
-    channels: int
-    has_audio: bool
-    total_frames: int
+class MediaProbe(BaseModel):
+    """Metadata extracted from a media file by ffprobe."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1)
+    duration_sec: float = Field(ge=0.0)
+    width: int = Field(default=0, ge=0)
+    height: int = Field(default=0, ge=0)
+    fps_num: int = Field(default=0, ge=0)
+    fps_den: int = Field(default=1, gt=0)
+    total_frames: int = Field(default=0, ge=0)
+    has_video: bool = False
+    has_audio: bool = False
+    sample_rate: int = Field(default=0, ge=0)
+    channels: int = Field(default=0, ge=0)
+    bit_rate: int = Field(default=0, ge=0)
+    audio_bit_rate: int = Field(default=0, ge=0)
+    video_stream_index: int = -1
+    audio_stream_index: int = -1
+    video_codec: str = ""
+    audio_codec: str = ""
+    pix_fmt: str = ""
+    file_size: int = Field(default=0, ge=0)
 
 
 def find_ffmpeg() -> str:
@@ -361,6 +374,8 @@ def probe_media(path: str | Path) -> MediaProbe:
         ) from exc
     streams = payload.get("streams", [])
     format_info = payload.get("format", {})
+    if not isinstance(streams, list):
+        streams = []
     if not isinstance(format_info, dict):
         format_info = {}
     video = next(
@@ -372,45 +387,74 @@ def probe_media(path: str | Path) -> MediaProbe:
         ),
         None,
     )
-    if video is None:
-        raise CoreMediaError(
-            f"no video stream found in {source}",
-            code="no_video_stream",
-        )
     audio = next(
         (stream for stream in streams if stream.get("codec_type") == "audio"),
         None,
     )
+    if video is None and audio is None:
+        raise CoreMediaError(
+            f"no media streams found in {source}",
+            code="no_media_stream",
+        )
     duration = _as_float(format_info.get("duration"))
-    if duration <= 0:
+    if duration <= 0 and video is not None:
         duration = _as_float(video.get("duration"))
+    if duration <= 0 and audio is not None:
+        duration = _as_float(audio.get("duration"))
     if duration <= 0:
         raise CoreMediaError(
             f"could not determine duration of {source}",
             code="invalid_media",
         )
-    fps_num, fps_den = _parse_rate(video.get("r_frame_rate"))
-    if fps_num <= 0:
-        fps_num, fps_den = _parse_rate(video.get("avg_frame_rate"))
-    if fps_num <= 0:
-        raise CoreMediaError(
-            f"could not determine frame rate of {source}",
-            code="invalid_media",
-        )
-    width = _as_int(video.get("width"))
-    height = _as_int(video.get("height"))
-    if width <= 0 or height <= 0:
-        raise CoreMediaError(
-            f"invalid video dimensions in {source}",
-            code="invalid_media",
-        )
-    sample_rate = _as_int(audio.get("sample_rate"), 0) if audio else 0
+
+    width = 0
+    height = 0
+    fps_num = 0
+    fps_den = 1
+    total_frames = 0
+    video_stream_index = -1
+    video_codec = ""
+    pix_fmt = ""
+    if video is not None:
+        width = _as_int(video.get("width"))
+        height = _as_int(video.get("height"))
+        if width <= 0 or height <= 0:
+            raise CoreMediaError(
+                f"invalid video dimensions in {source}",
+                code="invalid_media",
+            )
+        fps_num, fps_den = _parse_rate(video.get("r_frame_rate"))
+        if fps_num <= 0:
+            fps_num, fps_den = _parse_rate(video.get("avg_frame_rate"))
+        if fps_num <= 0:
+            raise CoreMediaError(
+                f"could not determine frame rate of {source}",
+                code="invalid_media",
+            )
+        total_frames = _as_int(video.get("nb_frames"))
+        if total_frames <= 0:
+            total_frames = int(round(duration * fps_num / fps_den))
+        video_stream_index = _as_int(video.get("index"), -1)
+        video_codec = str(video.get("codec_name") or "")
+        pix_fmt = str(video.get("pix_fmt") or "")
+
+    sample_rate = _as_int(audio.get("sample_rate"), 0) if audio else 48000
     if sample_rate <= 0:
         sample_rate = 48000
     channels = _as_int(audio.get("channels"), 0) if audio else 0
-    total_frames = _as_int(video.get("nb_frames"))
-    if total_frames <= 0:
-        total_frames = int(round(duration * fps_num / fps_den))
+    audio_stream_index = _as_int(audio.get("index"), -1) if audio else -1
+    audio_codec = str(audio.get("codec_name") or "") if audio else ""
+    audio_bit_rate = _as_int(audio.get("bit_rate"), 0) if audio else 0
+
+    file_size = _as_int(format_info.get("size"), 0)
+    if file_size <= 0:
+        file_size = source.stat().st_size
+    bit_rate = _as_int(format_info.get("bit_rate"), 0)
+    if bit_rate <= 0 and video is not None:
+        bit_rate = _as_int(video.get("bit_rate"), 0)
+    if bit_rate <= 0 and duration > 0:
+        bit_rate = int(round(file_size * 8 / duration))
+
     return MediaProbe(
         path=str(source),
         duration_sec=duration,
@@ -418,8 +462,17 @@ def probe_media(path: str | Path) -> MediaProbe:
         height=height,
         fps_num=fps_num,
         fps_den=fps_den,
+        total_frames=total_frames,
+        has_video=video is not None,
+        has_audio=audio is not None,
         sample_rate=sample_rate,
         channels=channels,
-        has_audio=audio is not None,
-        total_frames=total_frames,
+        bit_rate=bit_rate,
+        audio_bit_rate=audio_bit_rate,
+        video_stream_index=video_stream_index,
+        audio_stream_index=audio_stream_index,
+        video_codec=video_codec,
+        audio_codec=audio_codec,
+        pix_fmt=pix_fmt,
+        file_size=file_size,
     )

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -10,6 +9,16 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
+
+from vf_core.kdenlive import (
+    KdenliveAsset,
+    KdenliveClipItem,
+    KdenliveProfile,
+    KdenliveProjectSpec,
+    KdenliveTrackSpec,
+    compile_kdenlive_project,
+    validate_kdenlive_file,
+)
 
 from .models import SAMPLE_RATE, CutPlan, CutSegment
 
@@ -409,137 +418,106 @@ def write_premiere(plan: CutPlan, output_path: str | Path) -> Path:
     return _write_xml(root, output, "xmeml")
 
 
-def _aspect(width: int, height: int) -> tuple[int, int]:
-    divisor = math.gcd(width, height)
-    return width // divisor, height // divisor
+def _kdenlive_audio_clips(plan: CutPlan) -> list[KdenliveClipItem]:
+    clips: list[KdenliveClipItem] = []
+    previous_end = -1
+    for segment in plan.segments:
+        source_in = _samples_to_frames(
+            segment.audio_source_in_sample,
+            plan,
+        )
+        source_out = _samples_to_frames(
+            segment.audio_source_out_sample,
+            plan,
+        )
+        duration = max(1, source_out - source_in)
+        timeline_in = _samples_to_frames(
+            segment.audio_timeline_in_sample,
+            plan,
+        )
+        if previous_end >= 0:
+            timeline_in = max(timeline_in, previous_end)
+        previous_end = timeline_in + duration
+        clips.append(
+            KdenliveClipItem(
+                asset_id="source",
+                timeline_in_frame=timeline_in,
+                source_in_frame=source_in,
+                duration_frames=duration,
+                av_group_key=segment.clip_id,
+                fade_in_frames=(
+                    _samples_to_frames(segment.fade_in_samples, plan)
+                    if segment.fade_in_samples > 0
+                    else 0
+                ),
+                fade_out_frames=(
+                    _samples_to_frames(segment.fade_out_samples, plan)
+                    if segment.fade_out_samples > 0
+                    else 0
+                ),
+            )
+        )
+    return clips
 
 
-def _append_kdenlive_property(
-    parent: ET.Element,
-    name: str,
-    value: str,
-) -> ET.Element:
-    prop = ET.SubElement(parent, "property", name=name)
-    prop.text = value
-    return prop
+def _kdenlive_video_clips(plan: CutPlan) -> list[KdenliveClipItem]:
+    return [
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=segment.timeline_in_frame,
+            source_in_frame=segment.source_in_frame,
+            duration_frames=(
+                segment.source_out_frame - segment.source_in_frame
+            ),
+            av_group_key=segment.clip_id,
+        )
+        for segment in plan.segments
+    ]
 
 
 def write_kdenlive(plan: CutPlan, output_path: str | Path) -> Path:
-    output = Path(output_path)
-    root = ET.Element(
-        "mlt",
-        **{
-            "LC_NUMERIC": "C",
-            "version": "7.22.0",
-            "title": "vf-cut",
-            "producer": "main_bin",
-        },
+    spec = KdenliveProjectSpec(
+        profile=KdenliveProfile(
+            width=plan.media.width,
+            height=plan.media.height,
+            fps_num=plan.media.fps_num,
+            fps_den=plan.media.fps_den,
+        ),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(Path(plan.source_path).expanduser().resolve()),
+                kind="video",
+                duration_frames=max(1, plan.media.total_frames),
+                width=plan.media.width,
+                height=plan.media.height,
+                fps_num=plan.media.fps_num,
+                fps_den=plan.media.fps_den,
+                sample_rate=plan.media.sample_rate,
+                channels=plan.media.channels or 2,
+                video_index=plan.media.video_stream_index,
+                audio_index=plan.media.audio_stream_index,
+                bit_rate=plan.media.bit_rate,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(
+                name="A1",
+                kind="audio",
+                clips=_kdenlive_audio_clips(plan),
+            ),
+            KdenliveTrackSpec(
+                name="V1",
+                kind="video",
+                clips=_kdenlive_video_clips(plan),
+            ),
+        ],
     )
-    aspect_num, aspect_den = _aspect(plan.media.width, plan.media.height)
-    ET.SubElement(
-        root,
-        "profile",
-        frame_rate_num=str(plan.media.fps_num),
-        frame_rate_den=str(plan.media.fps_den),
-        width=str(plan.media.width),
-        height=str(plan.media.height),
-        progressive="1",
-        sample_aspect_num="1",
-        sample_aspect_den="1",
-        display_aspect_num=str(aspect_num),
-        display_aspect_den=str(aspect_den),
-        colorspace="709",
-        description=f"{plan.media.width}x{plan.media.height} vf-cut",
+    return compile_kdenlive_project(
+        spec,
+        Path(output_path),
+        use_relative_inside_root=False,
     )
-
-    chain = ET.SubElement(root, "chain", id="chain0", out=str(plan.media.total_frames - 1))
-    _append_kdenlive_property(chain, "resource", Path(plan.source_path).resolve().as_posix())
-    _append_kdenlive_property(chain, "mlt_service", "avformat-novalidate")
-    _append_kdenlive_property(chain, "audio_index", "1")
-    _append_kdenlive_property(chain, "video_index", "0")
-    _append_kdenlive_property(chain, "mute_on_pause", "0")
-    _append_kdenlive_property(chain, "set.test_audio", "0")
-    _append_kdenlive_property(
-        chain, "kdenlive:clipname", Path(plan.source_path).name
-    )
-
-    video_playlist = ET.SubElement(root, "playlist", id="playlist0")
-    for segment in plan.segments:
-        ET.SubElement(
-            video_playlist,
-            "entry",
-            producer="chain0",
-            **{
-                "in": str(segment.source_in_frame),
-                "out": str(segment.source_out_frame - 1),
-            },
-        )
-
-    audio_playlist = ET.SubElement(root, "playlist", id="playlist1")
-    for segment in plan.segments:
-        audio_in = _samples_to_frames(segment.audio_source_in_sample, plan)
-        audio_out = _samples_to_frames(segment.audio_source_out_sample, plan)
-        if audio_out <= audio_in:
-            audio_out = audio_in + 1
-        ET.SubElement(
-            audio_playlist,
-            "entry",
-            producer="chain0",
-            **{"in": str(audio_in), "out": str(audio_out - 1)},
-        )
-
-    total_frames = plan.segments[-1].timeline_out_frame
-    filter_element = ET.SubElement(
-        audio_playlist,
-        "filter",
-        id="filter0",
-        **{"in": "0", "out": str(total_frames - 1)},
-    )
-    _append_kdenlive_property(filter_element, "mlt_service", "volume")
-    _append_kdenlive_property(filter_element, "level", "1")
-    _append_kdenlive_property(filter_element, "window", "75")
-
-    tractor = ET.SubElement(
-        root,
-        "tractor",
-        id="tractor0",
-        **{"in": "0", "out": str(total_frames - 1)},
-    )
-    _append_kdenlive_property(tractor, "kdenlive:trackheight", "67")
-    _append_kdenlive_property(tractor, "kdenlive:timeline_active", "1")
-    _append_kdenlive_property(tractor, "kdenlive:collapsed", "0")
-    ET.SubElement(tractor, "track", hide="audio", producer="playlist0")
-    ET.SubElement(tractor, "track", hide="video", producer="playlist1")
-
-    mix = ET.SubElement(tractor, "transition", id="transition0")
-    for name, value in (
-        ("a_track", "0"),
-        ("b_track", "1"),
-        ("mlt_service", "mix"),
-        ("always_active", "1"),
-        ("sum", "1"),
-    ):
-        _append_kdenlive_property(mix, name, value)
-
-    blend = ET.SubElement(tractor, "transition", id="transition1")
-    for name, value in (
-        ("a_track", "0"),
-        ("b_track", "1"),
-        ("mlt_service", "qtblend"),
-        ("always_active", "1"),
-    ):
-        _append_kdenlive_property(blend, name, value)
-
-    main_bin = ET.SubElement(root, "playlist", id="main_bin")
-    _append_kdenlive_property(main_bin, "xml_retain", "1")
-    ET.SubElement(
-        main_bin,
-        "entry",
-        producer="chain0",
-        **{"in": "0", "out": str(plan.media.total_frames - 1)},
-    )
-
-    return _write_xml(root, output)
 
 
 def _validate_resolve(
@@ -579,27 +557,83 @@ def _validate_premiere(
     return len(video_items), len(audio_items), 0, detected
 
 
-def _validate_kdenlive(
+def _mlt_timecode_ms(value: str) -> float:
+    parts = value.split(":")
+    if len(parts) != 3:
+        raise ValueError(f"invalid MLT timecode: {value!r}")
+    hours = int(parts[0])
+    minutes = int(parts[1])
+    seconds = float(parts[2])
+    return ((hours * 60 + minutes) * 60 + seconds) * 1000.0
+
+
+def _kdenlive_track_entries(
     root: ET.Element,
-    expected_clips: int,
+    *,
+    audio: bool,
+) -> list[ET.Element]:
+    playlists = {
+        playlist.get("id"): playlist
+        for playlist in root.findall("playlist")
+    }
+    entries: list[ET.Element] = []
+    for tractor in root.findall("tractor"):
+        if not any(track.get("hide") for track in tractor.findall("track")):
+            continue
+        is_audio = (
+            tractor.find(
+                "property[@name='kdenlive:audio_track']"
+            )
+            is not None
+        )
+        if is_audio != audio:
+            continue
+        for track in tractor.findall("track"):
+            playlist = playlists.get(track.get("producer", ""))
+            if playlist is not None:
+                entries.extend(playlist.findall("entry"))
+    return entries
+
+
+def _validate_kdenlive(
+    file_path: Path,
+    root: ET.Element,
     expect_audio_offset: bool | None,
 ) -> tuple[int, int, int, bool]:
-    playlists = {
-        playlist.get("id"): playlist for playlist in root.findall("playlist")
-    }
-    video_playlist = playlists.get("playlist0")
-    audio_playlist = playlists.get("playlist1")
-    if video_playlist is None or audio_playlist is None:
-        raise NleError("Kdenlive file is missing playlist0/playlist1")
-    video_entries = video_playlist.findall("entry")
-    audio_entries = audio_playlist.findall("entry")
-    threshold = 0 if expect_audio_offset is True else 1
-    detected = any(
-        abs(int(video.get("in", "0")) - int(audio.get("in", "0"))) > threshold
-        or abs(int(video.get("out", "0")) - int(audio.get("out", "0"))) > threshold
-        for video, audio in zip(video_entries, audio_entries, strict=False)
+    try:
+        report = validate_kdenlive_file(file_path)
+    except ValueError as exc:
+        raise NleError(str(exc)) from exc
+    profile = root.find("profile")
+    try:
+        fps_num = int(profile.get("frame_rate_num", "25"))
+        fps_den = int(profile.get("frame_rate_den", "1"))
+    except (AttributeError, ValueError) as exc:
+        raise NleError("Kdenlive profile has invalid frame rate") from exc
+    tolerance_ms = (
+        0.0
+        if expect_audio_offset is True
+        else 1000.0 * fps_den / fps_num
     )
-    return len(video_entries), len(audio_entries), 0, detected
+    audio_entries = _kdenlive_track_entries(root, audio=True)
+    video_entries = _kdenlive_track_entries(root, audio=False)
+    detected = any(
+        abs(_mlt_timecode_ms(audio.get("in", ""))
+            - _mlt_timecode_ms(video.get("in", ""))) > tolerance_ms + 1e-6
+        or abs(_mlt_timecode_ms(audio.get("out", ""))
+               - _mlt_timecode_ms(video.get("out", ""))) > tolerance_ms + 1e-6
+        for audio, video in zip(
+            audio_entries,
+            video_entries,
+            strict=False,
+        )
+    )
+    return (
+        int(report["video_clips"]),
+        int(report["audio_clips"]),
+        0,
+        detected,
+    )
 
 
 def validate_nle_file(
@@ -624,7 +658,9 @@ def validate_nle_file(
         )
     elif kind == "kdenlive":
         video_clips, audio_clips, quarantine_clips, detected = _validate_kdenlive(
-            root, expected_clips, expect_audio_offset
+            file_path,
+            root,
+            expect_audio_offset,
         )
     else:
         raise NleError(f"unknown NLE kind: {kind!r}")

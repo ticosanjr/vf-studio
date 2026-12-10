@@ -119,15 +119,65 @@ def test_nle_writers_emit_expected_clips_and_offsets(tmp_path: Path) -> None:
     assert all(item.find("file/pathurl") is not None for item in video_items)
 
     kdenlive_root = ET.parse(kdenlive).getroot()
-    assert kdenlive_root.find(".//playlist[@id='playlist0']") is not None
-    assert kdenlive_root.find(".//playlist[@id='playlist1']") is not None
-    assert kdenlive_root.find(".//transition/property[@name='mlt_service']").text in {
-        "mix",
-        "qtblend",
-    }
-    assert (
-        kdenlive_root.find(".//playlist[@id='playlist1']/filter") is not None
+    main_bin = kdenlive_root.find(".//playlist[@id='main_bin']")
+    assert main_bin is not None
+    version = main_bin.find(
+        "property[@name='kdenlive:docproperties.version']"
     )
+    assert version is not None and version.text == "1.1"
+    sequence = next(
+        tractor
+        for tractor in kdenlive_root.findall("tractor")
+        if tractor.find("property[@name='kdenlive:producer_type']")
+        is not None
+    )
+    assert (
+        sequence.find(
+            "property[@name='kdenlive:producer_type']"
+        ).text
+        == "17"
+    )
+    assert sequence.find("property[@name='kdenlive:projectTractor']") is None
+    project_tractor = next(
+        tractor
+        for tractor in kdenlive_root.findall("tractor")
+        if tractor.find(
+            "property[@name='kdenlive:projectTractor']"
+        )
+        is not None
+    )
+    assert project_tractor is not None
+    audio_tractor = kdenlive_root.find("tractor[@id='tractor1']")
+    video_tractor = kdenlive_root.find("tractor[@id='tractor2']")
+    assert audio_tractor is not None
+    assert video_tractor is not None
+    assert (
+        audio_tractor.find(
+            "property[@name='kdenlive:audio_track']"
+        )
+        is not None
+    )
+    assert (
+        video_tractor.find(
+            "property[@name='kdenlive:audio_track']"
+        )
+        is None
+    )
+    audio_entries = kdenlive_root.findall(
+        ".//playlist[@id='playlist0']/entry"
+    )
+    video_entries = kdenlive_root.findall(
+        ".//playlist[@id='playlist2']/entry"
+    )
+    assert len(audio_entries) == 3
+    assert len(video_entries) == 3
+    services = {
+        prop.text
+        for prop in sequence.findall(
+            "transition/property[@name='mlt_service']"
+        )
+    }
+    assert services == {"mix", "qtblend"}
 
 
 def test_nle_hard_cut_has_no_audio_offset(tmp_path: Path) -> None:

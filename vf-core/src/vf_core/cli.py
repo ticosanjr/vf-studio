@@ -13,6 +13,7 @@ from . import __version__
 from .browser import find_windows_browser
 from .ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from .fonts import prepare_isolated_fonts_dir
+from .melt import find_melt, render_kdenlive_mp4
 from .nvenc import probe_nvenc
 from .review import build_transcript_check_html
 from .transcript import resolve_transcript
@@ -52,6 +53,7 @@ def _health(work_dir: Path | None) -> dict[str, object]:
             temporary.cleanup()
 
     browser = find_windows_browser()
+    melt = find_melt()
     asr_available = importlib.util.find_spec("faster_whisper") is not None
     ok = bool(ffmpeg_path and ffprobe_path and fonts_ok)
     return {
@@ -60,10 +62,30 @@ def _health(work_dir: Path | None) -> dict[str, object]:
         "ffmpeg": ffmpeg_path,
         "ffprobe": ffprobe_path,
         "nvenc": nvenc_payload,
+        "melt_path": str(melt) if melt is not None else None,
+        "melt_ok": melt is not None,
         "fonts_ok": fonts_ok,
         "browser_path": str(browser) if browser is not None else None,
         "asr_available": asr_available,
     }
+
+
+def _error_code(exc: Exception) -> str:
+    if isinstance(exc, CoreMediaError):
+        return exc.code
+    message = str(exc)
+    for code in (
+        "transcript_not_found",
+        "video_not_found",
+        "invalid_transcript_schema",
+        "asr_dependency_missing",
+        "invalid_kdenlive_file",
+        "invalid_kdenlive_project",
+        "project_not_found",
+    ):
+        if code in message:
+            return code
+    return "error"
 
 
 def _check_transcript(args: argparse.Namespace) -> int:
@@ -100,10 +122,32 @@ def _check_transcript(args: argparse.Namespace) -> int:
     except Exception as exc:
         payload = {
             "ok": False,
+            "error_code": _error_code(exc),
             "error": str(exc),
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 1
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _render_kdenlive(args: argparse.Namespace) -> int:
+    try:
+        result = render_kdenlive_mp4(
+            Path(args.project),
+            Path(args.output),
+            mode=args.mode,
+            use_nvenc=not args.cpu,
+        )
+    except Exception as exc:
+        payload = {
+            "ok": False,
+            "error_code": _error_code(exc),
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
+    payload = {"ok": True, **result.model_dump()}
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 
@@ -121,6 +165,16 @@ def main(argv: list[str] | None = None) -> int:
     check_parser.add_argument("--out", default=None)
     check_parser.add_argument("--fallback-asr", action="store_true")
 
+    render_parser = subparsers.add_parser("render-kdenlive")
+    render_parser.add_argument("project")
+    render_parser.add_argument("output")
+    render_parser.add_argument(
+        "--mode",
+        choices=("preview", "final"),
+        default="final",
+    )
+    render_parser.add_argument("--cpu", action="store_true")
+
     args = parser.parse_args(argv)
     if args.command == "health":
         payload = _health(
@@ -130,6 +184,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if payload["ok"] else 1
     if args.command == "check-transcript":
         return _check_transcript(args)
+    if args.command == "render-kdenlive":
+        return _render_kdenlive(args)
     return 2
 
 
