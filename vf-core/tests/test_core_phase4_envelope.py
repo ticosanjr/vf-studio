@@ -1,0 +1,629 @@
+from __future__ import annotations
+
+import wave
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+
+import vf_core
+from vf_core.contracts import (
+    AssetEntry,
+    JobState,
+    StageManifest,
+    write_json_atomic,
+)
+from vf_core.envelope import (
+    BaseTimeline,
+    base_timeline_from_video,
+    compile_envelope_kdenlive,
+    upsert_stage_manifest,
+)
+from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, run_ffmpeg_safe
+from vf_core.kdenlive import (
+    KdenliveAsset,
+    KdenliveClipItem,
+    KdenliveProfile,
+    KdenliveTrackSpec,
+    validate_kdenlive_file,
+)
+
+
+def _profile() -> KdenliveProfile:
+    return KdenliveProfile(
+        width=1280,
+        height=720,
+        fps_num=30,
+        fps_den=1,
+    )
+
+
+def _base_timeline(tmp_path: Path) -> tuple[BaseTimeline, Path]:
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"vf-core envelope source")
+    profile = _profile()
+    asset = KdenliveAsset(
+        asset_id="source",
+        path=str(source),
+        kind="video",
+        duration_frames=240,
+        width=1280,
+        height=720,
+        fps_num=30,
+        fps_den=1,
+    )
+    clips = [
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=0,
+            source_in_frame=15,
+            duration_frames=60,
+            av_group_key="cut-1",
+        ),
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=60,
+            source_in_frame=105,
+            duration_frames=60,
+            av_group_key="cut-2",
+        ),
+    ]
+    timeline = BaseTimeline(
+        source_video=str(source),
+        edited_duration_sec=4.0,
+        profile=profile,
+        assets=[asset],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=clips),
+            KdenliveTrackSpec(name="V1", kind="video", clips=clips),
+        ],
+    )
+    path = tmp_path / "base_timeline.json"
+    write_json_atomic(path, timeline)
+    return timeline, path
+
+
+def _ass_file(tmp_path: Path) -> Path:
+    path = tmp_path / "captions.ass"
+    path.write_text(
+        "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "",
+                "[Kdenlive Extradata]",
+                "MaxLayer: 0",
+                "DefaultStyles: Default",
+                "",
+                "[Events]",
+                (
+                    "Format: Layer, Start, End, Style, Name, MarginL, "
+                    "MarginR, MarginV, Effect, Text"
+                ),
+                "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Oi",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _job_state(
+    tmp_path: Path,
+    *,
+    base_timeline_path: Path | None,
+    source_video: Path,
+    manifests: dict[str, str] | None = None,
+    completed: list[str] | None = None,
+) -> tuple[JobState, Path]:
+    job = JobState(
+        job_id="job-envelope",
+        project_dir=str(tmp_path),
+        source_video=str(source_video),
+        base_video="",
+        base_timeline_path=(
+            str(base_timeline_path) if base_timeline_path else ""
+        ),
+        completed_stages=completed or ["cut"],
+        manifests=manifests or {},
+    )
+    path = tmp_path / "job_state.json"
+    write_json_atomic(path, job)
+    return job, path
+
+
+def _manifest(
+    *,
+    stage: str,
+    base_video: str,
+    assets: list[AssetEntry],
+) -> StageManifest:
+    return StageManifest(
+        stage=stage,
+        base_video=base_video,
+        assets=assets,
+        created_at_utc="2026-12-10T00:00:00Z",
+    )
+
+
+def _write_manifest(
+    tmp_path: Path,
+    name: str,
+    manifest: StageManifest,
+) -> Path:
+    path = tmp_path / "manifests" / name
+    write_json_atomic(path, manifest)
+    return path
+
+
+def _make_mp4(tmp_path: Path, name: str = "video.mp4") -> Path:
+    ffmpeg = find_ffmpeg()
+    output = tmp_path / name
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=30:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=1",
+            "-t",
+            "1",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            str(output),
+        ],
+        timeout=60.0,
+        stage="test_mp4",
+    )
+    return output
+
+
+def _make_audio_only(tmp_path: Path) -> Path:
+    path = tmp_path / "audio.wav"
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(b"\x00\x00" * 1600)
+    return path
+
+
+def test_base_timeline_from_video_and_invalid_audio(
+    tmp_path: Path,
+) -> None:
+    video = _make_mp4(tmp_path)
+    timeline = base_timeline_from_video(video)
+    assert timeline.source_video == str(video.resolve())
+    assert timeline.profile.width == 320
+    assert timeline.profile.height == 180
+    assert timeline.profile.fps_num == 30
+    assert len(timeline.assets) == 1
+    assert len(timeline.tracks) == 2
+    assert timeline.tracks[0].kind == "audio"
+    assert timeline.tracks[1].kind == "video"
+    assert timeline.tracks[0].clips[0].duration_frames == 30
+    assert timeline.tracks[1].clips[0].duration_frames == 30
+    assert abs(timeline.edited_duration_sec - 1.0) <= 0.1
+
+    with pytest.raises(CoreMediaError) as error:
+        base_timeline_from_video(_make_audio_only(tmp_path))
+    assert error.value.code == "invalid_video"
+
+
+def test_compile_envelope_2b_with_captions_and_avsplit(
+    tmp_path: Path,
+) -> None:
+    _timeline, base_path = _base_timeline(tmp_path)
+    source = Path(str(_timeline.source_video))
+    ass = _ass_file(tmp_path)
+    manifest = _manifest(
+        stage="captions",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="captions_ass",
+                stage="captions",
+                kind="subtitle",
+                path=str(ass),
+                start_sec=1.0,
+                end_sec=3.0,
+                duration_sec=2.0,
+                z_hint=40,
+            )
+        ],
+    )
+    manifest_path = _write_manifest(
+        tmp_path,
+        "captions.json",
+        manifest,
+    )
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={"captions": str(manifest_path)},
+    )
+    output = tmp_path / "envelope.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    report = validate_kdenlive_file(output)
+    assert report["ok"] is True
+    assert report["audio_tracks"] == 1
+    assert report["video_tracks"] == 1
+    assert report["audio_clips"] == 2
+    assert report["video_clips"] == 2
+    assert report["subtitle_file"] == ass.resolve().as_posix()
+    assert report["total_frames"] == 120
+
+    root = ET.parse(output).getroot()
+    main_bin = root.find("playlist[@id='main_bin']")
+    assert main_bin is not None
+    assert (
+        main_bin.find(
+            "property[@name='kdenlive:docproperties.version']"
+        ).text
+        == "1.1"
+    )
+    sequence = next(
+        tractor
+        for tractor in root.findall("tractor")
+        if tractor.find(
+            "property[@name='kdenlive:producer_type']"
+        )
+        is not None
+    )
+    groups = sequence.find(
+        "property[@name='kdenlive:sequenceproperties.groups']"
+    )
+    assert groups is not None and groups.text
+    assert '"data": "0:0:-1"' in groups.text
+    assert '"data": "1:0:-1"' in groups.text
+
+
+def test_compile_envelope_mp4_fallback_and_missing_source(
+    tmp_path: Path,
+) -> None:
+    video = _make_mp4(tmp_path)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=None,
+        source_video=video,
+    )
+    output = tmp_path / "fallback.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    report = validate_kdenlive_file(output)
+    assert report["audio_tracks"] == 1
+    assert report["video_tracks"] == 1
+    assert report["audio_clips"] == 1
+    assert report["video_clips"] == 1
+    assert report["subtitle_file"] == ""
+
+    _missing_job, missing_path = _job_state(
+        tmp_path,
+        base_timeline_path=None,
+        source_video=tmp_path / "missing.mp4",
+    )
+    with pytest.raises((FileNotFoundError, CoreMediaError)):
+        compile_envelope_kdenlive(
+            missing_path,
+            tmp_path / "missing.kdenlive",
+        )
+
+
+def test_upsert_stage_manifest_preserves_previous_stages(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    broll_path = tmp_path / "manifests" / "broll.json"
+    broll_path.parent.mkdir(parents=True)
+    broll_path.write_text("{}", encoding="utf-8")
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={"broll": str(broll_path)},
+        completed=["cut", "broll"],
+    )
+    ass = _ass_file(tmp_path)
+    manifest = _manifest(
+        stage="captions",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="captions_ass",
+                stage="captions",
+                kind="subtitle",
+                path=str(ass),
+                start_sec=1.0,
+                end_sec=3.0,
+                duration_sec=2.0,
+            )
+        ],
+    )
+    manifest_path = tmp_path / "manifests" / "captions.json"
+    kdenlive_path = tmp_path / "captions.kdenlive"
+    updated = upsert_stage_manifest(
+        job_path,
+        manifest,
+        manifest_path,
+        kdenlive_path=kdenlive_path,
+    )
+    assert updated.completed_stages == ["cut", "broll", "captions"]
+    assert updated.manifests["broll"] == str(broll_path)
+    assert updated.manifests["captions"] == str(
+        manifest_path.resolve()
+    )
+    assert updated.kdenlive_path == str(kdenlive_path.resolve())
+    assert updated.base_timeline_path == str(base_path)
+
+    again = upsert_stage_manifest(
+        job_path,
+        manifest,
+        manifest_path,
+    )
+    assert again.completed_stages == ["cut", "broll", "captions"]
+
+
+def test_manifest_missing_and_unapproved_assets(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={"broll": str(tmp_path / "missing.json")},
+    )
+    with pytest.raises(FileNotFoundError, match="manifest_missing"):
+        compile_envelope_kdenlive(
+            job_path,
+            tmp_path / "missing_manifest.kdenlive",
+        )
+
+    ignored = tmp_path / "ignored.mp4"
+    ignored.write_bytes(b"ignored")
+    approved = tmp_path / "approved.mp4"
+    approved.write_bytes(b"approved")
+    ass = _ass_file(tmp_path)
+    broll = _manifest(
+        stage="broll",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="ignored",
+                stage="broll",
+                kind="video",
+                path=str(ignored),
+                start_sec=0.0,
+                end_sec=1.0,
+                duration_sec=1.0,
+                approved=False,
+            ),
+            AssetEntry(
+                asset_id="approved",
+                stage="broll",
+                kind="video",
+                path=str(approved),
+                start_sec=1.0,
+                end_sec=2.0,
+                duration_sec=1.0,
+            ),
+        ],
+    )
+    captions = _manifest(
+        stage="captions",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="caption_ignored",
+                stage="captions",
+                kind="subtitle",
+                path=str(ass),
+                start_sec=1.0,
+                end_sec=2.0,
+                duration_sec=1.0,
+                approved=False,
+            )
+        ],
+    )
+    broll_path = _write_manifest(tmp_path, "broll.json", broll)
+    captions_path = _write_manifest(
+        tmp_path,
+        "captions.json",
+        captions,
+    )
+    _job2, job2_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={
+            "broll": str(broll_path),
+            "captions": str(captions_path),
+        },
+    )
+    output = tmp_path / "filtered.kdenlive"
+    compile_envelope_kdenlive(job2_path, output)
+    report = validate_kdenlive_file(output)
+    assert report["video_clips"] == 3
+    assert report["video_tracks"] == 2
+    assert report["subtitle_file"] == ""
+
+
+def test_captions_manifest_without_assets_compiles(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    manifest = _manifest(
+        stage="captions",
+        base_video=str(source),
+        assets=[],
+    )
+    manifest_path = _write_manifest(
+        tmp_path,
+        "captions.json",
+        manifest,
+    )
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={"captions": str(manifest_path)},
+    )
+    output = tmp_path / "empty_captions.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    report = validate_kdenlive_file(output)
+    assert report["ok"] is True
+    assert report["subtitle_file"] == ""
+
+
+def test_broll_z_hint_overlap_and_audio_stage(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    first = tmp_path / "first.mp4"
+    first.write_bytes(b"first")
+    second = tmp_path / "second.mp4"
+    second.write_bytes(b"second")
+    third = tmp_path / "third.mp4"
+    third.write_bytes(b"third")
+    broll = _manifest(
+        stage="broll",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="first",
+                stage="broll",
+                kind="video",
+                path=str(first),
+                start_sec=0.0,
+                end_sec=1.0,
+                duration_sec=1.0,
+                z_hint=20,
+                meta={
+                    "video_fade_in_frames": 5,
+                    "transform_keyframes": [
+                        {
+                            "frame_offset": 0,
+                            "x": 0,
+                            "y": 0,
+                            "width": 1280,
+                            "height": 720,
+                        },
+                        {
+                            "frame_offset": 15,
+                            "x": 100,
+                            "y": 0,
+                            "width": 1280,
+                            "height": 720,
+                        },
+                    ],
+                },
+            ),
+            AssetEntry(
+                asset_id="second",
+                stage="broll",
+                kind="video",
+                path=str(second),
+                start_sec=0.5,
+                end_sec=1.5,
+                duration_sec=1.0,
+                z_hint=20,
+            ),
+            AssetEntry(
+                asset_id="third",
+                stage="broll",
+                kind="video",
+                path=str(third),
+                start_sec=2.0,
+                end_sec=3.0,
+                duration_sec=1.0,
+                z_hint=20,
+            ),
+        ],
+    )
+    audio_path = tmp_path / "music.wav"
+    audio_path.write_bytes(b"music")
+    audio = _manifest(
+        stage="audio",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="music",
+                stage="audio",
+                kind="music",
+                path=str(audio_path),
+                start_sec=1.0,
+                end_sec=2.0,
+                duration_sec=1.0,
+                z_hint=10,
+                meta={
+                    "fade_in_frames": 5,
+                    "fade_out_frames": 5,
+                    "volume_keyframes": [
+                        {"frame_offset": 0, "db": 0.0},
+                        {"frame_offset": 15, "db": -6.0},
+                    ],
+                },
+            )
+        ],
+    )
+    broll_path = _write_manifest(tmp_path, "broll.json", broll)
+    audio_manifest_path = _write_manifest(
+        tmp_path,
+        "audio.json",
+        audio,
+    )
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={
+            "broll": str(broll_path),
+            "audio": str(audio_manifest_path),
+        },
+    )
+    output = tmp_path / "layered.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    report = validate_kdenlive_file(output)
+    assert report["video_tracks"] == 3
+    assert report["video_clips"] == 5
+    assert report["audio_tracks"] == 2
+    assert report["audio_clips"] == 3
+
+    root = ET.parse(output).getroot()
+    services = {
+        prop.text
+        for prop in root.findall(
+            ".//filter/property[@name='mlt_service']"
+        )
+    }
+    assert "qtblend" in services
+    assert "volume" in services
+
+
+def test_public_envelope_api() -> None:
+    assert callable(vf_core.base_timeline_from_video)
+    assert callable(vf_core.upsert_stage_manifest)
+    assert callable(vf_core.compile_envelope_kdenlive)
+    assert vf_core.BaseTimeline is BaseTimeline

@@ -1555,6 +1555,7 @@ def _bridge_export_artifacts(
     work_transcript = work / "edited_transcript.json"
     result = {
         "edited_transcript_path": "",
+        "base_timeline_path": "",
         "job_state_path": "",
     }
     if not work_transcript.is_file():
@@ -1595,46 +1596,53 @@ def _bridge_export_artifacts(
             ),
             None,
         )
-    if primary is None:
-        job_path = work / "job_state.json"
-        job = JobState(
-            job_id=work.name or "job",
-            project_dir=str(work),
-            source_video=str(Path(plan.source_path).resolve()),
-            base_video="",
-            edited_transcript_path=str(work_transcript.resolve()),
-            kdenlive_path=kdenlive_path,
-            completed_stages=["cut"],
-        )
-        write_json_atomic(job_path, job)
-        result["edited_transcript_path"] = str(
-            work_transcript.resolve()
-        )
-        result["job_state_path"] = str(job_path.resolve())
-        return result
-    primary_path = Path(str(primary["path"])).resolve()
+    primary_path = (
+        Path(str(primary["path"])).resolve()
+        if primary is not None
+        else None
+    )
+    if primary_path is not None:
+        artifact_stem = primary_path.stem
+    elif kdenlive_path:
+        artifact_stem = Path(kdenlive_path).stem
+    else:
+        artifact_stem = Path(plan.source_path).stem
+
+    base_timeline = nle.build_base_timeline(plan)
+    work_base = work / "base_timeline.json"
+    out_base = output / f"{artifact_stem}_base_timeline.json"
+    write_json_atomic(work_base, base_timeline)
+    write_json_atomic(out_base, base_timeline)
+
     transcript = read_json_model(work_transcript, EditedTranscript)
     transcript = transcript.model_copy(
-        update={"edited_video": str(primary_path)}
+        update={
+            "edited_video": (
+                str(primary_path) if primary_path is not None else ""
+            )
+        }
     )
     write_json_atomic(work_transcript, transcript)
     out_transcript = (
-        output / f"{primary_path.stem}_edited_transcript.json"
+        output / f"{artifact_stem}_edited_transcript.json"
     )
     write_json_atomic(out_transcript, transcript)
-    job_path = output / f"{primary_path.stem}_job_state.json"
+
     job = JobState(
         job_id=work.name or "job",
         project_dir=str(work),
         source_video=str(Path(plan.source_path).resolve()),
-        base_video=str(primary_path),
+        base_video=str(primary_path) if primary_path is not None else "",
+        base_timeline_path=str(out_base.resolve()),
         edited_transcript_path=str(out_transcript.resolve()),
         kdenlive_path=kdenlive_path,
         completed_stages=["cut"],
     )
+    job_path = output / f"{artifact_stem}_job_state.json"
     write_json_atomic(job_path, job)
     write_json_atomic(work / "job_state.json", job)
     result["edited_transcript_path"] = str(out_transcript.resolve())
+    result["base_timeline_path"] = str(out_base.resolve())
     result["job_state_path"] = str(job_path.resolve())
     return result
 

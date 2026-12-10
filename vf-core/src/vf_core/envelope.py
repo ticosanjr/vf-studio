@@ -1,0 +1,464 @@
+"""Cumulative Kdenlive envelope compiler for staged assets."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .contracts import (
+    AssetEntry,
+    JobState,
+    StageManifest,
+    read_json_model,
+    write_json_atomic,
+)
+from .ffmpeg import CoreMediaError, probe_media
+from .kdenlive import (
+    KdenliveAsset,
+    KdenliveClipItem,
+    KdenliveProfile,
+    KdenliveProjectSpec,
+    KdenliveTrackSpec,
+    KdenliveTransformKeyframe,
+    KdenliveVolumeKeyframe,
+    compile_kdenlive_project,
+)
+
+
+class BaseTimeline(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
+    source_video: str = Field(min_length=1)
+    edited_duration_sec: float = Field(ge=0.0)
+    profile: KdenliveProfile
+    assets: list[KdenliveAsset] = Field(default_factory=list)
+    tracks: list[KdenliveTrackSpec] = Field(default_factory=list)
+
+
+def base_timeline_from_video(video_path: Path) -> BaseTimeline:
+    """Build a two-track timeline preserving the whole source video."""
+    video = Path(video_path).expanduser().resolve()
+    probe = probe_media(video)
+    if not probe.has_video or probe.total_frames <= 0:
+        raise CoreMediaError(
+            f"invalid video for base timeline: {video}",
+            code="invalid_video",
+        )
+    duration_frames = probe.total_frames
+    profile = KdenliveProfile(
+        width=probe.width,
+        height=probe.height,
+        fps_num=probe.fps_num,
+        fps_den=probe.fps_den,
+    )
+    asset = KdenliveAsset(
+        asset_id="source",
+        path=str(video),
+        kind="video",
+        duration_frames=duration_frames,
+        width=probe.width,
+        height=probe.height,
+        fps_num=probe.fps_num,
+        fps_den=probe.fps_den,
+        sample_rate=probe.sample_rate,
+        channels=probe.channels or 2,
+        video_index=max(0, probe.video_stream_index),
+        audio_index=max(0, probe.audio_stream_index),
+        bit_rate=probe.bit_rate,
+        file_size=probe.file_size,
+    )
+    clip = KdenliveClipItem(
+        asset_id="source",
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=duration_frames,
+        av_group_key="source",
+    )
+    audio_clips = [clip] if probe.has_audio else []
+    return BaseTimeline(
+        source_video=str(video),
+        edited_duration_sec=(
+            duration_frames * probe.fps_den / probe.fps_num
+        ),
+        profile=profile,
+        assets=[asset],
+        tracks=[
+            KdenliveTrackSpec(
+                name="A1",
+                kind="audio",
+                clips=audio_clips,
+            ),
+            KdenliveTrackSpec(
+                name="V1",
+                kind="video",
+                clips=[clip],
+            ),
+        ],
+    )
+
+
+def upsert_stage_manifest(
+    job_state_path: Path,
+    manifest: StageManifest,
+    manifest_path: Path,
+    *,
+    kdenlive_path: Path | None = None,
+) -> JobState:
+    """Write a stage manifest and merge it into an existing JobState."""
+    job_path = Path(job_state_path)
+    manifest_file = Path(manifest_path)
+    write_json_atomic(manifest_file, manifest)
+    job = read_json_model(job_path, JobState)
+    completed = list(job.completed_stages)
+    if manifest.stage not in completed:
+        completed.append(manifest.stage)
+    manifests = dict(job.manifests)
+    manifests[manifest.stage] = str(manifest_file.resolve())
+    update: dict[str, Any] = {
+        "completed_stages": completed,
+        "manifests": manifests,
+    }
+    if kdenlive_path is not None:
+        update["kdenlive_path"] = str(Path(kdenlive_path).resolve())
+    updated = job.model_copy(update=update)
+    write_json_atomic(job_path, updated)
+    return updated
+
+
+def _resolve_from_job(job_path: Path, raw: str) -> Path:
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() else job_path.parent / path
+
+
+def _load_base_timeline(job: JobState, job_path: Path) -> BaseTimeline:
+    if job.base_timeline_path:
+        return read_json_model(
+            _resolve_from_job(job_path, job.base_timeline_path),
+            BaseTimeline,
+        )
+    source = job.base_video or job.source_video
+    return base_timeline_from_video(
+        _resolve_from_job(job_path, source)
+    )
+
+
+def _frame_at(seconds: float, profile: KdenliveProfile) -> int:
+    return max(
+        0,
+        int(round(seconds * profile.fps_num / profile.fps_den)),
+    )
+
+
+def _unique_id(raw: str, used: set[str]) -> str:
+    candidate = raw
+    index = 2
+    while candidate in used:
+        candidate = f"{raw}_{index}"
+        index += 1
+    used.add(candidate)
+    return candidate
+
+
+def _entry_frames(
+    entry: AssetEntry,
+    profile: KdenliveProfile,
+) -> tuple[int, int]:
+    start = _frame_at(entry.start_sec, profile)
+    end = _frame_at(entry.end_sec, profile)
+    return start, max(1, end - start)
+
+
+def _meta_int(meta: dict[str, Any], key: str, default: int = 0) -> int:
+    try:
+        return int(meta.get(key, default) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _transform_keyframes(
+    meta: dict[str, Any],
+) -> list[KdenliveTransformKeyframe]:
+    raw = meta.get("transform_keyframes") or []
+    if not isinstance(raw, list):
+        return []
+    return [
+        KdenliveTransformKeyframe.model_validate(item)
+        for item in raw
+    ]
+
+
+def _volume_keyframes(
+    meta: dict[str, Any],
+) -> list[KdenliveVolumeKeyframe]:
+    raw = meta.get("volume_keyframes") or []
+    if not isinstance(raw, list):
+        return []
+    return [
+        KdenliveVolumeKeyframe.model_validate(item)
+        for item in raw
+    ]
+
+
+def _asset_from_entry(
+    entry: AssetEntry,
+    *,
+    asset_id: str,
+    kind: Literal["video", "audio", "image"],
+    duration_frames: int,
+    profile: KdenliveProfile,
+) -> KdenliveAsset:
+    meta = entry.meta
+    if kind == "audio":
+        video_index = -1
+        audio_index = _meta_int(meta, "audio_index", 0)
+    elif kind == "image":
+        video_index = 0
+        audio_index = -1
+    else:
+        video_index = _meta_int(meta, "video_index", 0)
+        audio_index = _meta_int(meta, "audio_index", 1)
+    return KdenliveAsset(
+        asset_id=asset_id,
+        path=entry.path,
+        kind=kind,
+        duration_frames=max(1, duration_frames),
+        width=_meta_int(meta, "width", 0),
+        height=_meta_int(meta, "height", 0),
+        fps_num=max(1, _meta_int(meta, "fps_num", profile.fps_num)),
+        fps_den=max(1, _meta_int(meta, "fps_den", profile.fps_den)),
+        sample_rate=max(1, _meta_int(meta, "sample_rate", 48000)),
+        channels=max(0, _meta_int(meta, "channels", 2)),
+        video_index=video_index,
+        audio_index=audio_index,
+        bit_rate=_meta_int(meta, "bit_rate", 0),
+        file_size=_meta_int(meta, "file_size", 0),
+    )
+
+
+def _clip_from_entry(
+    entry: AssetEntry,
+    *,
+    asset_id: str,
+    kind: Literal["video", "audio", "image"],
+    profile: KdenliveProfile,
+) -> KdenliveClipItem:
+    timeline_in, duration = _entry_frames(entry, profile)
+    meta = entry.meta
+    source_in = max(0, _meta_int(meta, "source_in_frame", 0))
+    av_group_key = str(meta.get("av_group_key") or entry.asset_id)
+    if kind == "audio":
+        return KdenliveClipItem(
+            asset_id=asset_id,
+            timeline_in_frame=timeline_in,
+            source_in_frame=source_in,
+            duration_frames=duration,
+            av_group_key=av_group_key,
+            fade_in_frames=max(0, _meta_int(meta, "fade_in_frames", 0)),
+            fade_out_frames=max(0, _meta_int(meta, "fade_out_frames", 0)),
+            volume_keyframes=_volume_keyframes(meta),
+        )
+    return KdenliveClipItem(
+        asset_id=asset_id,
+        timeline_in_frame=timeline_in,
+        source_in_frame=source_in,
+        duration_frames=duration,
+        av_group_key=av_group_key,
+        video_fade_in_frames=max(
+            0,
+            _meta_int(
+                meta,
+                "video_fade_in_frames",
+                _meta_int(meta, "fade_in_frames", 0),
+            ),
+        ),
+        video_fade_out_frames=max(
+            0,
+            _meta_int(
+                meta,
+                "video_fade_out_frames",
+                _meta_int(meta, "fade_out_frames", 0),
+            ),
+        ),
+        transform_keyframes=_transform_keyframes(meta),
+    )
+
+
+def _next_track_number(existing: set[str], prefix: str) -> int:
+    numbers = [
+        int(name[len(prefix):])
+        for name in existing
+        if name.startswith(prefix)
+        and name[len(prefix):].isdigit()
+    ]
+    return max(numbers, default=1) + 1
+
+
+def _overlaps(
+    intervals: list[tuple[int, int]],
+    start: int,
+    end: int,
+) -> bool:
+    return any(start < other_end and end > other_start for other_start, other_end in intervals)
+
+
+def _allocate_tracks(
+    entries: list[tuple[str, AssetEntry]],
+    *,
+    kind: Literal["audio", "video", "image"],
+    prefix: str,
+    profile: KdenliveProfile,
+    used_asset_ids: set[str],
+    existing_names: set[str],
+    assets_out: list[KdenliveAsset],
+) -> list[KdenliveTrackSpec]:
+    buckets: list[tuple[KdenliveTrackSpec, list[tuple[int, int]]]] = []
+    for stage, entry in sorted(
+        entries,
+        key=lambda item: (item[1].z_hint, item[1].start_sec, item[0]),
+    ):
+        asset_id = _unique_id(
+            f"{stage}_{entry.asset_id}",
+            used_asset_ids,
+        )
+        entry_kind = _asset_kind(entry) or kind
+        start, duration = _entry_frames(entry, profile)
+        end = start + duration
+        clip = _clip_from_entry(
+            entry,
+            asset_id=asset_id,
+            kind=entry_kind,
+            profile=profile,
+        )
+        target: KdenliveTrackSpec | None = None
+        for track, intervals in buckets:
+            if not _overlaps(intervals, start, end):
+                target = track
+                intervals.append((start, end))
+                break
+        if target is None:
+            number = _next_track_number(existing_names, prefix)
+            name = f"{prefix}{number}"
+            existing_names.add(name)
+            target = KdenliveTrackSpec(
+                name=name,
+                kind="audio" if kind == "audio" else "video",
+                clips=[],
+            )
+            buckets.append((target, [(start, end)]))
+        target.clips.append(clip)
+        assets_out.append(
+            _asset_from_entry(
+                entry,
+                asset_id=asset_id,
+                kind=entry_kind,
+                duration_frames=(
+                    duration
+                    + max(0, _meta_int(entry.meta, "source_in_frame", 0))
+                ),
+                profile=profile,
+            )
+        )
+    return [track for track, _ in buckets]
+
+
+def _asset_kind(entry: AssetEntry) -> Literal["video", "audio", "image"] | None:
+    if entry.kind == "video":
+        return "video"
+    if entry.kind == "image":
+        return "image"
+    if entry.kind in {"audio", "music", "sfx"}:
+        return "audio"
+    return None
+
+
+def compile_envelope_kdenlive(
+    job_state_path: Path,
+    output_kdenlive_path: Path,
+    *,
+    sequence_name: str = "Sequence 1",
+    use_relative_inside_root: bool = False,
+) -> Path:
+    """Compile a cumulative Kdenlive project from a JobState envelope."""
+    job_path = Path(job_state_path)
+    job = read_json_model(job_path, JobState)
+    base = _load_base_timeline(job, job_path)
+    assets = [asset.model_copy(deep=True) for asset in base.assets]
+    tracks = [track.model_copy(deep=True) for track in base.tracks]
+    used_asset_ids = {asset.asset_id for asset in assets}
+    existing_names = {track.name for track in tracks}
+    subtitle_ass_path = ""
+    video_entries: list[tuple[str, AssetEntry]] = []
+    audio_entries: list[tuple[str, AssetEntry]] = []
+
+    for stage, raw_manifest in job.manifests.items():
+        manifest_path = _resolve_from_job(job_path, raw_manifest)
+        if not manifest_path.is_file():
+            raise FileNotFoundError("manifest_missing")
+        manifest = read_json_model(manifest_path, StageManifest)
+        stage = manifest.stage
+        approved = [
+            asset for asset in manifest.assets if asset.approved
+        ]
+        if stage == "captions":
+            subtitle = next(
+                (
+                    asset
+                    for asset in approved
+                    if asset.kind == "subtitle"
+                    and asset.path.lower().endswith(".ass")
+                ),
+                None,
+            )
+            if subtitle is not None:
+                subtitle_ass_path = str(
+                    Path(subtitle.path).expanduser().resolve()
+                )
+        elif stage in {"broll", "motion"}:
+            for entry in approved:
+                if _asset_kind(entry) in {"video", "image"}:
+                    video_entries.append((stage, entry))
+        elif stage == "audio":
+            for entry in approved:
+                if _asset_kind(entry) == "audio":
+                    audio_entries.append((stage, entry))
+
+    assets_out: list[KdenliveAsset] = []
+    audio_tracks = _allocate_tracks(
+        audio_entries,
+        kind="audio",
+        prefix="A",
+        profile=base.profile,
+        used_asset_ids=used_asset_ids,
+        existing_names=existing_names,
+        assets_out=assets_out,
+    )
+    tracks.extend(audio_tracks)
+    assets.extend(assets_out)
+    assets_out = []
+    video_tracks = _allocate_tracks(
+        video_entries,
+        kind="video",
+        prefix="V",
+        profile=base.profile,
+        used_asset_ids=used_asset_ids,
+        existing_names=existing_names,
+        assets_out=assets_out,
+    )
+    tracks.extend(video_tracks)
+    assets.extend(assets_out)
+
+    spec = KdenliveProjectSpec(
+        profile=base.profile,
+        assets=assets,
+        tracks=tracks,
+        subtitle_ass_path=subtitle_ass_path,
+        sequence_name=sequence_name,
+    )
+    return compile_kdenlive_project(
+        spec,
+        Path(output_kdenlive_path),
+        use_relative_inside_root=use_relative_inside_root,
+    )

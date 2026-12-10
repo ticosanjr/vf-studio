@@ -745,7 +745,7 @@ def _av_groups(
 ) -> list[dict[str, Any]]:
     audio: dict[str, tuple[int, KdenliveClipItem]] = {}
     video: dict[str, tuple[int, KdenliveClipItem]] = {}
-    track_index = 1
+    track_index = 0
     for track in ordered_tracks:
         for clip in track.clips:
             if not clip.av_group_key:

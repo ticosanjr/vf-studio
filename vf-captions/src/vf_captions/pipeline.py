@@ -1,0 +1,325 @@
+"""Kdenlive-first caption pipeline with opt-in MP4 rendering."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import ValidationError
+from vf_core.contracts import (
+    AssetEntry,
+    EditedTranscript,
+    JobState,
+    StageManifest,
+    read_json_model,
+    write_json_atomic,
+)
+from vf_core.envelope import (
+    BaseTimeline,
+    base_timeline_from_video,
+    compile_envelope_kdenlive,
+    upsert_stage_manifest,
+)
+from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
+from vf_core.transcript import resolve_transcript
+
+from .ass_writer import (
+    dialogue_count,
+    write_captions_files,
+)
+from .chunker import build_caption_chunks
+from .models import (
+    CaptionChunk,
+    CaptionGenerateResult,
+    CaptionPlan,
+    CaptionRange,
+)
+
+HighlightMode = Literal["active_word", "karaoke_fill"]
+
+
+def _resolve_path(base: Path, raw: str) -> Path:
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() else base / path
+
+
+def _load_transcript(
+    job: JobState,
+    job_path: Path,
+    transcript_path: Path | None,
+) -> tuple[EditedTranscript, Path]:
+    raw = (
+        str(transcript_path)
+        if transcript_path is not None
+        else job.edited_transcript_path
+    )
+    if not raw:
+        raise FileNotFoundError("transcript_not_found")
+    path = _resolve_path(job_path.parent, raw)
+    if not path.is_file():
+        raise FileNotFoundError("transcript_not_found")
+    try:
+        transcript = read_json_model(path, EditedTranscript)
+    except (ValidationError, ValueError) as exc:
+        raise ValueError("invalid_transcript_schema") from exc
+    return transcript, path.resolve()
+
+
+def _project_geometry(
+    job: JobState,
+    job_path: Path,
+    transcript: EditedTranscript,
+) -> tuple[int, int, int, int]:
+    if not job.base_timeline_path:
+        return (
+            transcript.width,
+            transcript.height,
+            transcript.fps_num,
+            transcript.fps_den,
+        )
+    base_path = _resolve_path(
+        job_path.parent,
+        job.base_timeline_path,
+    )
+    base = read_json_model(base_path, BaseTimeline)
+    return (
+        base.profile.width,
+        base.profile.height,
+        base.profile.fps_num,
+        base.profile.fps_den,
+    )
+
+
+def _project_stem(
+    job: JobState,
+    project_name: str,
+) -> str:
+    if project_name:
+        name = project_name
+        if name.endswith(".kdenlive"):
+            name = name[: -len(".kdenlive")]
+        return name
+    return f"{Path(job.source_video).stem}_captions"
+
+
+def _prepare_job_copy(
+    job_path: Path,
+    output_dir: Path,
+) -> Path:
+    if job_path.parent.resolve() == output_dir.resolve():
+        return job_path
+    job = read_json_model(job_path, JobState)
+    update: dict[str, str] = {}
+    for field in (
+        "source_video",
+        "base_video",
+        "base_timeline_path",
+        "edited_transcript_path",
+    ):
+        value = getattr(job, field)
+        if value:
+            update[field] = str(
+                _resolve_path(job_path.parent, value).resolve()
+            )
+    copied = job.model_copy(update=update)
+    target = output_dir / job_path.name
+    write_json_atomic(target, copied)
+    return target
+
+
+def _standalone_job(
+    output_dir: Path,
+    video_path: Path,
+    transcript_path: Path,
+) -> tuple[JobState, Path]:
+    base = base_timeline_from_video(video_path)
+    base_path = output_dir / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    job = JobState(
+        job_id=output_dir.name or "captions",
+        project_dir=str(output_dir),
+        source_video=str(video_path.expanduser().resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_path.resolve()),
+        completed_stages=[],
+        manifests={},
+    )
+    job_path = output_dir / "job_state.json"
+    write_json_atomic(job_path, job)
+    return job, job_path
+
+
+def _unique_presets(
+    chunks: Sequence[CaptionChunk],
+) -> str:
+    names: list[str] = []
+    for chunk in chunks:
+        name = chunk.preset.name
+        if name not in names:
+            names.append(name)
+    return ",".join(names)
+
+
+def generate_captions_project(
+    *,
+    output_dir: Path,
+    job_state_path: Path | None = None,
+    video_path: Path | None = None,
+    transcript_path: Path | None = None,
+    preset: str = "auto",
+    ranges: Sequence[CaptionRange | dict[str, Any]] = (),
+    highlight_mode: HighlightMode = "active_word",
+    max_words_per_line: int = 0,
+    max_lines: int = 0,
+    uppercase: bool | None = None,
+    language: str = "pt",
+    glossary: Sequence[str] = (),
+    allow_fallback_asr: bool = True,
+    project_name: str = "",
+) -> CaptionGenerateResult:
+    if job_state_path is None and video_path is None:
+        raise ValueError("missing_caption_input")
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+
+    if job_state_path is not None:
+        job_path = _prepare_job_copy(
+            Path(job_state_path),
+            output,
+        )
+        job = read_json_model(job_path, JobState)
+        transcript, resolved_transcript = _load_transcript(
+            job,
+            job_path,
+            Path(transcript_path) if transcript_path else None,
+        )
+    else:
+        video = Path(str(video_path)).expanduser().resolve()
+        transcript, resolved_transcript = resolve_transcript(
+            video,
+            transcript_path=transcript_path,
+            work_dir=output / "work",
+            language=language,
+            glossary=glossary,
+            allow_fallback_asr=allow_fallback_asr,
+        )
+        job, job_path = _standalone_job(
+            output,
+            video,
+            resolved_transcript,
+        )
+
+    width, height, fps_num, fps_den = _project_geometry(
+        job,
+        job_path,
+        transcript,
+    )
+    chunks = build_caption_chunks(
+        transcript,
+        ranges,
+        preset=preset,
+        width=width,
+        height=height,
+        max_words_per_line=max_words_per_line,
+        max_lines=max_lines,
+        uppercase=uppercase,
+    )
+    stem = _project_stem(job, project_name)
+    kdenlive_path = output / f"{stem}.kdenlive"
+    ass_path = Path(str(kdenlive_path) + ".ass")
+    srt_path = output / f"{stem}.srt"
+    write_captions_files(
+        chunks,
+        ass_path,
+        srt_path,
+        highlight_mode=highlight_mode,
+    )
+    total_dialogues = dialogue_count(chunks, highlight_mode)
+    first_start = chunks[0].start_sec
+    last_end = chunks[-1].end_sec
+    caption_plan = CaptionPlan(
+        source_video=job.source_video,
+        width=width,
+        height=height,
+        fps_num=fps_num,
+        fps_den=fps_den,
+        preset=preset,
+        highlight_mode=highlight_mode,
+        chunks=chunks,
+        dialogue_count=total_dialogues,
+    )
+    plan_path = output / "assets" / "captions" / "captions_plan.json"
+    write_json_atomic(plan_path, caption_plan)
+    manifest = StageManifest(
+        stage="captions",
+        base_video=job.base_video or job.source_video,
+        assets=[
+            AssetEntry(
+                asset_id="captions_ass",
+                stage="captions",
+                kind="subtitle",
+                path=str(ass_path.resolve()),
+                start_sec=first_start,
+                end_sec=last_end,
+                duration_sec=last_end - first_start,
+                z_hint=40,
+                provider="vf-captions",
+                meta={
+                    "highlight_mode": highlight_mode,
+                    "preset": _unique_presets(chunks),
+                    "dialogue_count": total_dialogues,
+                },
+            )
+        ],
+        kdenlive_path=str(kdenlive_path.resolve()),
+        created_at_utc=datetime.now(UTC).isoformat(),
+    )
+    manifest_path = output / "manifests" / "captions.json"
+    upsert_stage_manifest(
+        job_path,
+        manifest,
+        manifest_path,
+        kdenlive_path=kdenlive_path,
+    )
+    compile_envelope_kdenlive(
+        job_path,
+        kdenlive_path,
+    )
+    return CaptionGenerateResult(
+        kdenlive_path=str(kdenlive_path.resolve()),
+        ass_path=str(ass_path.resolve()),
+        srt_path=str(srt_path.resolve()),
+        manifest_path=str(manifest_path.resolve()),
+        job_state_path=str(job_path.resolve()),
+        caption_plan_path=str(plan_path.resolve()),
+        preset_used=_unique_presets(chunks),
+        chunk_count=len(chunks),
+        dialogue_count=total_dialogues,
+        transcript_origin=transcript.origin,
+    )
+
+
+def render_captions_kdenlive(
+    kdenlive_path: Path,
+    output_mp4_path: Path | None = None,
+    *,
+    mode: Literal["preview", "final"] = "final",
+    use_nvenc: bool = True,
+    auto_suffix_if_locked: bool = True,
+) -> MeltRenderResult:
+    project = Path(kdenlive_path)
+    output = (
+        Path(output_mp4_path)
+        if output_mp4_path is not None
+        else project.with_suffix(".mp4")
+    )
+    return render_kdenlive_mp4(
+        project,
+        output,
+        mode=mode,
+        use_nvenc=use_nvenc,
+        auto_suffix_if_locked=auto_suffix_if_locked,
+    )

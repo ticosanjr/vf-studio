@@ -334,8 +334,8 @@ def test_compile_kdenlive_v11_schema_and_rules(tmp_path: Path) -> None:
     assert groups == [
         {
             "children": [
+                {"data": "0:0:-1", "leaf": "clip", "type": "Leaf"},
                 {"data": "1:0:-1", "leaf": "clip", "type": "Leaf"},
-                {"data": "2:0:-1", "leaf": "clip", "type": "Leaf"},
             ],
             "type": "AVSplit",
         }

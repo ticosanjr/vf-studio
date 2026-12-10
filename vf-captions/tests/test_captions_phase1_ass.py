@@ -1,0 +1,360 @@
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+from vf_core.contracts import EditedSentence, EditedTranscript, EditedWord
+
+import vf_captions
+from vf_captions.ass_writer import (
+    dialogue_count,
+    escape_ass_text,
+    format_ass_time,
+    format_srt_time,
+    render_ass,
+    render_srt,
+    validate_ass_file,
+    write_captions_files,
+)
+from vf_captions.chunker import build_caption_chunks
+from vf_captions.models import (
+    CaptionRange,
+    CaptionWordTiming,
+)
+from vf_captions.presets import (
+    ASS_COLOR_PATTERN,
+    PRESETS,
+    list_presets,
+    preset_fonts_status,
+    resolve_preset,
+)
+
+
+def _transcript(
+    words: list[tuple[str, float, float]],
+    *,
+    text: str = "",
+    width: int = 1920,
+    height: int = 1080,
+    duration: float = 10.0,
+) -> EditedTranscript:
+    edited_words = [
+        EditedWord(
+            word=word_text,
+            edited_start_sec=start,
+            edited_end_sec=end,
+            source_start_sec=start,
+            source_end_sec=end,
+        )
+        for word_text, start, end in words
+    ]
+    sentence = EditedSentence(
+        id=0,
+        edited_start_sec=words[0][1] if words else 0.0,
+        edited_end_sec=words[-1][2] if words else duration,
+        source_start_sec=words[0][1] if words else 0.0,
+        source_end_sec=words[-1][2] if words else duration,
+        text=text or " ".join(word for word, _, _ in words),
+        words=edited_words,
+    )
+    return EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=width,
+        height=height,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=duration,
+        sentences=[sentence],
+    )
+
+
+def test_caption_models_and_range_validation() -> None:
+    valid = CaptionRange(start_sec=1.0, end_sec=2.0)
+    assert valid.end_sec == 2.0
+    with pytest.raises(ValidationError, match="range_invalid_bounds"):
+        CaptionRange(start_sec=5.0, end_sec=5.0)
+    with pytest.raises(ValidationError, match="range_invalid_bounds"):
+        CaptionRange(start_sec=2.0, end_sec=1.0)
+    with pytest.raises(ValidationError):
+        CaptionRange(start_sec=0.0, end_sec=1.0, unexpected=True)
+    with pytest.raises(ValidationError):
+        CaptionWordTiming(
+            text="x",
+            start_sec=-1.0,
+            end_sec=0.0,
+        )
+
+
+def test_presets_exact_values_and_auto() -> None:
+    assert len(PRESETS) == 6
+    assert len(list_presets("16:9")) == 3
+    assert len(list_presets("9:16")) == 3
+    assert {preset.orientation for preset in list_presets("all")} == {
+        "16:9",
+        "9:16",
+    }
+    for preset in PRESETS.values():
+        assert re.fullmatch(ASS_COLOR_PATTERN, preset.primary_ass_color)
+        assert re.fullmatch(ASS_COLOR_PATTERN, preset.active_ass_color)
+        assert re.fullmatch(ASS_COLOR_PATTERN, preset.back_ass_color)
+
+    bold = PRESETS["yt_bold_karaoke"]
+    assert (bold.font_name, bold.font_size) == ("Arial", 66)
+    assert bold.uppercase is True and bold.bold is True
+    assert bold.active_ass_color == "&H0000E5FF"
+    assert bold.max_words_per_line == 4
+    assert bold.max_lines == 1
+
+    short = PRESETS["short_opus_yellow"]
+    assert (short.width, short.height, short.margin_v) == (
+        1080,
+        1920,
+        420,
+    )
+    assert short.active_ass_color == "&H0000E5FF"
+
+    box = PRESETS["yt_minimal_box"]
+    assert box.back_ass_color == "&H80000000"
+    assert box.border_style == 3
+
+    assert resolve_preset("auto", 1920, 1080).name == "yt_bold_karaoke"
+    assert resolve_preset("auto", 1080, 1920).name == "short_opus_yellow"
+    assert resolve_preset("yt_clean", 1080, 1920).name == "yt_clean"
+    with pytest.raises(ValueError, match="unknown_caption_preset"):
+        resolve_preset("missing", 1920, 1080)
+
+    status = preset_fonts_status()
+    assert "Arial" in status
+    assert "Segoe UI" in status
+    assert "Impact" in status
+    assert all(isinstance(value, bool) for value in status.values())
+
+
+def test_captions_do_not_import_vf_cut() -> None:
+    source_dir = Path(vf_captions.__file__).parent
+    for path in sorted(source_dir.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            modules: list[str] = []
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                modules = [node.module]
+            for module in modules:
+                assert module != "vf_cut"
+                assert not module.startswith("vf_cut.")
+
+
+def test_range_selectivity_and_preset_override() -> None:
+    transcript = _transcript(
+        [
+            ("fora", 0.0, 0.5),
+            ("dentro", 1.0, 1.5),
+            ("tambem", 2.0, 2.5),
+            ("fora2", 5.0, 5.5),
+        ]
+    )
+    chunks = build_caption_chunks(
+        transcript,
+        [CaptionRange(start_sec=0.8, end_sec=2.8)],
+        preset="yt_clean",
+    )
+    words = [
+        word.text for chunk in chunks for word in chunk.words
+    ]
+    assert words == ["dentro", "tambem"]
+    assert all(chunk.preset.name == "yt_clean" for chunk in chunks)
+
+    overridden = build_caption_chunks(
+        transcript,
+        [
+            CaptionRange(
+                start_sec=0.0,
+                end_sec=0.8,
+                preset="yt_clean",
+            ),
+            CaptionRange(
+                start_sec=1.0,
+                end_sec=2.8,
+                preset="short_clean_white",
+            ),
+        ],
+        preset="yt_bold_karaoke",
+    )
+    preset_names = {
+        chunk.preset.name for chunk in overridden
+    }
+    assert preset_names == {"yt_clean", "short_clean_white"}
+    overridden_words = {
+        word.text for chunk in overridden for word in chunk.words
+    }
+    assert overridden_words == {"fora", "dentro", "tambem"}
+
+
+def _dialogue_rows(ass_text: str) -> list[list[str]]:
+    return [
+        line.split(",", 9)
+        for line in ass_text.splitlines()
+        if line.startswith("Dialogue:")
+    ]
+
+
+def _ass_seconds(value: str) -> float:
+    hours, minutes, seconds = value.split(":")
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+def test_active_word_events_are_sequential_and_kdenlive_ready() -> None:
+    transcript = _transcript(
+        [
+            ("um", 0.0, 0.4),
+            ("dois", 0.5, 0.9),
+            ("tres", 1.0, 1.4),
+        ]
+    )
+    chunks = build_caption_chunks(
+        transcript,
+        [CaptionRange(start_sec=0.0, end_sec=2.0)],
+        preset="yt_clean",
+    )
+    ass_text = render_ass(chunks, "active_word")
+    rows = _dialogue_rows(ass_text)
+    assert len(rows) == 3
+    assert "[Kdenlive Extradata]" in ass_text
+    assert "DefaultStyles: yt_clean" in ass_text
+    assert "PlayResX: 1920" in ass_text
+    assert "PlayResY: 1080" in ass_text
+    assert "\\c&H0000D7FF&" in ass_text
+    for previous, following in zip(rows, rows[1:], strict=False):
+        assert _ass_seconds(previous[2]) <= _ass_seconds(following[1])
+
+
+def test_karaoke_fill_preserves_accents_and_srt() -> None:
+    words = [
+        ("ação,", 0.0, 0.5),
+        ("público,", 0.5, 1.0),
+        ("já,", 1.0, 1.5),
+        ("órgão,", 1.5, 2.0),
+        ("é,", 2.0, 2.5),
+        ("à", 2.5, 3.0),
+    ]
+    transcript = _transcript(words)
+    chunks = build_caption_chunks(
+        transcript,
+        preset="yt_bold_karaoke",
+    )
+    ass_text = render_ass(chunks, "karaoke_fill")
+    rows = _dialogue_rows(ass_text)
+    assert len(rows) == len(chunks)
+    assert dialogue_count(chunks, "karaoke_fill") == len(chunks)
+    assert "\\kf" in ass_text
+    assert "AÇÃO," in ass_text
+    assert "PÚBLICO," in ass_text
+    assert "ÓRGÃO," in ass_text
+    assert "Style: yt_bold_karaoke" in ass_text
+    srt_text = render_srt(chunks)
+    assert "-->" in srt_text
+    assert "AÇÃO," in srt_text
+    assert "00:00:00,000" in srt_text
+
+
+def test_escape_and_empty_events(tmp_path: Path) -> None:
+    assert escape_ass_text("{chaves}\\x") == "\\{chaves\\}\\\\x"
+    transcript = _transcript([("{chaves}", 1.0, 1.5)])
+    chunks = build_caption_chunks(transcript, preset="yt_clean")
+    ass_text = render_ass(chunks)
+    assert "{chaves}" not in ass_text
+    assert "\\{chaves\\}" in ass_text
+
+    outside = build_caption_chunks(
+        transcript,
+        [CaptionRange(start_sec=5.0, end_sec=6.0)],
+        preset="yt_clean",
+    )
+    assert outside == []
+    ass_path = tmp_path / "empty.ass"
+    srt_path = tmp_path / "empty.srt"
+    with pytest.raises(ValueError, match="empty_ass_events"):
+        write_captions_files(outside, ass_path, srt_path)
+    assert not ass_path.exists()
+    assert not srt_path.exists()
+    with pytest.raises(ValueError, match="empty_ass_events"):
+        render_ass([])
+
+
+def test_long_timestamps_and_write_validation(tmp_path: Path) -> None:
+    assert format_ass_time(3661.25) == "1:01:01.25"
+    assert format_srt_time(3661.25) == "01:01:01,250"
+
+    transcript = _transcript([("ok", 0.0, 0.5)])
+    chunks = build_caption_chunks(transcript, preset="yt_clean")
+    ass_path = tmp_path / "captions.ass"
+    srt_path = tmp_path / "captions.srt"
+    written_ass, written_srt = write_captions_files(
+        chunks,
+        ass_path,
+        srt_path,
+    )
+    assert written_ass == ass_path
+    assert written_srt == srt_path
+    assert validate_ass_file(ass_path) is True
+    raw = ass_path.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf")
+    assert b"[Kdenlive Extradata]" in raw
+
+    invalid = tmp_path / "invalid.ass"
+    invalid.write_text("[Script Info]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid_ass_file"):
+        validate_ass_file(invalid)
+    with pytest.raises(ValueError, match="invalid_ass_file"):
+        validate_ass_file(tmp_path / "missing.ass")
+
+
+def test_minimum_word_duration_and_fallback_distribution() -> None:
+    transcript = _transcript([("curta", 1.0, 1.0)])
+    chunks = build_caption_chunks(transcript, preset="yt_clean")
+    word = chunks[0].words[0]
+    assert word.end_sec >= word.start_sec + 0.06
+
+    fallback_sentence = EditedSentence(
+        id=0,
+        edited_start_sec=1.0,
+        edited_end_sec=2.0,
+        source_start_sec=1.0,
+        source_end_sec=2.0,
+        text="alfa beta gama",
+        words=[],
+    )
+    fallback = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=3.0,
+        sentences=[fallback_sentence],
+    )
+    fallback_chunks = build_caption_chunks(
+        fallback,
+        [CaptionRange(start_sec=0.9, end_sec=2.1)],
+        preset="yt_clean",
+    )
+    fallback_words = [
+        word for chunk in fallback_chunks for word in chunk.words
+    ]
+    assert [word.text for word in fallback_words] == [
+        "alfa",
+        "beta",
+        "gama",
+    ]
+    assert all(
+        left.end_sec <= right.start_sec
+        for left, right in zip(
+            fallback_words,
+            fallback_words[1:],
+            strict=False,
+        )
+    )

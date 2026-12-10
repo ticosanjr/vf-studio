@@ -12,6 +12,10 @@ from vf_core.contracts import (
     JobState,
     read_json_model,
 )
+from vf_core.envelope import (
+    BaseTimeline,
+    compile_envelope_kdenlive,
+)
 from vf_core.kdenlive import validate_kdenlive_file
 from vf_core.melt import find_melt, render_kdenlive_mp4
 from vf_core.review import build_transcript_check_html
@@ -170,6 +174,14 @@ def test_build_edited_transcript_splits_excised_clip(
         ],
     )
     transcript = planner_reports.build_edited_transcript(plan, clips)
+    assert transcript.origin == "vf_cut"
+    assert transcript.source_video == str(
+        Path(plan.source_path).resolve()
+    )
+    assert len(transcript.sentences) >= 3
+    assert {
+        sentence.clip_id for sentence in transcript.sentences
+    } == {"1", "3"}
     clip_sentences = [
         sentence
         for sentence in transcript.sentences
@@ -188,6 +200,14 @@ def test_build_edited_transcript_splits_excised_clip(
     ]
     assert "delta" not in [word.word for word in words]
     assert "epsilon" not in [word.word for word in words]
+    assert all(
+        word.edited_start_sec <= word.edited_end_sec
+        for word in words
+    )
+    assert all(
+        word.edited_end_sec <= transcript.edited_duration_sec
+        for word in words
+    )
     assert all(
         left.edited_end_sec <= right.edited_start_sec
         for left, right in zip(words, words[1:], strict=False)
@@ -310,6 +330,10 @@ def test_write_kdenlive_26_schema(
     )
     assert groups
     assert all(group["type"] == "AVSplit" for group in groups)
+    for group in groups:
+        children = group["children"]
+        assert children[0]["data"].startswith("0:")
+        assert children[1]["data"].startswith("1:")
     audio_filter_ids = {
         item.find("property[@name='kdenlive_id']").text
         for item in root.findall(
@@ -390,13 +414,34 @@ def test_export_without_mp4_records_kdenlive_path(
     )
     assert payload["ok"] is True
     job_path = Path(str(payload["job_state_path"]))
+    transcript_path = Path(
+        str(payload["edited_transcript_path"])
+    )
+    base_path = Path(str(payload["base_timeline_path"]))
     assert job_path.is_file()
+    assert transcript_path.is_file()
+    assert base_path.is_file()
+    assert (work / "base_timeline.json").is_file()
+    assert not list(output.glob("*.mp4"))
     job = read_json_model(job_path, JobState)
     assert job.base_video == ""
     assert job.kdenlive_path.endswith(".kdenlive")
     assert Path(job.kdenlive_path).is_file()
+    assert job.base_timeline_path == str(base_path.resolve())
     assert job.completed_stages == ["cut"]
     assert (work / "job_state.json").is_file()
+    assert base_path.name == (
+        f"{Path(job.kdenlive_path).stem}_base_timeline.json"
+    )
+    base = read_json_model(base_path, BaseTimeline)
+    assert base.source_video == str(
+        Path(_plan.source_path).resolve()
+    )
+    transcript = read_json_model(
+        transcript_path,
+        EditedTranscript,
+    )
+    assert transcript.edited_video == ""
     validation = nle.validate_nle_file(
         Path(job.kdenlive_path),
         "kdenlive",
@@ -404,6 +449,100 @@ def test_export_without_mp4_records_kdenlive_path(
         expect_audio_offset=None,
     )
     assert validation.ok is True
+
+
+def test_export_recut_only_writes_base_timeline_and_job(
+    tmp_path: Path,
+    make_mp4,
+) -> None:
+    source = make_mp4("recut_only.mp4", seconds=1.0)
+    work, plan, _clips = _build_real_work(tmp_path, source)
+    output = tmp_path / "recut_only"
+    payload = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["recut"],
+        False,
+    )
+    assert payload["ok"] is True
+    assert not list(output.glob("*.mp4"))
+    job = read_json_model(
+        Path(str(payload["job_state_path"])),
+        JobState,
+    )
+    assert job.base_video == ""
+    assert job.kdenlive_path == ""
+    assert job.base_timeline_path
+    assert Path(job.base_timeline_path).is_file()
+    base = read_json_model(
+        Path(str(payload["base_timeline_path"])),
+        BaseTimeline,
+    )
+    assert base.source_video == str(
+        Path(plan.source_path).resolve()
+    )
+    assert (work / "base_timeline.json").is_file()
+
+
+def test_export_dry_run_writes_no_bridge_artifacts(
+    tmp_path: Path,
+    make_mp4,
+) -> None:
+    source = make_mp4("dry_export.mp4", seconds=1.0)
+    work, _plan, _clips = _build_real_work(tmp_path, source)
+    output = tmp_path / "dry_export"
+    payload = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["kdenlive"],
+        True,
+    )
+    assert payload["ok"] is True
+    assert not output.exists()
+    assert not (work / "base_timeline.json").exists()
+    assert not (work / "job_state.json").exists()
+
+
+def test_export_2b_recompile_and_render_real(
+    tmp_path: Path,
+    make_mp4,
+) -> None:
+    if find_melt() is None:
+        pytest.skip(
+            "melt executable not found; set VF_MELT_PATH or install "
+            "Kdenlive to run the 2b envelope render test"
+        )
+    source = make_mp4("envelope2b.mp4", seconds=2.0)
+    work, plan, _clips = _build_real_work(tmp_path, source)
+    output = tmp_path / "envelope2b"
+    payload = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["kdenlive"],
+        False,
+    )
+    assert payload["ok"] is True
+    assert not list(output.glob("*.mp4"))
+    job_path = Path(str(payload["job_state_path"]))
+    job = read_json_model(job_path, JobState)
+    assert job.base_video == ""
+    project = compile_envelope_kdenlive(
+        job_path,
+        tmp_path / "envelope2b.kdenlive",
+    )
+    report = validate_kdenlive_file(project)
+    assert report["video_clips"] == len(plan.segments)
+    assert report["audio_clips"] == len(plan.segments)
+    result = render_kdenlive_mp4(
+        project,
+        tmp_path / "envelope2b.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    rendered = Path(result.output_path)
+    assert rendered.is_file()
+    probe = media.probe_media(rendered)
+    assert abs(probe.duration_sec - plan.edited_duration_sec) <= 0.20
 
 
 @pytest.mark.integration
@@ -417,22 +556,38 @@ def test_concurrent_exports_bridge_and_check_html(
     work_b, _plan_b, _clips_b = _build_real_work(tmp_path, source_b)
     shared_output = tmp_path / "shared"
 
-    def export(work: Path) -> dict[str, object]:
+    def export(
+        args: tuple[Path, list[str]],
+    ) -> dict[str, object]:
+        work, targets = args
         return mcp_server._export_impl(
             str(work),
             str(shared_output),
-            ["preview"],
+            targets,
             False,
             preview_height=360,
             preview_fps=30,
         )
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        payloads = list(executor.map(export, [work_a, work_b]))
+        payloads = list(
+            executor.map(
+                export,
+                [
+                    (work_a, ["preview"]),
+                    (work_b, ["kdenlive"]),
+                ],
+            )
+        )
 
     assert all(payload["ok"] is True for payload in payloads)
+    preview_payload, kdenlive_payload = payloads
     transcript_paths = {
         Path(str(payload["edited_transcript_path"])).resolve()
+        for payload in payloads
+    }
+    base_paths = {
+        Path(str(payload["base_timeline_path"])).resolve()
         for payload in payloads
     }
     job_paths = {
@@ -440,30 +595,58 @@ def test_concurrent_exports_bridge_and_check_html(
         for payload in payloads
     }
     assert len(transcript_paths) == 2
+    assert len(base_paths) == 2
     assert len(job_paths) == 2
-    for transcript_path in transcript_paths:
-        transcript = read_json_model(transcript_path, EditedTranscript)
-        assert Path(transcript.edited_video).is_file()
-        resolved, resolved_path = resolve_transcript(
-            Path(transcript.edited_video),
-            allow_fallback_asr=False,
-        )
-        assert resolved == transcript
-        assert resolved_path == transcript_path
-    for job_path in job_paths:
-        job = read_json_model(job_path, JobState)
-        assert job.base_video
-        assert job.edited_transcript_path
-        assert job.completed_stages == ["cut"]
+    assert all(path.is_file() for path in transcript_paths)
+    assert all(path.is_file() for path in base_paths)
+    assert all(path.is_file() for path in job_paths)
+    assert len(list(shared_output.glob("*.mp4"))) == 1
 
-    first_transcript = next(iter(transcript_paths))
-    video = Path(
-        read_json_model(first_transcript, EditedTranscript).edited_video
+    preview_job = read_json_model(
+        Path(str(preview_payload["job_state_path"])),
+        JobState,
     )
+    kdenlive_job = read_json_model(
+        Path(str(kdenlive_payload["job_state_path"])),
+        JobState,
+    )
+    assert preview_job.base_video
+    assert kdenlive_job.base_video == ""
+    assert preview_job.base_timeline_path
+    assert kdenlive_job.base_timeline_path
+    preview_mp4 = Path(preview_job.base_video)
+    assert Path(
+        str(preview_payload["edited_transcript_path"])
+    ).name.startswith(preview_mp4.stem)
+    assert Path(
+        str(preview_payload["job_state_path"])
+    ).name.startswith(preview_mp4.stem)
+    assert Path(
+        str(preview_payload["base_timeline_path"])
+    ).name.startswith(preview_mp4.stem)
+    preview_transcript = read_json_model(
+        Path(str(preview_payload["edited_transcript_path"])),
+        EditedTranscript,
+    )
+    kdenlive_transcript = read_json_model(
+        Path(str(kdenlive_payload["edited_transcript_path"])),
+        EditedTranscript,
+    )
+    assert Path(preview_transcript.edited_video).is_file()
+    assert kdenlive_transcript.edited_video == ""
+    resolved, resolved_path = resolve_transcript(
+        Path(preview_transcript.edited_video),
+        allow_fallback_asr=False,
+    )
+    assert resolved == preview_transcript
+    assert resolved_path == Path(
+        str(preview_payload["edited_transcript_path"])
+    ).resolve()
+
     html_path = tmp_path / "transcript_check.html"
     result = build_transcript_check_html(
-        video,
-        first_transcript,
+        Path(preview_transcript.edited_video),
+        Path(str(preview_payload["edited_transcript_path"])),
         html_path,
     )
     text = result.read_text(encoding="utf-8")

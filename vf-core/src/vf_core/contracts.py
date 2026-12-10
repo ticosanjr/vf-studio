@@ -115,6 +115,7 @@ class JobState(BaseModel):
     project_dir: str = Field(min_length=1)
     source_video: str = Field(min_length=1)
     base_video: str = ""
+    base_timeline_path: str = ""
     edited_transcript_path: str = ""
     kdenlive_path: str = ""
     completed_stages: list[str] = Field(default_factory=list)

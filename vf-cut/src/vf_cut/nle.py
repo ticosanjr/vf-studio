@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
+from vf_core.envelope import BaseTimeline
 from vf_core.kdenlive import (
     KdenliveAsset,
     KdenliveClipItem,
@@ -475,8 +476,9 @@ def _kdenlive_video_clips(plan: CutPlan) -> list[KdenliveClipItem]:
     ]
 
 
-def write_kdenlive(plan: CutPlan, output_path: str | Path) -> Path:
-    spec = KdenliveProjectSpec(
+def build_kdenlive_spec(plan: CutPlan) -> KdenliveProjectSpec:
+    """Build the canonical A1/V1 Kdenlive project spec for a plan."""
+    return KdenliveProjectSpec(
         profile=KdenliveProfile(
             width=plan.media.width,
             height=plan.media.height,
@@ -513,8 +515,29 @@ def write_kdenlive(plan: CutPlan, output_path: str | Path) -> Path:
             ),
         ],
     )
+
+
+def build_base_timeline(plan: CutPlan) -> BaseTimeline:
+    """Derive a reusable base timeline from the Kdenlive project spec."""
+    spec = build_kdenlive_spec(plan)
+    return BaseTimeline(
+        source_video=str(
+            Path(plan.source_path).expanduser().resolve()
+        ),
+        edited_duration_sec=plan.edited_duration_sec,
+        profile=spec.profile,
+        assets=[
+            asset.model_copy(deep=True) for asset in spec.assets
+        ],
+        tracks=[
+            track.model_copy(deep=True) for track in spec.tracks
+        ],
+    )
+
+
+def write_kdenlive(plan: CutPlan, output_path: str | Path) -> Path:
     return compile_kdenlive_project(
-        spec,
+        build_kdenlive_spec(plan),
         Path(output_path),
         use_relative_inside_root=False,
     )

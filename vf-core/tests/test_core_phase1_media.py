@@ -345,6 +345,17 @@ def test_nvenc_probe_and_args() -> None:
         assert "-crf" in final and "19" in final
 
 
+def test_source_avoids_forbidden_flags_and_procedural_audio() -> None:
+    source_dir = Path(vf_core.__file__).parent
+    text = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted(source_dir.glob("*.py"))
+    )
+    assert "-spatial_aq" not in text
+    for synthesized in ("sine=", "aevalsrc", "anoisesrc"):
+        assert synthesized not in text
+
+
 def _write_wav(
     path: Path,
     *,

@@ -1,0 +1,299 @@
+"""Kdenlive 26.08.2-native ASS writer and SRT sidecar."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+from . import __version__
+from .models import CaptionChunk, CaptionWordTiming
+
+HighlightMode = Literal["active_word", "karaoke_fill"]
+
+
+def escape_ass_text(text: str) -> str:
+    """Escape ASS control characters and literal line breaks."""
+    escaped = (
+        text.replace("\\", "\\\\")
+        .replace("{", "\\{")
+        .replace("}", "\\}")
+    )
+    return (
+        escaped.replace("\r\n", " ")
+        .replace("\r", " ")
+        .replace("\n", " ")
+    )
+
+
+def format_ass_time(seconds: float) -> str:
+    total_cs = int(round(max(0.0, seconds) * 100.0))
+    hours, remainder = divmod(total_cs, 360_000)
+    minutes, remainder = divmod(remainder, 6_000)
+    secs, centis = divmod(remainder, 100)
+    return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
+
+
+def format_srt_time(seconds: float) -> str:
+    total_ms = int(round(max(0.0, seconds) * 1000.0))
+    hours, remainder = divmod(total_ms, 3_600_000)
+    minutes, remainder = divmod(remainder, 60_000)
+    secs, millis = divmod(remainder, 1_000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+
+
+def _rendered_word(
+    word: CaptionWordTiming,
+    chunk: CaptionChunk,
+) -> str:
+    text = word.text.upper() if chunk.preset.uppercase else word.text
+    return escape_ass_text(text)
+
+
+def _line_groups(
+    chunk: CaptionChunk,
+) -> list[list[CaptionWordTiming]]:
+    groups: dict[int, list[CaptionWordTiming]] = {}
+    for word in chunk.words:
+        groups.setdefault(word.line_index, []).append(word)
+    return [groups[index] for index in sorted(groups)]
+
+
+def _active_word_events(
+    chunks: Sequence[CaptionChunk],
+) -> list[tuple[float, float, str, str]]:
+    events: list[tuple[float, float, str, str]] = []
+    for chunk in chunks:
+        lines = _line_groups(chunk)
+        for active in chunk.words:
+            rendered_lines: list[str] = []
+            for line in lines:
+                parts: list[str] = []
+                for word in line:
+                    text = _rendered_word(word, chunk)
+                    if word is active:
+                        color = chunk.preset.active_ass_color
+                        parts.append(
+                            f"{{\\c{color}&\\fscx108\\fscy108}}{text}"
+                        )
+                    else:
+                        color = chunk.preset.primary_ass_color
+                        parts.append(
+                            f"{{\\c{color}&\\fscx100\\fscy100}}{text}"
+                        )
+                rendered_lines.append(" ".join(parts))
+            start = active.start_sec
+            end = max(active.end_sec, start + 0.01)
+            events.append(
+                (
+                    start,
+                    end,
+                    chunk.preset.name,
+                    "\\N".join(rendered_lines),
+                )
+            )
+    return events
+
+
+def _karaoke_events(
+    chunks: Sequence[CaptionChunk],
+) -> list[tuple[float, float, str, str]]:
+    events: list[tuple[float, float, str, str]] = []
+    for chunk in chunks:
+        lines: list[str] = []
+        for line in _line_groups(chunk):
+            parts: list[str] = []
+            for word in line:
+                centis = max(1, int(round((word.end_sec - word.start_sec) * 100)))
+                parts.append(
+                    f"{{\\kf{centis}}}{_rendered_word(word, chunk)}"
+                )
+            lines.append(" ".join(parts))
+        events.append(
+            (
+                chunk.start_sec,
+                max(chunk.end_sec, chunk.start_sec + 0.01),
+                chunk.preset.name,
+                "\\N".join(lines),
+            )
+        )
+    return events
+
+
+def dialogue_count(
+    chunks: Sequence[CaptionChunk],
+    highlight_mode: HighlightMode = "active_word",
+) -> int:
+    if not chunks:
+        return 0
+    if highlight_mode == "karaoke_fill":
+        return len(chunks)
+    return sum(len(chunk.words) for chunk in chunks)
+
+
+def _style_line(chunk: CaptionChunk, highlight_mode: HighlightMode) -> str:
+    preset = chunk.preset
+    if highlight_mode == "karaoke_fill":
+        primary = preset.active_ass_color
+        secondary = preset.primary_ass_color
+    else:
+        primary = preset.primary_ass_color
+        secondary = preset.primary_ass_color
+    bold = "-1" if preset.bold else "0"
+    return (
+        f"Style: {preset.name},{preset.font_name},{preset.font_size},"
+        f"{primary},{secondary},&H00000000,{preset.back_ass_color},"
+        f"{bold},0,0,0,100,100,0,0,{preset.border_style},"
+        f"{preset.outline},{preset.shadow},{preset.alignment},"
+        f"{preset.margin_l},{preset.margin_r},{preset.margin_v},1"
+    )
+
+
+def render_ass(
+    chunks: Sequence[CaptionChunk],
+    highlight_mode: HighlightMode = "active_word",
+) -> str:
+    if not chunks:
+        raise ValueError("empty_ass_events")
+    if highlight_mode == "karaoke_fill":
+        events = _karaoke_events(chunks)
+    else:
+        events = _active_word_events(chunks)
+    if not events:
+        raise ValueError("empty_ass_events")
+    presets: list[CaptionChunk] = []
+    seen: set[str] = set()
+    for chunk in chunks:
+        if chunk.preset.name not in seen:
+            seen.add(chunk.preset.name)
+            presets.append(chunk)
+    canvas = chunks[0].preset
+    styles = "\n".join(
+        _style_line(chunk, highlight_mode) for chunk in presets
+    )
+    default_styles = ",".join(chunk.preset.name for chunk in presets)
+    dialogues = "\n".join(
+        f"Dialogue: 0,{format_ass_time(start)},{format_ass_time(end)},"
+        f"{style},,0,0,0,,{text}"
+        for start, end, style, text in events
+    )
+    return "\n".join(
+        [
+            "[Script Info]",
+            f"; Script generated by vf-captions {__version__}",
+            f"LayoutResX: {canvas.width}",
+            f"LayoutResY: {canvas.height}",
+            f"PlayResX: {canvas.width}",
+            f"PlayResY: {canvas.height}",
+            "ScaledBorderAndShadow: yes",
+            "ScriptType: v4.00+",
+            "WrapStyle: 0",
+            "YCbCr Matrix: None",
+            "",
+            "[Kdenlive Extradata]",
+            "MaxLayer: 0",
+            f"DefaultStyles: {default_styles}",
+            "",
+            "[V4+ Styles]",
+            (
+                "Format: Name, Fontname, Fontsize, PrimaryColour, "
+                "SecondaryColour, OutlineColour, BackColour, Bold, "
+                "Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, "
+                "Angle, BorderStyle, Outline, Shadow, Alignment, "
+                "MarginL, MarginR, MarginV, Encoding"
+            ),
+            styles,
+            "",
+            "[Events]",
+            (
+                "Format: Layer, Start, End, Style, Name, MarginL, "
+                "MarginR, MarginV, Effect, Text"
+            ),
+            dialogues,
+            "",
+        ]
+    )
+
+
+def render_srt(chunks: Sequence[CaptionChunk]) -> str:
+    if not chunks:
+        raise ValueError("empty_ass_events")
+    blocks: list[str] = []
+    for index, chunk in enumerate(chunks, start=1):
+        lines = [
+            " ".join(
+                word.text.upper() if chunk.preset.uppercase else word.text
+                for word in line
+            )
+            for line in _line_groups(chunk)
+        ]
+        blocks.append(
+            "\n".join(
+                [
+                    str(index),
+                    (
+                        f"{format_srt_time(chunk.start_sec)} --> "
+                        f"{format_srt_time(chunk.end_sec)}"
+                    ),
+                    "\n".join(lines),
+                    "",
+                ]
+            )
+        )
+    return "\n".join(blocks)
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(
+        f".{target.name}.{uuid4().hex}.tmp"
+    )
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_captions_files(
+    chunks: Sequence[CaptionChunk],
+    ass_path: Path,
+    srt_path: Path,
+    *,
+    highlight_mode: HighlightMode = "active_word",
+) -> tuple[Path, Path]:
+    if not chunks:
+        raise ValueError("empty_ass_events")
+    ass_text = render_ass(chunks, highlight_mode)
+    srt_text = render_srt(chunks)
+    _atomic_write(Path(ass_path), ass_text)
+    _atomic_write(Path(srt_path), srt_text)
+    validate_ass_file(Path(ass_path))
+    return Path(ass_path), Path(srt_path)
+
+
+def validate_ass_file(path: Path) -> bool:
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise ValueError("invalid_ass_file") from exc
+    required = (
+        "[Script Info]",
+        "[Kdenlive Extradata]",
+        "[V4+ Styles]",
+        "[Events]",
+        "PlayResX:",
+        "PlayResY:",
+    )
+    for marker in required:
+        if marker not in text:
+            raise ValueError("invalid_ass_file")
+    if not any(
+        line.startswith("Dialogue:")
+        for line in text.splitlines()
+    ):
+        raise ValueError("empty_ass_events")
+    return True
