@@ -24,7 +24,7 @@ foram transportados. Veja [MIGRATION.md](MIGRATION.md).
 vf-studio/
 ├── vf-core/      # biblioteca compartilhada (CLI vf-core)
 ├── vf-cut/       # motor de decupagem (CLI vf-cut, MCP e instaladores)
-└── releases/     # notas, checksums e assets do release inicial
+└── releases/     # uma pasta por versão, com no máximo 3 versões
 ```
 
 ## Instalação
@@ -34,7 +34,7 @@ Cada componente tem seu próprio instalador e pasta de trabalho.
 ### Windows
 
 1. Baixe `vf-core-1.0.0-windows.zip` e `vf-cut-4.4.1-windows.zip` em
-   [`releases/`](releases/).
+   [`releases/v1.1.0/`](releases/v1.1.0/).
 2. Extraia os dois no mesmo diretório pai, deixando `vf-core/` ao lado de
    `vf-cut-4.4.1/`.
 3. Execute `instalar_vf_core.bat` e depois `instalar_vf_cut.bat`.
@@ -56,6 +56,11 @@ edição.
 
 ## Release
 
-O release inicial é [`v1.0.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v1.0.0):
-**vf-studio v1.0.0 — vf-cut 4.4.1 + vf-core 1.0.0**. Os assets e checksums
-estão em [`releases/`](releases/).
+O release atual é [`v1.1.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v1.1.0):
+**vf-studio v1.1.0 — Kdenlive 26.08.2 + ponte vf-cut → vf-core**, com
+`vf-core` 1.0.0 e `vf-cut` 4.4.1. Assets e checksums em
+[`releases/v1.1.0/`](releases/v1.1.0/); o histórico fica nas pastas por
+versão em [`releases/`](releases/).
+
+Cada release exige um repomix novo e mantém no máximo 3 versões em
+`releases/`.
