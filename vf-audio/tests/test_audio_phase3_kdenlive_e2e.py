@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from vf_core.audio import measure_loudness
 from vf_core.contracts import (
     AssetEntry,
     EditedSentence,
@@ -404,7 +405,7 @@ def test_apply_audio_cumulative_envelope_no_mp4(
     assert result.sfx_count == 1
     assert result.approved_count == 2
     assert result.dialogue_gain_db is not None
-    assert result.dialogue_gain_db > 0.0
+    assert result.dialogue_mode_used in {"track_gain", "normalized_wav"}
     assert result.measured_lufs is not None
     assert Path(result.review_html_path).is_file()
     review = Path(result.review_html_path).read_text(encoding="utf-8")
@@ -426,7 +427,9 @@ def test_apply_audio_cumulative_envelope_no_mp4(
         StageManifest,
     )
     assert manifest.stage == "audio"
-    assert manifest.meta["dialogue_gain_db"] > 0.0
+    assert manifest.meta["dialogue_gain_db"] == result.dialogue_gain_db
+    assert manifest.meta["dialogue_mode"] == result.dialogue_mode_used
+    assert manifest.meta["dialogue_wav_path"] == result.dialogue_wav_path
     assert manifest.meta["target_lufs"] == -16.0
     music_entries = [
         asset for asset in manifest.assets if asset.kind == "music"
@@ -441,8 +444,11 @@ def test_apply_audio_cumulative_envelope_no_mp4(
         assert entry.meta["volume_keyframes"]
         assert entry.meta["asset_duration_frames"] == 90
     assert sfx_entries[0].meta["gain_db"] == -10.0
+    for entry in music_entries:
+        prepared_lufs, _tp = measure_loudness(Path(entry.path))
+        assert prepared_lufs <= -28.0
     prepared = list((output / "assets" / "audio").glob("*.wav"))
-    assert len(prepared) == 2
+    assert len(prepared) >= 2
 
     report = validate_kdenlive_file(Path(result.kdenlive_path))
     assert report["ok"] is True
@@ -456,7 +462,29 @@ def test_apply_audio_cumulative_envelope_no_mp4(
         for item in root.findall(".//tractor/filter")
         if _xml_property(item, "mlt_service") == "volume"
     }
-    assert f"{result.dialogue_gain_db:.2f}" in gain_levels
+    if result.dialogue_mode_used == "track_gain":
+        assert f"{result.dialogue_gain_db:.2f}" in gain_levels
+    else:
+        assert result.dialogue_wav_path
+        assert Path(result.dialogue_wav_path).is_file()
+
+    # music loop segments share a single Project Bin asset
+    producers = {
+        element.get("id") or "": element
+        for element in root
+        if element.get("id")
+    }
+    main_bin = root.find("playlist[@id='main_bin']")
+    assert main_bin is not None
+    music_filename = Path(music_entries[0].path).name
+    bin_hits = 0
+    for entry in main_bin.findall("entry"):
+        producer = producers.get(entry.get("producer") or "")
+        if producer is not None and _xml_property(
+            producer, "resource"
+        ).endswith(music_filename):
+            bin_hits += 1
+    assert bin_hits == 1
 
     original = read_json_model(job_path, JobState)
     assert original.completed_stages == ["cut", "captions", "broll"]
@@ -592,3 +620,87 @@ def test_apply_audio_unapproved_music_and_long_track(
     assert report["audio_tracks"] == 1
     review = Path(rejected.review_html_path).read_text(encoding="utf-8")
     assert "Musica rejeitada" in review
+
+
+def _make_crest_video(path: Path) -> Path:
+    # Quiet continuous tone (about -29 LUFS) plus short full-scale
+    # impulses every 0.5 s: integrated loudness stays low while the
+    # true peak sits near -2 dBTP, so linear gain cannot reach -16 LUFS.
+    import wave
+
+    ffmpeg = find_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sample_rate = 48000
+    total_samples = sample_rate * 6
+    moments = np.arange(total_samples) / sample_rate
+    samples = 0.05 * np.sin(2 * np.pi * 440 * moments)
+    impulse = 0.79 * np.exp(-np.arange(3) * 1.5)
+    for start in range(0, total_samples, sample_rate // 2):
+        samples[start : start + 3] += impulse
+    samples = np.clip(samples, -1.0, 1.0)
+    wav_path = path.with_suffix(".wav")
+    with wave.open(str(wav_path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes(
+            (samples * 32767).astype(np.int16).tobytes()
+        )
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=320x180:d=6:r=30",
+            "-i",
+            str(wav_path),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="audio_crest_video",
+    )
+    return path
+
+
+def test_dialogue_auto_uses_normalized_wav_when_peak_limited(
+    tmp_path: Path,
+) -> None:
+    video = _make_crest_video(tmp_path / "crest.mp4")
+    job_path, _ass = _job(tmp_path, video, with_layers=False)
+    output = tmp_path / "auto norm out"
+    result = apply_audio_project(
+        output_dir=output,
+        job_state_path=job_path,
+        normalize_dialogue=True,
+        dialogue_mode="auto",
+    )
+    assert result.dialogue_mode_used == "normalized_wav"
+    assert result.dialogue_gain_db == 0.0
+    assert result.dialogue_wav_path.endswith("dialogue_a1_norm.wav")
+    wav_path = Path(result.dialogue_wav_path)
+    assert wav_path.is_file()
+    measured_lufs, true_peak = measure_loudness(wav_path)
+    assert -19.0 <= measured_lufs <= -13.0
+    assert true_peak <= -1.0
+    assert not list(output.rglob("*.mp4"))
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    assert report["audio_clips"] == 1
+    assert report["video_clips"] == 1

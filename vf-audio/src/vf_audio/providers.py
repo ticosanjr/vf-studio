@@ -7,10 +7,12 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
 from vf_core.audio import normalize_loudness_2pass
+from vf_core.env import load_workspace_env
 from vf_core.ffmpeg import (
     CoreMediaError,
     MediaProbe,
@@ -21,7 +23,10 @@ from vf_core.ffmpeg import (
 
 from .models import AudioCandidate, AudioKind, AudioProvider
 
-USER_AGENT = "vf-audio/1.0"
+USER_AGENT = (
+    "VFStudio/2.0 (https://github.com/ticosanjr/vf-studio; "
+    "contact@bernardes.ai) httpx"
+)
 HTTP_TIMEOUT_SEC = 20.0
 MAX_SFX_DURATION_SEC = 15.0
 MIN_MUSIC_DURATION_SEC = 10.0
@@ -32,6 +37,7 @@ WIKIMEDIA_API = "https://commons.wikimedia.org/w/api.php"
 
 def providers_status() -> dict[str, Any]:
     """Report optional API keys and keyless/local provider availability."""
+    load_workspace_env()
     return {
         "freesound": {
             "configured": bool(os.environ.get("FREESOUND_API_KEY")),
@@ -50,6 +56,10 @@ def providers_status() -> dict[str, Any]:
             "requires_key": False,
         },
         "local": {
+            "configured": True,
+            "requires_key": False,
+        },
+        "archive": {
             "configured": True,
             "requires_key": False,
         },
@@ -164,7 +174,10 @@ def _build_client(
     transport: httpx.BaseTransport | None = None,
 ) -> httpx.Client:
     return httpx.Client(
-        headers={"User-Agent": USER_AGENT},
+        headers={
+            "User-Agent": USER_AGENT,
+            "Api-User-Agent": USER_AGENT,
+        },
         timeout=HTTP_TIMEOUT_SEC,
         follow_redirects=True,
         transport=transport,
@@ -383,6 +396,119 @@ def _wikimedia_candidates(
     return candidates
 
 
+def _parse_ia_duration(raw: object) -> float:
+    if isinstance(raw, bool) or raw is None:
+        return 0.0
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    text = str(raw).strip()
+    if not text:
+        return 0.0
+    if ":" in text:
+        total = 0.0
+        for part in text.split(":"):
+            try:
+                total = total * 60.0 + float(part)
+            except ValueError:
+                return 0.0
+        return total
+    try:
+        return float(text)
+    except ValueError:
+        return 0.0
+
+
+def _archive_candidates(
+    client: httpx.Client,
+    query: str,
+    kind: AudioKind,
+    limit: int,
+    *,
+    allow_attribution: bool,
+) -> list[AudioCandidate]:
+    payload = _get_json(
+        client,
+        "https://archive.org/advancedsearch.php",
+        params={
+            "q": f"{query} AND mediatype:audio",
+            "fl[]": ["identifier", "title", "license", "duration"],
+            "rows": max(1, limit),
+            "page": "1",
+            "output": "json",
+        },
+    )
+    docs = ((payload.get("response") or {}).get("docs") or [])[:limit]
+    candidates: list[AudioCandidate] = []
+    for doc in docs:
+        identifier = str(doc.get("identifier") or "")
+        if not identifier:
+            continue
+        metadata_payload = _get_json(
+            client,
+            f"https://archive.org/metadata/{quote(identifier, safe='')}",
+        )
+        metadata = metadata_payload.get("metadata") or {}
+        files = metadata_payload.get("files") or []
+        audio_files = [
+            entry
+            for entry in files
+            if str(entry.get("name") or "")
+            .lower()
+            .rsplit(".", 1)[-1]
+            in {"mp3", "ogg", "wav", "flac", "m4a"}
+        ]
+        if not audio_files:
+            continue
+
+        def _size(entry: dict[str, Any]) -> int:
+            try:
+                return int(entry.get("size") or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        mp3_files = [
+            entry
+            for entry in audio_files
+            if str(entry.get("name") or "").lower().endswith(".mp3")
+        ]
+        pool = mp3_files or audio_files
+        chosen = max(pool, key=_size)
+        filename = str(chosen.get("name") or "")
+        if not filename:
+            continue
+        download_url = (
+            "https://archive.org/download/"
+            f"{quote(identifier, safe='')}/{quote(filename, safe='')}"
+        )
+        raw_license = (
+            metadata.get("license") or doc.get("license") or ""
+        )
+        duration_sec = _parse_ia_duration(
+            metadata.get("duration") or doc.get("duration")
+        )
+        candidate = _online_candidate(
+            candidate_id=f"archive-{identifier}",
+            kind=kind,
+            provider="archive",
+            title=str(
+                metadata.get("title") or doc.get("title") or query
+            ),
+            raw_license=raw_license,
+            source_url=(
+                f"https://archive.org/details/{quote(identifier, safe='')}"
+            ),
+            download_url=download_url,
+            duration_sec=duration_sec,
+            sample_rate=0,
+            channels=0,
+            query=query,
+            allow_attribution=allow_attribution,
+        )
+        if candidate is not None:
+            candidates.append(candidate)
+    return candidates
+
+
 def _local_candidates(
     query: str,
     kind: AudioKind,
@@ -565,15 +691,28 @@ def _provider_order(
     prefer_local: bool,
 ) -> list[str]:
     if kind == "sfx":
-        default = ["local", "freesound", "openverse", "wikimedia"]
+        default = [
+            "local",
+            "freesound",
+            "openverse",
+            "wikimedia",
+            "archive",
+        ]
         if not prefer_local:
-            default = ["freesound", "openverse", "wikimedia", "local"]
+            default = [
+                "freesound",
+                "openverse",
+                "wikimedia",
+                "archive",
+                "local",
+            ]
     else:
         default = [
             "jamendo",
             "freesound",
             "openverse",
             "wikimedia",
+            "archive",
             "local",
         ]
         if prefer_local:
@@ -600,6 +739,7 @@ def search_audio(
     transport: httpx.BaseTransport | None = None,
 ) -> tuple[list[AudioCandidate], list[str]]:
     """Cascade free providers, download valid audio and return warnings."""
+    load_workspace_env()
     query = query.strip()
     if not query:
         raise ValueError("missing_audio_query")
@@ -615,7 +755,8 @@ def search_audio(
     output = Path(output_dir)
     results: list[AudioCandidate] = []
     warnings: list[str] = []
-    with _build_client(transport) as client:
+
+    def collect(effective_query: str, client: httpx.Client) -> None:
         for provider in order:
             if len(results) >= limit:
                 break
@@ -623,7 +764,7 @@ def search_audio(
             try:
                 if provider == "local":
                     candidates = _local_candidates(
-                        query,
+                        effective_query,
                         kind,
                         remaining,
                         local_audio_dir,
@@ -631,7 +772,7 @@ def search_audio(
                 elif provider == "freesound":
                     candidates = _freesound_candidates(
                         client,
-                        query,
+                        effective_query,
                         kind,
                         remaining,
                         allow_attribution=allow_attribution,
@@ -639,7 +780,7 @@ def search_audio(
                 elif provider == "jamendo":
                     candidates = _jamendo_candidates(
                         client,
-                        query,
+                        effective_query,
                         kind,
                         remaining,
                         allow_attribution=allow_attribution,
@@ -647,7 +788,15 @@ def search_audio(
                 elif provider == "openverse":
                     candidates = _openverse_candidates(
                         client,
-                        query,
+                        effective_query,
+                        kind,
+                        remaining,
+                        allow_attribution=allow_attribution,
+                    )
+                elif provider == "archive":
+                    candidates = _archive_candidates(
+                        client,
+                        effective_query,
                         kind,
                         remaining,
                         allow_attribution=allow_attribution,
@@ -655,7 +804,7 @@ def search_audio(
                 else:
                     candidates = _wikimedia_candidates(
                         client,
-                        query,
+                        effective_query,
                         kind,
                         remaining,
                         allow_attribution=allow_attribution,
@@ -693,4 +842,31 @@ def search_audio(
                     )
                     continue
                 results.append(validated)
+
+    with _build_client(transport) as client:
+        collect(query, client)
+        if kind == "sfx" and not results:
+            tokens = [
+                token
+                for token in re.findall(r"[A-Za-zÀ-ÿ0-9]+", query)
+                if len(token) >= 2 or token.isdigit()
+            ]
+            known = {
+                token
+                for token in tokens
+                if token.casefold()
+                in {"whoosh", "click", "pop", "bell", "chime"}
+            }
+            fallback_tokens = list(known) or tokens[:1]
+            for token in fallback_tokens:
+                if token.casefold() == query.casefold():
+                    continue
+                before = len(results)
+                collect(token, client)
+                for index in range(before, len(results)):
+                    results[index] = results[index].model_copy(
+                        update={"query": query}
+                    )
+                if results:
+                    break
     return results, warnings

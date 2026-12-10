@@ -6,7 +6,7 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
 echo ============================================
-echo  vf-studio v1.5.0 - preparar pasta de edicao
+echo  vf-studio v2.0.0 - preparar pasta de edicao
 echo ============================================
 
 where uv >nul 2>nul
@@ -32,8 +32,14 @@ if "%TARGET_DIR:~-1%"=="\" if not "%TARGET_DIR:~-2%"==":\" (
     goto :strip_slash
 )
 
-echo Sincronizando pacotes e registrando todos os MCPs em "%TARGET_DIR%"...
-uv run --no-project python "%~dp0tools\vf_studio_setup.py" prepare "%TARGET_DIR%" --create
+set "PROFILE=all"
+set "PROFILE_ARG=%~2"
+if defined PROFILE_ARG (
+    if "%PROFILE_ARG:~0,10%"=="--profile=" set "PROFILE=!PROFILE_ARG:~10!"
+    if "%PROFILE_ARG%"=="--profile" set "PROFILE=%~3"
+)
+echo Sincronizando pacotes e registrando MCPs (perfil %PROFILE%) em "%TARGET_DIR%"...
+uv run --no-project python "%~dp0tools\vf_studio_setup.py" prepare "%TARGET_DIR%" --create --profile "%PROFILE%"
 if errorlevel 1 (
     echo ERRO: o registro local dos MCPs falhou.
     pause

@@ -19,6 +19,8 @@ from .ffmpeg import CoreMediaError, probe_media
 from .kdenlive import (
     KdenliveAsset,
     KdenliveClipItem,
+    KdenliveCornersSpec,
+    KdenliveCropSpec,
     KdenliveProfile,
     KdenliveProjectSpec,
     KdenliveTrackSpec,
@@ -194,6 +196,27 @@ def _meta_float(
     return value if math.isfinite(value) else default
 
 
+def _crop_spec(raw: Any) -> KdenliveCropSpec | None:
+    if raw is None:
+        return None
+    if isinstance(raw, KdenliveCropSpec):
+        return raw
+    return KdenliveCropSpec.model_validate(raw)
+
+
+def _corners_spec(raw: Any) -> KdenliveCornersSpec | None:
+    if raw is None:
+        return None
+    if isinstance(raw, KdenliveCornersSpec):
+        return raw
+    return KdenliveCornersSpec.model_validate(raw)
+
+
+def _bin_key(kind: str, raw_path: str) -> tuple[str, str]:
+    resolved = Path(raw_path).expanduser().resolve().as_posix()
+    return (kind, resolved)
+
+
 def _transform_keyframes(
     meta: dict[str, Any],
 ) -> list[KdenliveTransformKeyframe]:
@@ -303,6 +326,8 @@ def _clip_from_entry(
             ),
         ),
         transform_keyframes=_transform_keyframes(meta),
+        crop=_crop_spec(meta.get("crop")),
+        corners=_corners_spec(meta.get("corners")),
     )
 
 
@@ -333,17 +358,28 @@ def _allocate_tracks(
     used_asset_ids: set[str],
     existing_names: set[str],
     assets_out: list[KdenliveAsset],
+    bin_asset_ids: dict[tuple[str, str], str] | None = None,
 ) -> list[KdenliveTrackSpec]:
+    if bin_asset_ids is None:
+        bin_asset_ids = {}
     buckets: list[tuple[KdenliveTrackSpec, list[tuple[int, int]]]] = []
     for stage, entry in sorted(
         entries,
         key=lambda item: (item[1].z_hint, item[1].start_sec, item[0]),
     ):
-        asset_id = _unique_id(
-            f"{stage}_{entry.asset_id}",
-            used_asset_ids,
-        )
         entry_kind = _asset_kind(entry) or kind
+        bin_key = _bin_key(entry_kind, entry.path)
+        known_asset_id = bin_asset_ids.get(bin_key)
+        if known_asset_id is not None:
+            asset_id = known_asset_id
+            reused_asset = True
+        else:
+            asset_id = _unique_id(
+                f"{stage}_{entry.asset_id}",
+                used_asset_ids,
+            )
+            bin_asset_ids[bin_key] = asset_id
+            reused_asset = False
         start, duration = _entry_frames(entry, profile)
         end = start + duration
         source_in = max(0, _meta_int(entry.meta, "source_in_frame", 0))
@@ -374,15 +410,16 @@ def _allocate_tracks(
             )
             buckets.append((target, [(start, end)]))
         target.clips.append(clip)
-        assets_out.append(
-            _asset_from_entry(
-                entry,
-                asset_id=asset_id,
-                kind=entry_kind,
-                duration_frames=asset_frames,
-                profile=profile,
+        if not reused_asset:
+            assets_out.append(
+                _asset_from_entry(
+                    entry,
+                    asset_id=asset_id,
+                    kind=entry_kind,
+                    duration_frames=asset_frames,
+                    profile=profile,
+                )
             )
-        )
     return [track for track, _ in buckets]
 
 
@@ -394,6 +431,88 @@ def _asset_kind(entry: AssetEntry) -> Literal["video", "audio", "image"] | None:
     if entry.kind in {"audio", "music", "sfx"}:
         return "audio"
     return None
+
+
+def _apply_dialogue_wav(
+    tracks: list[KdenliveTrackSpec],
+    assets: list[KdenliveAsset],
+    *,
+    wav_path: Path,
+    profile: KdenliveProfile,
+    used_asset_ids: set[str],
+    existing_names: set[str],
+    bin_asset_ids: dict[tuple[str, str], str],
+) -> None:
+    if not wav_path.is_file():
+        raise FileNotFoundError("dialogue_wav_missing")
+    total_frames = max(
+        (
+            clip.timeline_in_frame + clip.duration_frames
+            for track in tracks
+            for clip in track.clips
+        ),
+        default=0,
+    )
+    if total_frames <= 0:
+        total_frames = max(
+            1,
+            int(round(profile.fps_num / profile.fps_den)),
+        )
+    sample_rate = 48000
+    channels = 2
+    asset_frames = total_frames
+    try:
+        probe = probe_media(wav_path)
+    except CoreMediaError:
+        probe = None
+    if probe is not None and probe.has_audio:
+        sample_rate = max(1, probe.sample_rate or 48000)
+        channels = max(0, probe.channels or 2)
+        probed_frames = int(
+            round(probe.duration_sec * profile.fps_num / profile.fps_den)
+        )
+        asset_frames = max(asset_frames, probed_frames)
+    bin_key = _bin_key("audio", str(wav_path))
+    asset_id = bin_asset_ids.get(bin_key)
+    if asset_id is None:
+        asset_id = _unique_id("audio_dialogue_wav", used_asset_ids)
+        bin_asset_ids[bin_key] = asset_id
+        assets.append(
+            KdenliveAsset(
+                asset_id=asset_id,
+                path=str(wav_path.resolve()),
+                kind="audio",
+                duration_frames=max(1, asset_frames),
+                fps_num=profile.fps_num,
+                fps_den=profile.fps_den,
+                sample_rate=sample_rate,
+                channels=channels,
+                video_index=-1,
+                audio_index=0,
+            )
+        )
+    dialogue_clip = KdenliveClipItem(
+        asset_id=asset_id,
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=max(1, total_frames),
+        av_group_key="",
+    )
+    for index, track in enumerate(tracks):
+        if track.kind == "audio":
+            tracks[index] = track.model_copy(
+                update={"clips": [dialogue_clip], "gain_db": 0.0}
+            )
+            return
+    existing_names.add("A1")
+    tracks.insert(
+        0,
+        KdenliveTrackSpec(
+            name="A1",
+            kind="audio",
+            clips=[dialogue_clip],
+        ),
+    )
 
 
 def compile_envelope_kdenlive(
@@ -411,11 +530,16 @@ def compile_envelope_kdenlive(
     tracks = [track.model_copy(deep=True) for track in base.tracks]
     used_asset_ids = {asset.asset_id for asset in assets}
     existing_names = {track.name for track in tracks}
+    bin_asset_ids: dict[tuple[str, str], str] = {
+        _bin_key(asset.kind, asset.path): asset.asset_id
+        for asset in assets
+    }
     subtitle_ass_path = ""
     video_entries: list[tuple[str, AssetEntry]] = []
     music_entries: list[tuple[str, AssetEntry]] = []
     sfx_entries: list[tuple[str, AssetEntry]] = []
     dialogue_gain_db: float | None = None
+    dialogue_wav_raw: str = ""
 
     for stage, raw_manifest in job.manifests.items():
         manifest_path = _resolve_from_job(job_path, raw_manifest)
@@ -445,6 +569,9 @@ def compile_envelope_kdenlive(
                 if _asset_kind(entry) in {"video", "image"}:
                     video_entries.append((stage, entry))
         elif stage == "audio":
+            raw_dialogue_wav = manifest.meta.get("dialogue_wav_path")
+            if isinstance(raw_dialogue_wav, str) and raw_dialogue_wav:
+                dialogue_wav_raw = raw_dialogue_wav
             raw_gain = manifest.meta.get("dialogue_gain_db")
             if not isinstance(raw_gain, bool):
                 try:
@@ -470,6 +597,17 @@ def compile_envelope_kdenlive(
                 )
                 break
 
+    if dialogue_wav_raw:
+        _apply_dialogue_wav(
+            tracks,
+            assets,
+            wav_path=_resolve_from_job(job_path, dialogue_wav_raw),
+            profile=base.profile,
+            used_asset_ids=used_asset_ids,
+            existing_names=existing_names,
+            bin_asset_ids=bin_asset_ids,
+        )
+
     assets_out: list[KdenliveAsset] = []
     music_tracks = _allocate_tracks(
         music_entries,
@@ -479,6 +617,7 @@ def compile_envelope_kdenlive(
         used_asset_ids=used_asset_ids,
         existing_names=existing_names,
         assets_out=assets_out,
+        bin_asset_ids=bin_asset_ids,
     )
     tracks.extend(music_tracks)
     assets.extend(assets_out)
@@ -493,10 +632,15 @@ def compile_envelope_kdenlive(
         used_asset_ids=used_asset_ids,
         existing_names=existing_names,
         assets_out=assets_out,
+        bin_asset_ids=bin_asset_ids,
     )
     tracks.extend(sfx_tracks)
     assets.extend(assets_out)
     assets_out = []
+    video_entries = sorted(
+        video_entries,
+        key=lambda item: (item[1].z_hint, item[1].start_sec, item[0]),
+    )
     video_tracks = _allocate_tracks(
         video_entries,
         kind="video",
@@ -505,6 +649,7 @@ def compile_envelope_kdenlive(
         used_asset_ids=used_asset_ids,
         existing_names=existing_names,
         assets_out=assets_out,
+        bin_asset_ids=bin_asset_ids,
     )
     tracks.extend(video_tracks)
     assets.extend(assets_out)

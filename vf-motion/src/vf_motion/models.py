@@ -1,0 +1,189 @@
+"""Pydantic contracts for vf-motion."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_validator,
+)
+from vf_core.kdenlive import KdenliveCornersSpec
+
+MotionTemplateKind = Literal[
+    "kpi_counter",
+    "bar_chart",
+    "lower_third",
+    "news_card",
+    "kinetic_title",
+    "callout_box",
+]
+MotionPlacementKind = Literal[
+    "graphic",
+    "perspective_25d",
+    "text_behind",
+]
+PerspectivePreset = Literal["tilt_left", "tilt_right", "custom"]
+
+
+def _require_param(params: dict[str, Any], key: str, template: str) -> Any:
+    value = params.get(key)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise ValueError(f"missing_template_param:{template}:{key}")
+    return value
+
+
+def _validate_template_params(
+    template: str,
+    params: dict[str, Any],
+) -> None:
+    if template == "kpi_counter":
+        value_to = _require_param(params, "value_to", template)
+        if isinstance(value_to, bool) or not isinstance(
+            value_to, (int, float)
+        ):
+            raise ValueError("invalid_template_param:kpi_counter:value_to")
+    elif template == "bar_chart":
+        bars = _require_param(params, "bars", template)
+        if not isinstance(bars, list) or not bars:
+            raise ValueError("invalid_template_param:bar_chart:bars")
+        for bar in bars:
+            if not isinstance(bar, dict) or "label" not in bar or (
+                "value" not in bar
+            ):
+                raise ValueError("invalid_template_param:bar_chart:bars")
+            value = bar.get("value")
+            if isinstance(value, bool) or not isinstance(
+                value, (int, float)
+            ):
+                raise ValueError("invalid_template_param:bar_chart:bars")
+    elif template == "lower_third":
+        _require_param(params, "name", template)
+    elif template == "news_card":
+        _require_param(params, "headline", template)
+    elif template == "kinetic_title":
+        _require_param(params, "title", template)
+    elif template == "callout_box":
+        _require_param(params, "text", template)
+
+
+class MotionGraphicSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    template: MotionTemplateKind
+    params: dict[str, Any] = Field(default_factory=dict)
+    duration_sec: float = Field(default=3.5, gt=0.0, le=60.0)
+    width: int = Field(default=1920, gt=0)
+    height: int = Field(default=1080, gt=0)
+    fps: int = Field(default=30, gt=0)
+
+    @model_validator(mode="after")
+    def _check_params(self) -> MotionGraphicSpec:
+        _validate_template_params(self.template, self.params)
+        return self
+
+
+class WebScrollSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=1)
+    width: int = Field(default=1280, gt=0)
+    height: int = Field(default=720, gt=0)
+    fps: int = Field(default=30, gt=0)
+    duration_sec: float = Field(default=5.0, gt=0.0, le=120.0)
+    scroll_speed_px_s: float = Field(default=120.0, ge=0.0)
+
+    @model_validator(mode="after")
+    def _check_url(self) -> WebScrollSpec:
+        if not self.url.lower().startswith(("http://", "https://")):
+            raise ValueError("invalid_web_scroll_url")
+        return self
+
+
+class TextBehindSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(gt=0.0)
+    text: str = Field(min_length=1)
+    subtitle: str = ""
+    accent_color: str = "#FFD60A"
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> TextBehindSpec:
+        if self.end_sec <= self.start_sec:
+            raise ValueError("text_behind_invalid_bounds")
+        if self.end_sec - self.start_sec > 8.0:
+            raise ValueError("matte_window_too_long")
+        return self
+
+
+class Perspective25DSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    preset: PerspectivePreset = "tilt_left"
+    corners: KdenliveCornersSpec | None = None
+    feather: float = Field(default=0.1, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _check_preset(self) -> Perspective25DSpec:
+        if self.preset == "custom" and self.corners is None:
+            raise ValueError("missing_custom_corners")
+        return self
+
+
+class MotionPlacement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    asset_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    kind: MotionPlacementKind
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(gt=0.0)
+    local_path: str = ""
+    template: MotionTemplateKind | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    duration_sec: float = Field(default=0.0, ge=0.0)
+    preset: str = ""
+    corners: KdenliveCornersSpec | None = None
+    text: str = ""
+    subtitle: str = ""
+    accent_color: str = "#FFD60A"
+    source_start_sec: float = Field(default=0.0, ge=0.0)
+    approved: bool = True
+    title: str = ""
+    provider: str = "local"
+    license: str = "local_curated"
+    source_url: str = ""
+
+    @model_validator(mode="after")
+    def _check_placement(self) -> MotionPlacement:
+        if self.end_sec <= self.start_sec:
+            raise ValueError("placement_invalid_bounds")
+        if self.kind == "graphic":
+            if self.template is None:
+                raise ValueError("missing_motion_template")
+            _validate_template_params(self.template, self.params)
+        if self.kind == "perspective_25d":
+            if not self.preset and self.corners is None:
+                raise ValueError("missing_perspective_preset")
+        if self.kind == "text_behind":
+            if not self.text.strip():
+                raise ValueError("missing_text_behind_text")
+            if self.end_sec - self.start_sec > 8.0:
+                raise ValueError("matte_window_too_long")
+        return self
+
+
+class MotionApplyResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    output_dir: str = ""
+    kdenlive_path: str = ""
+    manifest_path: str = ""
+    review_html_path: str = ""
+    job_state_path: str = ""
+    placement_count: int = Field(default=0, ge=0)
+    approved_count: int = Field(default=0, ge=0)
+    warnings: list[str] = Field(default_factory=list)

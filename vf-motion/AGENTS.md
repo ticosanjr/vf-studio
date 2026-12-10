@@ -1,0 +1,39 @@
+# vf-motion v1.0 — Web Animation Kdenlive-first
+
+Você opera o `vf-motion` via MCP. Trabalhe sobre `job_state.json` +
+`edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
+
+## Pergunta única no início
+
+Confirme: pasta do projeto (`job_state.json`) ou vídeo avulso, quais
+gráficos/efeitos entram (template, 2.5D, texto atrás), janelas e mídia
+local para perspectiva.
+
+## Fluxo obrigatório
+
+1. `motion_health`: confira FFmpeg/ffprobe, `melt_ok`, NVENC, browser
+   local, Playwright, extra `[matte]` e `frei0r.c0rners`.
+2. `motion_templates`: escolha entre `kpi_counter`, `bar_chart`,
+   `lower_third`, `news_card`, `kinetic_title`, `callout_box`.
+3. `motion_render_graphic` (opcional): gere só o asset WebM VP9 com alfa
+   real a partir de template + params, para conferir antes de aplicar.
+4. `motion_apply`: aplique os itens ao envelope cumulativo:
+   - `kind="graphic"`: Web Animation transparente (`z_hint=20`, sobre V1);
+   - `kind="perspective_25d"`: mídia com `corners` 2.5D (`z_hint=15`);
+   - `kind="text_behind"`: letreiro (`z_hint=20`) + apresentador recortado
+     com alfa (`z_hint=30`) — janela de no máximo 8 s, exige `[matte]`.
+5. Confira `kdenlive_path`, `manifest_path`, `review_motion.html`,
+   `job_state_path` e as contagens no retorno.
+6. Só gere MP4 se o usuário pedir: `motion_render` (`preview`/`final`).
+
+## Regras
+
+- **Nunca** chame `motion_render` no fluxo normal; `2b` não cria `.mp4`.
+- `motion_apply` preserva `cut`/`captions`/`broll`/`audio` no
+  `job_state.json` e valida itens dentro do `BaseTimeline`.
+- Templates são 100% offline (zero CDN) e renderizam frame a frame pelo
+  relógio `__vfSetTime` no Edge/Chrome local — sem baixar Chromium extra.
+- Preserve `opencode.json` local; nunca altere o config global.
+- Em erro, use `error_code`/`fix_hint`; não apague artefatos.
+- Ao terminar, mostre paths gerados, itens aplicados e se o render foi
+  opt-in.

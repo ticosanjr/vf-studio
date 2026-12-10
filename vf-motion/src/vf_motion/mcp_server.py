@@ -1,0 +1,483 @@
+"""FastMCP server for Web Animation motion graphics."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import inspect
+import json
+import re
+import subprocess
+from collections.abc import Callable
+from dataclasses import asdict
+from functools import wraps
+from pathlib import Path
+from typing import Any, Literal
+
+from fastmcp import FastMCP
+from vf_core import __version__ as vf_core_version
+from vf_core.browser import find_windows_browser
+from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
+from vf_core.melt import find_melt
+from vf_core.nvenc import probe_nvenc
+
+from . import __version__
+from .models import MotionGraphicSpec, MotionTemplateKind
+from .pipeline import apply_motion_project, render_motion_kdenlive
+from .renderer import render_html_alpha_webm
+from .templates import render_template
+
+mcp = FastMCP("vf-motion", version=__version__)
+
+_TEMPLATE_KINDS: tuple[MotionTemplateKind, ...] = (
+    "kpi_counter",
+    "bar_chart",
+    "lower_third",
+    "news_card",
+    "kinetic_title",
+    "callout_box",
+)
+
+_TEMPLATE_EXAMPLES: dict[str, dict[str, Any]] = {
+    "kpi_counter": {
+        "required": ["value_to"],
+        "example_params": {
+            "value_from": 0,
+            "value_to": 42,
+            "prefix": "R$ ",
+            "label": "receita",
+            "accent_color": "#FFD60A",
+        },
+    },
+    "bar_chart": {
+        "required": ["bars"],
+        "example_params": {
+            "title": "Vendas",
+            "bars": [{"label": "Jan", "value": 10}],
+        },
+    },
+    "lower_third": {
+        "required": ["name"],
+        "example_params": {
+            "name": "Ana Silva",
+            "role": "Especialista",
+            "accent_color": "#FFD60A",
+        },
+    },
+    "news_card": {
+        "required": ["headline"],
+        "example_params": {
+            "source": "VF NEWS",
+            "headline": "Mercado em alta",
+            "highlight": "hoje",
+            "accent_color": "#FFD60A",
+        },
+    },
+    "kinetic_title": {
+        "required": ["title"],
+        "example_params": {
+            "title": "Título Grande",
+            "subtitle": "subtítulo",
+            "accent_color": "#FFD60A",
+        },
+    },
+    "callout_box": {
+        "required": ["text"],
+        "example_params": {
+            "badge": "NOVO",
+            "text": "Veja este detalhe",
+            "position": "top_right",
+            "accent_color": "#FFD60A",
+        },
+    },
+}
+
+_FIX_HINTS = {
+    "missing_motion_input": (
+        "Informe job_state_path (modo 2b) ou video_path (mp4 avulso)."
+    ),
+    "empty_motion_items": "Envie ao menos um item em items.",
+    "motion_asset_missing": (
+        "Confira local_path: o arquivo precisa existir antes do apply."
+    ),
+    "motion_out_of_bounds": (
+        "Use start_sec/end_sec dentro da duração do BaseTimeline."
+    ),
+    "unknown_motion_template": (
+        "Use um dos 6 templates: kpi_counter, bar_chart, lower_third, "
+        "news_card, kinetic_title, callout_box."
+    ),
+    "browser_not_found": (
+        "Instale Edge/Chrome local ou defina o browser do sistema."
+    ),
+    "matte_dependency_missing": (
+        "Instale vf-motion[matte] ou use text_behind sem matte."
+    ),
+    "matte_window_too_long": "Use janelas text_behind de no máximo 8 s.",
+    "transcript_not_found": (
+        "Rode cut_plan (2b) ou forneça edited_transcript.json/"
+        "transcript_path."
+    ),
+    "invalid_transcript_schema": (
+        "Regere o edited_transcript.json ou confira schema_version."
+    ),
+    "melt_not_found": (
+        "Instale Kdenlive ou defina VF_MELT_PATH para render opt-in."
+    ),
+    "output_file_locked": (
+        "Feche o arquivo no player/editor e tente novamente."
+    ),
+    "validation_error": "Revise os parâmetros da tool e os caminhos.",
+    "media_error": "Confira FFmpeg/ffprobe, mídia e caminhos informados.",
+}
+
+
+def _error_code(exc: Exception) -> str:
+    if isinstance(exc, CoreMediaError):
+        if exc.code in {
+            "melt_not_found",
+            "output_file_locked",
+            "browser_not_found",
+        }:
+            return exc.code
+        return "media_error"
+    if isinstance(exc, RuntimeError) and (
+        "matte_dependency_missing" in str(exc)
+    ):
+        return "matte_dependency_missing"
+    if isinstance(exc, FileNotFoundError):
+        message = str(exc)
+        for code in (
+            "transcript_not_found",
+            "motion_asset_missing",
+        ):
+            if code in message:
+                return code
+        return "media_error"
+    message = str(exc)
+    for code in (
+        "missing_motion_input",
+        "empty_motion_items",
+        "motion_asset_missing",
+        "motion_out_of_bounds",
+        "unknown_motion_template",
+        "browser_not_found",
+        "matte_dependency_missing",
+        "matte_window_too_long",
+        "transcript_not_found",
+        "invalid_transcript_schema",
+        "melt_not_found",
+        "output_file_locked",
+        "validation_error",
+        "media_error",
+    ):
+        if code in message:
+            return code
+    if isinstance(exc, (ValueError, TypeError)):
+        return "validation_error"
+    return "media_error"
+
+
+def _tool_error(fn: Callable[..., Any], exc: Exception) -> dict[str, Any]:
+    code = _error_code(exc)
+    return {
+        "ok": False,
+        "error_code": code,
+        "message": f"{type(exc).__name__}: {exc}",
+        "fix_hint": _FIX_HINTS.get(code, _FIX_HINTS["media_error"]),
+    }
+
+
+def tool_guard(fn: Callable[..., Any]) -> Callable[..., Any]:
+    signature = inspect.signature(fn)
+
+    @wraps(fn)
+    def guarded(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            return _tool_error(fn, exc)
+
+    guarded.__signature__ = signature  # type: ignore[attr-defined]
+    return guarded
+
+
+def _frei0r_corners_ok(melt: Path | None) -> bool:
+    if melt is None:
+        return False
+    try:
+        completed = subprocess.run(
+            [str(melt), "-query", "filters"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "frei0r.c0rners" in (completed.stdout + completed.stderr)
+
+
+def _health_payload() -> dict[str, Any]:
+    ffmpeg: str | None = None
+    ffprobe: str | None = None
+    nvenc_payload: dict[str, object] | None = None
+    try:
+        ffmpeg = find_ffmpeg()
+    except CoreMediaError:
+        pass
+    try:
+        ffprobe = find_ffprobe()
+    except CoreMediaError:
+        pass
+    try:
+        nvenc_payload = asdict(probe_nvenc())
+    except CoreMediaError:
+        pass
+    melt = find_melt()
+    browser = find_windows_browser()
+    return {
+        "ok": bool(ffmpeg and ffprobe),
+        "version": __version__,
+        "vf_core_version": vf_core_version,
+        "ffmpeg": ffmpeg,
+        "ffprobe": ffprobe,
+        "melt_path": str(melt) if melt is not None else None,
+        "melt_ok": melt is not None,
+        "nvenc": nvenc_payload,
+        "browser_path": str(browser) if browser is not None else None,
+        "playwright_ok": (
+            importlib.util.find_spec("playwright") is not None
+        ),
+        "matte_ok": importlib.util.find_spec("rembg") is not None,
+        "frei0r_corners_ok": _frei0r_corners_ok(melt),
+    }
+
+
+def run_self_check() -> dict[str, Any]:
+    """Return the health payload used by installers and setup_local."""
+    return _health_payload()
+
+
+@tool_guard
+def motion_health_impl(work_dir: str = "") -> dict[str, Any]:
+    """Report FFmpeg, melt, NVENC, browser, Playwright and matte."""
+    return _health_payload()
+
+
+@mcp.tool
+def motion_health(work_dir: str = "") -> dict[str, Any]:
+    """Report FFmpeg, melt, NVENC, browser, Playwright and matte."""
+    return motion_health_impl(work_dir)
+
+
+@tool_guard
+def motion_templates_impl() -> dict[str, Any]:
+    """List the six Web Animation templates and example parameters."""
+    return {
+        "ok": True,
+        "templates": [
+            {
+                "name": kind,
+                "required": _TEMPLATE_EXAMPLES[kind]["required"],
+                "example_params": _TEMPLATE_EXAMPLES[kind][
+                    "example_params"
+                ],
+            }
+            for kind in _TEMPLATE_KINDS
+        ],
+        "count": len(_TEMPLATE_KINDS),
+    }
+
+
+@mcp.tool
+def motion_templates() -> dict[str, Any]:
+    """List the six Web Animation templates and example parameters."""
+    return motion_templates_impl()
+
+
+@tool_guard
+def motion_render_graphic_impl(
+    output_dir: str,
+    template: str,
+    params: dict[str, Any],
+    duration_sec: float = 3.5,
+    width: int = 1920,
+    height: int = 1080,
+    fps: int = 30,
+    name: str = "graphic_01",
+) -> dict[str, Any]:
+    """Render one transparent WebM graphic asset."""
+    if template not in _TEMPLATE_KINDS:
+        raise ValueError("unknown_motion_template")
+    spec = MotionGraphicSpec(
+        template=template,  # type: ignore[arg-type]
+        params=dict(params or {}),
+        duration_sec=duration_sec,
+        width=width,
+        height=height,
+        fps=fps,
+    )
+    safe_name = (
+        re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-_") or "graphic_01"
+    )
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    dest = output / f"{safe_name}.webm"
+    html_content = render_template(
+        spec.template,
+        spec.params,
+        width=spec.width,
+        height=spec.height,
+        duration_sec=spec.duration_sec,
+    )
+    probe = render_html_alpha_webm(
+        html_content,
+        dest,
+        width=spec.width,
+        height=spec.height,
+        fps=spec.fps,
+        duration_sec=spec.duration_sec,
+    )
+    return {
+        "ok": True,
+        "path": str(dest.resolve()),
+        "template": spec.template,
+        "duration_sec": probe.duration_sec,
+        "width": probe.width,
+        "height": probe.height,
+        "pix_fmt": probe.pix_fmt,
+        "codec": probe.video_codec,
+    }
+
+
+@mcp.tool
+def motion_render_graphic(
+    output_dir: str,
+    template: str,
+    params: dict[str, Any],
+    duration_sec: float = 3.5,
+    width: int = 1920,
+    height: int = 1080,
+    fps: int = 30,
+    name: str = "graphic_01",
+) -> dict[str, Any]:
+    """Render one transparent WebM graphic asset."""
+    return motion_render_graphic_impl(
+        output_dir=output_dir,
+        template=template,
+        params=params,
+        duration_sec=duration_sec,
+        width=width,
+        height=height,
+        fps=fps,
+        name=name,
+    )
+
+
+@tool_guard
+def motion_apply_impl(
+    output_dir: str,
+    items: list[dict[str, Any]],
+    job_state_path: str = "",
+    video_path: str = "",
+    transcript_path: str = "",
+    generate_review_html: bool = True,
+    project_name: str = "",
+) -> dict[str, Any]:
+    """Apply motion items to a cumulative Kdenlive project."""
+    result = apply_motion_project(
+        output_dir=Path(output_dir),
+        items=items or [],
+        job_state_path=(
+            Path(job_state_path) if job_state_path else None
+        ),
+        video_path=(
+            Path(video_path) if video_path else None
+        ),
+        transcript_path=(
+            Path(transcript_path) if transcript_path else None
+        ),
+        generate_review_html=generate_review_html,
+        project_name=project_name,
+    )
+    return {"ok": True, **result.model_dump()}
+
+
+@mcp.tool
+def motion_apply(
+    output_dir: str,
+    items: list[dict[str, Any]],
+    job_state_path: str = "",
+    video_path: str = "",
+    transcript_path: str = "",
+    generate_review_html: bool = True,
+    project_name: str = "",
+) -> dict[str, Any]:
+    """Apply motion items to a cumulative Kdenlive project."""
+    return motion_apply_impl(
+        output_dir=output_dir,
+        items=items,
+        job_state_path=job_state_path,
+        video_path=video_path,
+        transcript_path=transcript_path,
+        generate_review_html=generate_review_html,
+        project_name=project_name,
+    )
+
+
+@tool_guard
+def motion_render_impl(
+    kdenlive_path: str,
+    output_mp4_path: str = "",
+    mode: Literal["preview", "final"] = "final",
+    use_nvenc: bool = True,
+    auto_suffix_if_locked: bool = True,
+) -> dict[str, Any]:
+    """Render a motion .kdenlive to MP4 explicitly via melt."""
+    result = render_motion_kdenlive(
+        Path(kdenlive_path),
+        Path(output_mp4_path) if output_mp4_path else None,
+        mode=mode,
+        use_nvenc=use_nvenc,
+        auto_suffix_if_locked=auto_suffix_if_locked,
+    )
+    return {"ok": True, **result.model_dump()}
+
+
+@mcp.tool
+def motion_render(
+    kdenlive_path: str,
+    output_mp4_path: str = "",
+    mode: Literal["preview", "final"] = "final",
+    use_nvenc: bool = True,
+    auto_suffix_if_locked: bool = True,
+) -> dict[str, Any]:
+    """Render a motion .kdenlive to MP4 explicitly via melt."""
+    return motion_render_impl(
+        kdenlive_path=kdenlive_path,
+        output_mp4_path=output_mp4_path,
+        mode=mode,
+        use_nvenc=use_nvenc,
+        auto_suffix_if_locked=auto_suffix_if_locked,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="vf-motion-mcp")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="print the health JSON and exit",
+    )
+    args = parser.parse_args(argv)
+    if args.check:
+        payload = run_self_check()
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if payload["ok"] else 1
+    mcp.run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

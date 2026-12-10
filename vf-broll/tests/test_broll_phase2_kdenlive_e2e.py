@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -354,7 +355,13 @@ def test_suggest_broll_slots_contract() -> None:
         assert slot.recommended_kind in {"video", "image"}
     for previous, following in zip(slots, slots[1:], strict=False):
         assert following.start_sec - previous.end_sec >= 10.0
-    assert suggest_broll_slots(transcript, max_slots=0) == []
+    unlimited = suggest_broll_slots(transcript, max_slots=0)
+    assert len(unlimited) >= 2
+    assert {slot.recommended_kind for slot in unlimited} == {
+        "video",
+        "image",
+    }
+    assert all(slot.suggested_motion for slot in unlimited)
     with pytest.raises(ValueError, match="invalid_slot_duration"):
         suggest_broll_slots(transcript, slot_duration_sec=0.0)
     stopwords_only = EditedTranscript(
@@ -582,8 +589,8 @@ def test_broll_cumulative_kdenlive_and_melt(
     assert image_asset.approved is True
     assert len(image_asset.meta["transform_keyframes"]) == 2
     assert (image_asset.meta["width"], image_asset.meta["height"]) == (
-        1920,
-        1080,
+        1536,
+        864,
     )
     assert video_asset.kind == "video"
     assert video_asset.meta["source_in_frame"] == 0
@@ -719,3 +726,128 @@ def test_standalone_video_builds_job(tmp_path: Path) -> None:
     report = validate_kdenlive_file(Path(result.kdenlive_path))
     assert report["ok"] is True
     assert report["video_tracks"] >= 2
+
+
+def test_density_guarantees_video_and_image_per_45s() -> None:
+    def make_sentence(
+        sentence_id: int,
+        start: float,
+    ) -> EditedSentence:
+        text = "cidade noite carros 3"
+        tokens = text.split()
+        words = [
+            EditedWord(
+                word=token,
+                edited_start_sec=start + index,
+                edited_end_sec=start + index + 1.0,
+                source_start_sec=start + index,
+                source_end_sec=start + index + 1.0,
+            )
+            for index, token in enumerate(tokens[:4])
+        ]
+        return EditedSentence(
+            id=sentence_id,
+            edited_start_sec=start,
+            edited_end_sec=start + 4.0,
+            source_start_sec=start,
+            source_end_sec=start + 4.0,
+            text=text,
+            words=words,
+        )
+
+    sentences: list[EditedSentence] = []
+    for window in range(20):
+        sentences.append(make_sentence(window * 2, window * 45 + 5.0))
+        sentences.append(make_sentence(window * 2 + 1, window * 45 + 27.0))
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=900.0,
+        sentences=sentences,
+    )
+    slots = suggest_broll_slots(transcript)
+    videos = [s for s in slots if s.recommended_kind == "video"]
+    images = [s for s in slots if s.recommended_kind == "image"]
+    assert len(videos) >= 20
+    assert len(images) >= 20
+    assert slots == sorted(slots, key=lambda item: item.start_sec)
+    assert len({slot.suggested_motion for slot in slots}) >= 3
+    for previous, following in zip(slots, slots[1:], strict=False):
+        assert following.start_sec >= previous.end_sec
+
+
+@pytest.mark.integration
+def test_cover_image_full_frame_melt(tmp_path: Path) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    vertical = Image.new("RGB", (736, 1472), (230, 20, 20))
+    draw = ImageDraw.Draw(vertical)
+    draw.rectangle((368, 0, 735, 1471), fill=(20, 220, 20))
+    image_path = tmp_path / "vertical.png"
+    vertical.save(image_path, format="PNG")
+    job_path = _job_fixture(
+        tmp_path,
+        video,
+        duration_sec=6.0,
+        with_captions=False,
+    )
+    result = apply_broll_project(
+        output_dir=tmp_path / "cover out",
+        job_state_path=job_path,
+        placements=[
+            {
+                "asset_id": "broll_cover",
+                "local_path": str(image_path),
+                "kind": "image",
+                "start_sec": 0.5,
+                "end_sec": 2.5,
+                "motion": "zoom_in",
+                "title": "Vertical",
+            }
+        ],
+    )
+    manifest = read_json_model(
+        Path(result.manifest_path),
+        StageManifest,
+    )
+    assert len(manifest.assets) == 1
+    prepared = Path(manifest.assets[0].path)
+    assert prepared.is_file()
+    with Image.open(prepared) as prepared_image:
+        assert prepared_image.size == (1536, 864)
+        assert prepared_image.mode == "RGB"
+    assert manifest.assets[0].meta["width"] == 1536
+    assert manifest.assets[0].meta["height"] == 864
+
+    root = ET.parse(result.kdenlive_path).getroot()
+    for entry in root.findall(".//playlist/entry"):
+        for item in entry.findall("filter"):
+            props = {
+                prop.get("name") or "": prop.text or ""
+                for prop in item.findall("property")
+            }
+            assert "internal_added" not in props
+
+    if find_melt() is None:
+        return
+    rendered = render_broll_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "cover.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_rgb(
+        Path(rendered.output_path),
+        1.0,
+        tmp_path=tmp_path,
+    )
+    top_left = frame[10, 10].astype(int)
+    right_center = frame[360, 1270].astype(int)
+    assert top_left[0] > top_left[1] + 20
+    assert right_center[1] > right_center[0] + 20

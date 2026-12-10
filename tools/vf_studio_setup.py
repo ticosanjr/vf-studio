@@ -205,6 +205,7 @@ def register_mcps(
     root: Path | None = None,
     create: bool = False,
     mcp_names: Sequence[str] | None = None,
+    profile: str | None = None,
 ) -> dict[str, Any]:
     base = root or workspace_root()
     target = Path(target_dir).expanduser().resolve()
@@ -218,14 +219,35 @@ def register_mcps(
         target.mkdir(parents=True, exist_ok=True)
 
     registry = load_registry(base)
+    resolved_profile = profile or "all"
+    if mcp_names is not None:
+        selected_names: list[str] | None = list(mcp_names)
+    elif profile is not None:
+        profiles = registry.get("profiles") or {}
+        if profile not in profiles:
+            raise SetupError("unknown_profile")
+        selected_names = [str(name) for name in profiles[profile]]
+        if "vf-cut" in {
+            str(mcp["name"]) for mcp in registry.get("mcps", [])
+        } and "vf-cut" not in selected_names:
+            raise SetupError("missing_registered_mcp")
+    else:
+        selected_names = None
     selected = [
         mcp
         for mcp in registry.get("mcps", [])
-        if mcp_names is None or mcp["name"] in mcp_names
+        if selected_names is None or mcp["name"] in selected_names
     ]
+    if selected_names is not None and {
+        str(mcp["name"]) for mcp in selected
+    } != set(selected_names):
+        raise SetupError("missing_registered_mcp")
     available = [
         mcp for mcp in selected if (base / str(mcp["project"])).is_dir()
     ]
+    expected_names = [str(mcp["name"]) for mcp in selected]
+    if {mcp["name"] for mcp in available} != set(expected_names):
+        raise SetupError("missing_registered_mcp")
     config_path = target / "opencode.json"
     backup_path = target / "opencode.json.bak"
     backup: str | None = None
@@ -267,6 +289,12 @@ def register_mcps(
         )
         mcp_config[mcp["name"]] = entry
     _write_config(config_path, payload)
+    written = _read_config(config_path)
+    written_mcp = written.get("mcp")
+    if not isinstance(written_mcp, dict) or any(
+        name not in written_mcp for name in expected_names
+    ):
+        raise SetupError("missing_registered_mcp")
 
     guides_dir = target / "MCP_GUIDES"
     guides: list[str] = []
@@ -327,6 +355,7 @@ def register_mcps(
         "opencode_json": str(config_path.resolve()),
         "backup": backup,
         "mcps": [mcp["name"] for mcp in available],
+        "profile": resolved_profile,
         "agents_md": agents_created,
         "guides": guides,
         "recipes": installed_recipes,
@@ -361,6 +390,11 @@ def create_quick_test(
                     "usando o vídeo na pasta raiz\").",
                     "Guia: MCP_GUIDES/teste-completo.md",
                     "Comando: .opencode/commands/teste-completo.md",
+                    "",
+                    "Receitas: /decupar, /youtube, /shorts (guias em",
+                    "MCP_GUIDES/ e comandos em .opencode/commands/).",
+                    "Perfis de MCP: all (padrao), youtube, shorts, minimal",
+                    "(preparar_pasta_vf_studio.bat --profile <nome>).",
                     "",
                 ]
             ),
@@ -399,6 +433,7 @@ def prepare_folder(
     sync: bool = True,
     runner: Runner | None = None,
     mcp_names: Sequence[str] | None = None,
+    profile: str | None = None,
 ) -> dict[str, Any]:
     base = root or workspace_root()
     synced = sync_packages(base, runner=runner) if sync else []
@@ -407,6 +442,7 @@ def prepare_folder(
         root=base,
         create=create,
         mcp_names=mcp_names,
+        profile=profile,
     )
     summary["synced"] = synced
     return summary
@@ -426,6 +462,7 @@ def main(argv: list[str] | None = None) -> int:
     prepare_parser.add_argument("target_dir")
     prepare_parser.add_argument("--create", action="store_true")
     prepare_parser.add_argument("--no-sync", action="store_true")
+    prepare_parser.add_argument("--profile", default="all")
 
     subparsers.add_parser("quick-test")
 
@@ -440,6 +477,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.target_dir,
                 create=args.create,
                 sync=not args.no_sync,
+                profile=args.profile,
             )
         else:
             summary = create_quick_test()

@@ -1,0 +1,388 @@
+from __future__ import annotations
+
+import subprocess
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+import pytest
+from vf_core.contracts import (
+    EditedSentence,
+    EditedTranscript,
+    EditedWord,
+    JobState,
+    write_json_atomic,
+)
+from vf_core.envelope import BaseTimeline
+from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+from vf_core.kdenlive import (
+    KdenliveAsset,
+    KdenliveClipItem,
+    KdenliveProfile,
+    KdenliveTrackSpec,
+    validate_kdenlive_file,
+)
+from vf_core.melt import find_melt
+
+from vf_shorts.pipeline import create_short_project, render_short_kdenlive
+
+WIDTH = 1280
+HEIGHT = 720
+FPS = 30
+
+
+def _make_video(
+    path: Path,
+    *,
+    color: str,
+    seconds: float = 8.0,
+) -> Path:
+    ffmpeg = find_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={color}:s={WIDTH}x{HEIGHT}:d={seconds}:r={FPS}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate=48000:duration={seconds}",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="shorts_e2e_video",
+    )
+    return path
+
+
+def _transcript(video: Path) -> EditedTranscript:
+    words = [
+        EditedWord(
+            word=token,
+            edited_start_sec=2.0 + index,
+            edited_end_sec=3.0 + index,
+            source_start_sec=2.0 + index,
+            source_end_sec=3.0 + index,
+        )
+        for index, token in enumerate(["fala", "do", "short", "agora"])
+    ]
+    return EditedTranscript(
+        source_video=str(video.resolve()),
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=8.0,
+        sentences=[
+            EditedSentence(
+                id=0,
+                edited_start_sec=2.0,
+                edited_end_sec=6.0,
+                source_start_sec=2.0,
+                source_end_sec=6.0,
+                text="fala do short agora",
+                words=words,
+            )
+        ],
+    )
+
+
+def _job(tmp_path: Path, video: Path) -> Path:
+    work = tmp_path / "job"
+    work.mkdir(parents=True, exist_ok=True)
+    clip = KdenliveClipItem(
+        asset_id="source",
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=240,
+        av_group_key="cut-1",
+    )
+    base = BaseTimeline(
+        source_video=str(video.resolve()),
+        edited_duration_sec=8.0,
+        profile=KdenliveProfile(
+            width=WIDTH,
+            height=HEIGHT,
+            fps_num=FPS,
+            fps_den=1,
+        ),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(video.resolve()),
+                kind="video",
+                duration_frames=240,
+                width=WIDTH,
+                height=HEIGHT,
+                fps_num=FPS,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=[clip]),
+            KdenliveTrackSpec(name="V1", kind="video", clips=[clip]),
+        ],
+    )
+    base_path = work / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    transcript_path = work / "edited_transcript.json"
+    write_json_atomic(transcript_path, _transcript(video))
+    job = JobState(
+        job_id="shorts-job",
+        project_dir=str(work),
+        source_video=str(video.resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_path.resolve()),
+        completed_stages=["cut"],
+        manifests={},
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+    return job_path
+
+
+def _write_ass(path: Path) -> Path:
+    path.write_text(
+        "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "PlayResX: 720",
+                "PlayResY: 1280",
+                "",
+                "[Kdenlive Extradata]",
+                "MaxLayer: 0",
+                "DefaultStyles: Test",
+                "",
+                "[V4+ Styles]",
+                (
+                    "Format: Name, Fontname, Fontsize, PrimaryColour, "
+                    "SecondaryColour, OutlineColour, BackColour, Bold, "
+                    "Italic, Underline, StrikeOut, ScaleX, ScaleY, "
+                    "Spacing, Angle, BorderStyle, Outline, Shadow, "
+                    "Alignment, MarginL, MarginR, MarginV, Encoding"
+                ),
+                (
+                    "Style: Test,Arial,52,&H00FFFFFF,&H00FFFFFF,"
+                    "&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,"
+                    "3,1,2,40,40,40,1"
+                ),
+                "",
+                "[Events]",
+                (
+                    "Format: Layer, Start, End, Style, Name, MarginL, "
+                    "MarginR, MarginV, Effect, Text"
+                ),
+                (
+                    "Dialogue: 0,0:00:00.50,0:00:02.50,Test,,0,0,0,,"
+                    "FALA DO SHORT"
+                ),
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _extract_frame(
+    path: Path,
+    seconds: float,
+    *,
+    width: int,
+    height: int,
+    tmp_path: Path,
+) -> np.ndarray:
+    ffmpeg = find_ffmpeg()
+    raw = tmp_path / f"frame-{width}x{height}-{seconds:.2f}.rgb"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-i",
+            str(path),
+            "-ss",
+            str(seconds),
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            str(raw),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    data = np.frombuffer(raw.read_bytes(), dtype=np.uint8)
+    return data.reshape(height, width, 3)
+
+
+def _xml_property(element: ET.Element, name: str) -> str:
+    prop = element.find(f"property[@name='{name}']")
+    return prop.text if prop is not None and prop.text is not None else ""
+
+
+@pytest.mark.integration
+def test_full_face_short_project_and_melt(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    job_path = _job(tmp_path, video)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=1.0,
+        end_sec=7.0,
+        job_state_path=job_path,
+        layout="full_face",
+        track_face=False,
+        short_name="short_01",
+        target_width=720,
+        target_height=1280,
+    )
+    short_dir = tmp_path / "shorts out" / "short_01"
+    assert Path(result.kdenlive_path).is_file()
+    assert Path(result.base_timeline_path).is_file()
+    assert Path(result.edited_transcript_path).is_file()
+    assert Path(result.job_state_path).is_file()
+    assert not list(short_dir.rglob("*.mp4"))
+    assert (result.width, result.height) == (720, 1280)
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    assert report["video_tracks"] == 1
+    root = ET.parse(result.kdenlive_path).getroot()
+    profile = root.find("profile")
+    assert profile is not None
+    assert profile.get("width") == "720"
+    assert profile.get("height") == "1280"
+    services = {
+        _xml_property(item, "mlt_service")
+        for item in root.findall(".//playlist/entry/filter")
+    }
+    assert "qtblend" in services
+
+    if find_melt() is None:
+        return
+    rendered = render_short_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "short_full.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_frame(
+        Path(rendered.output_path),
+        1.0,
+        width=720,
+        height=1280,
+        tmp_path=tmp_path,
+    )
+    center = frame[640, 360].astype(int)
+    assert center[2] > center[0] + 20
+
+
+@pytest.mark.integration
+def test_split_screen_short_project_and_melt(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    green = _make_video(tmp_path / "green.mp4", color="green")
+    ass = _write_ass(tmp_path / "short.ass")
+    job_path = _job(tmp_path, video)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=1.0,
+        end_sec=7.0,
+        job_state_path=job_path,
+        layout="split_screen",
+        bottom_media_path=str(green),
+        subtitle_ass_path=str(ass),
+        track_face=False,
+        split_ratio=0.5,
+        short_name="short_02",
+        target_width=720,
+        target_height=1280,
+    )
+    short_dir = tmp_path / "shorts out" / "short_02"
+    assert not list(short_dir.rglob("*.mp4"))
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    assert report["video_tracks"] == 2
+    assert report["subtitle_file"] == ass.resolve().as_posix()
+
+    root = ET.parse(result.kdenlive_path).getroot()
+    rects = [
+        _xml_property(item, "rect")
+        for item in root.findall(".//playlist/entry/filter")
+        if _xml_property(item, "mlt_service") == "qtblend"
+    ]
+    assert any("=0 640 720 640" in rect for rect in rects)
+
+    if find_melt() is None:
+        return
+    rendered = render_short_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "short_split.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_frame(
+        Path(rendered.output_path),
+        1.0,
+        width=720,
+        height=1280,
+        tmp_path=tmp_path,
+    )
+    top_pixel = frame[100, 360].astype(int)
+    bottom_pixel = frame[1100, 360].astype(int)
+    assert top_pixel[2] > top_pixel[0] + 20
+    assert bottom_pixel[1] > bottom_pixel[0] + 20
+
+
+def test_create_short_validation_errors(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    job_path = _job(tmp_path, video)
+    with pytest.raises(ValueError, match="invalid_short_bounds"):
+        create_short_project(
+            output_dir=tmp_path / "bad",
+            start_sec=5.0,
+            end_sec=5.0,
+            job_state_path=job_path,
+        )
+    with pytest.raises(ValueError, match="invalid_short_bounds"):
+        create_short_project(
+            output_dir=tmp_path / "bad2",
+            start_sec=9.0,
+            end_sec=10.0,
+            job_state_path=job_path,
+        )
+    with pytest.raises(
+        FileNotFoundError,
+        match="short_bottom_media_missing",
+    ):
+        create_short_project(
+            output_dir=tmp_path / "bad3",
+            start_sec=1.0,
+            end_sec=5.0,
+            job_state_path=job_path,
+            layout="split_screen",
+            bottom_media_path=str(tmp_path / "missing.mp4"),
+        )
+    with pytest.raises(ValueError, match="missing_short_input"):
+        create_short_project(
+            output_dir=tmp_path / "bad4",
+            start_sec=1.0,
+            end_sec=5.0,
+        )

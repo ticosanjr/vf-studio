@@ -600,3 +600,206 @@ def test_download_rejects_corrupt_and_small_images(
             tmp_path / "small",
             transport=small,
         )
+
+
+def _archive_handler(
+    video_bytes: bytes,
+    *,
+    query: str = "ocean",
+) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "archive.org/advancedsearch.php" in url:
+            if "cinematic" in url:
+                return httpx.Response(
+                    200,
+                    json={"response": {"docs": []}},
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "docs": [
+                            {
+                                "identifier": "ocean_item",
+                                "title": "Ocean Waves",
+                                "duration": "0:02",
+                            }
+                        ]
+                    }
+                },
+            )
+        if "archive.org/metadata/" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "metadata": {
+                        "title": "Ocean Waves",
+                        "license": "publicdomain",
+                        "duration": "0:02",
+                    },
+                    "files": [
+                        {"name": "ocean_big.mp4", "size": "99999999"},
+                        {"name": "ocean_small.mp4", "size": "4096"},
+                        {"name": "ocean_thumb.jpg", "size": "1024"},
+                    ],
+                },
+            )
+        return httpx.Response(200, content=video_bytes)
+
+    return httpx.MockTransport(handler)
+
+
+def test_archive_video_keyless_provider(tmp_path: Path) -> None:
+    video_bytes = _write_mp4(tmp_path / "src.mp4").read_bytes()
+    candidates, warnings = search_broll(
+        "ocean",
+        tmp_path / "out",
+        kind="video",
+        orientation="landscape",
+        limit=1,
+        providers=["archive"],
+        transport=_archive_handler(video_bytes),
+    )
+    assert warnings == []
+    assert len(candidates) == 1
+    assert candidates[0].provider == "archive"
+    assert candidates[0].license == "CC0"
+    assert candidates[0].download_url.endswith("ocean_small.mp4")
+    assert Path(candidates[0].local_path).is_file()
+
+
+def test_nasa_video_keyless_provider(tmp_path: Path) -> None:
+    video_bytes = _write_mp4(tmp_path / "src.mp4").read_bytes()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "images-api.nasa.gov/search" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "collection": {
+                        "items": [
+                            {
+                                "href": "https://nasa.test/collection.json",
+                                "data": [
+                                    {
+                                        "media_type": "video",
+                                        "nasa_id": "earth001",
+                                        "title": "Earthorbit",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            )
+        if "nasa.test/collection.json" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    "https://cdn.test/earth_preview.mp4",
+                    "https://cdn.test/earth_orig.mp4",
+                ],
+            )
+        return httpx.Response(200, content=video_bytes)
+
+    candidates, warnings = search_broll(
+        "earth orbit",
+        tmp_path / "out",
+        kind="video",
+        orientation="landscape",
+        limit=1,
+        providers=["nasa"],
+        transport=httpx.MockTransport(handler),
+    )
+    assert warnings == []
+    assert len(candidates) == 1
+    assert candidates[0].provider == "nasa"
+    assert candidates[0].license == "Public Domain"
+    assert candidates[0].download_url.endswith("earth_orig.mp4")
+
+
+def test_wikimedia_video_user_agent_and_imageinfo(
+    tmp_path: Path,
+) -> None:
+    video_bytes = _write_mp4(tmp_path / "src.mp4").read_bytes()
+    seen: list[tuple[dict[str, str], dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                dict(request.headers),
+                dict(request.url.params),
+            )
+        )
+        url = str(request.url)
+        if "commons.wikimedia.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": {
+                            "9": {
+                                "pageid": 9,
+                                "title": "File:Ocean.webm",
+                                "imageinfo": [
+                                    {
+                                        "url": "https://cdn.test/wm.mp4",
+                                        "width": 1280,
+                                        "height": 720,
+                                        "mime": "video/mp4",
+                                        "duration": 2.0,
+                                        "descriptionurl": (
+                                            "https://commons.test/9"
+                                        ),
+                                        "extmetadata": {
+                                            "LicenseShortName": {
+                                                "value": "CC0"
+                                            }
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    }
+                },
+            )
+        return httpx.Response(200, content=video_bytes)
+
+    candidates, warnings = search_broll(
+        "ocean",
+        tmp_path / "out",
+        kind="video",
+        orientation="landscape",
+        limit=1,
+        providers=["wikimedia"],
+        transport=httpx.MockTransport(handler),
+    )
+    assert warnings == []
+    assert len(candidates) == 1
+    assert candidates[0].provider == "wikimedia"
+    assert seen
+    headers, params = seen[0]
+    assert params.get("prop") == "imageinfo"
+    assert "filetype:video" in params.get("gsrsearch", "")
+    user_agent = headers.get("user-agent", "")
+    assert user_agent.startswith("VFStudio/2.0 (")
+    assert headers.get("api-user-agent") == user_agent
+
+
+def test_video_short_query_fallback(tmp_path: Path) -> None:
+    video_bytes = _write_mp4(tmp_path / "src.mp4").read_bytes()
+    candidates, warnings = search_broll(
+        "ocean waves cinematic",
+        tmp_path / "out",
+        kind="video",
+        orientation="landscape",
+        limit=1,
+        providers=["archive"],
+        transport=_archive_handler(video_bytes),
+    )
+    assert warnings == []
+    assert len(candidates) == 1
+    assert candidates[0].provider == "archive"
+    assert candidates[0].query == "ocean waves cinematic"

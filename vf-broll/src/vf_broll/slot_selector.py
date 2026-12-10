@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import re
 
 from vf_core.contracts import EditedSentence, EditedTranscript
 
-from .models import BrollSlotSuggestion
+from .models import BrollKind, BrollSlotSuggestion, KenBurnsMotion
 
 _TOKEN_RE = re.compile(r"[A-Za-zÀ-ÿ0-9]+")
 _UPPER_ENTITY_RE = re.compile(r"\b[A-Z]{2,}\b")
@@ -293,21 +294,255 @@ def _interval_distance(
     return 0.0
 
 
-def suggest_broll_slots(
+_MOTIONS: tuple[KenBurnsMotion, ...] = (
+    "zoom_in",
+    "pan_left",
+    "zoom_out",
+    "pan_right",
+)
+
+
+def _clamp_start(
+    wanted: float,
+    *,
+    half_start: float,
+    half_end: float,
+    slot_duration_sec: float,
+) -> float:
+    latest = half_end - slot_duration_sec
+    if latest < half_start:
+        return half_start
+    return max(half_start, min(wanted, latest))
+
+
+def _make_slot(
+    *,
+    start: float,
+    end: float,
+    kind: BrollKind,
+    motion: KenBurnsMotion,
+    text: str,
+    terms: list[str],
+    score: float,
+    signals: list[str],
+) -> BrollSlotSuggestion:
+    return BrollSlotSuggestion(
+        start_sec=start,
+        end_sec=end,
+        spoken_context=text,
+        suggested_queries=_queries(terms, text),
+        recommended_kind=kind,
+        suggested_motion=motion,
+        score=score,
+        signals=signals,
+    )
+
+
+def _best_slot_in_half(
     transcript: EditedTranscript,
     *,
-    max_slots: int = 12,
-    min_gap_sec: float = 10.0,
-    slot_duration_sec: float = 4.0,
-    skip_initial_sec: float = 2.0,
+    half_start: float,
+    half_end: float,
+    kind: BrollKind,
+    motion: KenBurnsMotion,
+    slot_duration_sec: float,
+    skip_initial_sec: float,
+) -> BrollSlotSuggestion | None:
+    allow_start = max(half_start, min(skip_initial_sec, half_end))
+    best: tuple[float, EditedSentence, list[str], list[str]] | None = None
+    for sentence in transcript.sentences:
+        if sentence.edited_end_sec <= allow_start:
+            continue
+        if sentence.edited_start_sec >= half_end:
+            continue
+        score, terms, signals = _score(sentence)
+        candidate_key = (score, -sentence.edited_start_sec)
+        if best is None or candidate_key > (
+            best[0],
+            -best[1].edited_start_sec,
+        ):
+            best = (score, sentence, terms, signals)
+    if best is None:
+        return None
+    score, sentence, terms, signals = best
+    start = _clamp_start(
+        max(sentence.edited_start_sec, allow_start),
+        half_start=allow_start,
+        half_end=half_end,
+        slot_duration_sec=slot_duration_sec,
+    )
+    end = min(start + slot_duration_sec, half_end)
+    if end <= start:
+        return None
+    return _make_slot(
+        start=start,
+        end=end,
+        kind=kind,
+        motion=motion,
+        text=_sentence_text(sentence),
+        terms=terms,
+        score=score,
+        signals=signals,
+    )
+
+
+def _anchor_slot(
+    transcript: EditedTranscript,
+    *,
+    half_start: float,
+    half_end: float,
+    kind: BrollKind,
+    motion: KenBurnsMotion,
+    slot_duration_sec: float,
+    skip_initial_sec: float,
+) -> BrollSlotSuggestion | None:
+    allow_start = max(half_start, min(skip_initial_sec, half_end))
+    if half_end <= allow_start:
+        return None
+    center = (half_start + half_end) / 2.0
+    start = _clamp_start(
+        center - slot_duration_sec / 2.0,
+        half_start=allow_start,
+        half_end=half_end,
+        slot_duration_sec=slot_duration_sec,
+    )
+    end = min(start + slot_duration_sec, half_end)
+    if end <= start:
+        return None
+    overlapping = [
+        sentence
+        for sentence in transcript.sentences
+        if sentence.edited_start_sec <= center < sentence.edited_end_sec
+    ]
+    text = _sentence_text(overlapping[0]) if overlapping else ""
+    terms = _content_terms(text)
+    return _make_slot(
+        start=start,
+        end=end,
+        kind=kind,
+        motion=motion,
+        text=text,
+        terms=terms,
+        score=0.5,
+        signals=["density_anchor"],
+    )
+
+
+def _truncate_balanced(
+    slots: list[BrollSlotSuggestion],
+    max_slots: int,
 ) -> list[BrollSlotSuggestion]:
-    """Suggest deterministic B-roll windows from edited sentences."""
-    if max_slots <= 0:
-        return []
-    if slot_duration_sec <= 0:
-        raise ValueError("invalid_slot_duration")
-    if min_gap_sec < 0:
-        raise ValueError("invalid_min_gap")
+    if max_slots <= 0 or len(slots) <= max_slots:
+        return slots
+    videos = [s for s in slots if s.recommended_kind == "video"]
+    images = [s for s in slots if s.recommended_kind == "image"]
+    result: list[BrollSlotSuggestion] = []
+    video_index = 0
+    image_index = 0
+    while len(result) < max_slots:
+        prefer_video = len(result) % 2 == 0
+        if prefer_video and video_index < len(videos):
+            result.append(videos[video_index])
+            video_index += 1
+        elif image_index < len(images):
+            result.append(images[image_index])
+            image_index += 1
+        elif video_index < len(videos):
+            result.append(videos[video_index])
+            video_index += 1
+        else:
+            break
+    return sorted(result, key=lambda item: item.start_sec)
+
+
+def _paired_slots(
+    transcript: EditedTranscript,
+    *,
+    duration: float,
+    density_sec: float,
+    min_gap_sec: float,
+    slot_duration_sec: float,
+    skip_initial_sec: float,
+) -> list[BrollSlotSuggestion]:
+    if duration >= density_sec:
+        window_count = max(1, int(math.floor(duration / density_sec)))
+    else:
+        window_count = 1
+    paired: list[BrollSlotSuggestion] = []
+    for window in range(window_count):
+        window_start = window * density_sec
+        window_end = min((window + 1) * density_sec, duration)
+        if window_end <= window_start:
+            continue
+        midpoint = (window_start + window_end) / 2.0
+        halves: list[tuple[BrollKind, float, float, KenBurnsMotion]] = [
+            (
+                "video",
+                window_start,
+                midpoint,
+                _MOTIONS[(window * 2) % len(_MOTIONS)],
+            ),
+            (
+                "image",
+                midpoint,
+                window_end,
+                _MOTIONS[(window * 2 + 1) % len(_MOTIONS)],
+            ),
+        ]
+        for kind, half_start, half_end, motion in halves:
+            slot = _best_slot_in_half(
+                transcript,
+                half_start=half_start,
+                half_end=half_end,
+                kind=kind,
+                motion=motion,
+                slot_duration_sec=slot_duration_sec,
+                skip_initial_sec=skip_initial_sec,
+            )
+            if slot is None:
+                slot = _anchor_slot(
+                    transcript,
+                    half_start=half_start,
+                    half_end=half_end,
+                    kind=kind,
+                    motion=motion,
+                    slot_duration_sec=slot_duration_sec,
+                    skip_initial_sec=skip_initial_sec,
+                )
+            if slot is None:
+                continue
+            if paired:
+                previous = paired[-1]
+                distance = _interval_distance(
+                    previous.start_sec,
+                    previous.end_sec,
+                    slot.start_sec,
+                    slot.end_sec,
+                )
+                if distance < min_gap_sec:
+                    shifted_start = previous.end_sec + min_gap_sec
+                    shifted_end = shifted_start + (
+                        slot.end_sec - slot.start_sec
+                    )
+                    if shifted_end <= half_end:
+                        slot = slot.model_copy(
+                            update={
+                                "start_sec": shifted_start,
+                                "end_sec": shifted_end,
+                            }
+                        )
+            paired.append(slot)
+    return sorted(paired, key=lambda item: item.start_sec)
+
+
+def _legacy_slots(
+    transcript: EditedTranscript,
+    *,
+    max_slots: int,
+    min_gap_sec: float,
+    slot_duration_sec: float,
+    skip_initial_sec: float,
+) -> list[BrollSlotSuggestion]:
     duration = transcript.edited_duration_sec
     candidates: list[BrollSlotSuggestion] = []
     for sentence in transcript.sentences:
@@ -325,22 +560,24 @@ def suggest_broll_slots(
             else "image"
         )
         candidates.append(
-            BrollSlotSuggestion(
-                start_sec=start,
-                end_sec=end,
-                spoken_context=text,
-                suggested_queries=_queries(terms, text),
-                recommended_kind=kind,
+            _make_slot(
+                start=start,
+                end=end,
+                kind=kind,
+                motion="zoom_in",
+                text=text,
+                terms=terms,
                 score=score,
                 signals=signals,
             )
         )
+    cap = max_slots if max_slots > 0 else len(candidates)
     selected: list[BrollSlotSuggestion] = []
     for candidate in sorted(
         candidates,
         key=lambda item: (-item.score, item.start_sec),
     ):
-        if len(selected) >= max_slots:
+        if len(selected) >= cap:
             break
         if any(
             _interval_distance(
@@ -354,4 +591,60 @@ def suggest_broll_slots(
         ):
             continue
         selected.append(candidate)
-    return sorted(selected, key=lambda item: item.start_sec)
+    ordered = sorted(selected, key=lambda item: item.start_sec)
+    return [
+        slot.model_copy(
+            update={
+                "suggested_motion": _MOTIONS[index % len(_MOTIONS)]
+            }
+        )
+        for index, slot in enumerate(ordered)
+    ]
+
+
+def suggest_broll_slots(
+    transcript: EditedTranscript,
+    *,
+    max_slots: int = 0,
+    min_gap_sec: float = 10.0,
+    slot_duration_sec: float = 4.0,
+    skip_initial_sec: float = 2.0,
+    density_sec: float = 45.0,
+    pair_video_and_image: bool = True,
+) -> list[BrollSlotSuggestion]:
+    """Suggest deterministic B-roll windows from edited sentences.
+
+    With ``pair_video_and_image=True`` (default) every ``density_sec``
+    window yields one ``video`` slot in its first half and one ``image``
+    slot in its second half, guaranteeing at least that density.
+    ``max_slots=0`` means unlimited (density-based); a positive value
+    truncates keeping video/image balance.
+    """
+    if max_slots < 0:
+        raise ValueError("invalid_max_slots")
+    if slot_duration_sec <= 0:
+        raise ValueError("invalid_slot_duration")
+    if min_gap_sec < 0:
+        raise ValueError("invalid_min_gap")
+    if density_sec <= 0:
+        raise ValueError("invalid_density")
+    duration = float(transcript.edited_duration_sec)
+    if duration <= 0:
+        return []
+    if pair_video_and_image:
+        slots = _paired_slots(
+            transcript,
+            duration=duration,
+            density_sec=density_sec,
+            min_gap_sec=min_gap_sec,
+            slot_duration_sec=slot_duration_sec,
+            skip_initial_sec=skip_initial_sec,
+        )
+        return _truncate_balanced(slots, max_slots)
+    return _legacy_slots(
+        transcript,
+        max_slots=max_slots,
+        min_gap_sec=min_gap_sec,
+        slot_duration_sec=slot_duration_sec,
+        skip_initial_sec=skip_initial_sec,
+    )

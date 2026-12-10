@@ -209,9 +209,11 @@ def broll_suggest_slots_impl(
     job_state_path: str = "",
     video_path: str = "",
     transcript_path: str = "",
-    max_slots: int = 12,
+    max_slots: int = 0,
     min_gap_sec: float = 10.0,
     slot_duration_sec: float = 4.0,
+    density_sec: float = 45.0,
+    pair_video_and_image: bool = True,
 ) -> dict[str, Any]:
     """Suggest B-roll slots from the edited transcript."""
     transcript = _load_transcript(
@@ -224,6 +226,8 @@ def broll_suggest_slots_impl(
         max_slots=max_slots,
         min_gap_sec=min_gap_sec,
         slot_duration_sec=slot_duration_sec,
+        density_sec=density_sec,
+        pair_video_and_image=pair_video_and_image,
     )
     return {
         "ok": True,
@@ -231,6 +235,12 @@ def broll_suggest_slots_impl(
             slot.model_dump(mode="json") for slot in slots
         ],
         "slot_count": len(slots),
+        "video_count": sum(
+            1 for slot in slots if slot.recommended_kind == "video"
+        ),
+        "image_count": sum(
+            1 for slot in slots if slot.recommended_kind == "image"
+        ),
         "total_suggested_sec": sum(
             slot.end_sec - slot.start_sec for slot in slots
         ),
@@ -242,9 +252,11 @@ def broll_suggest_slots(
     job_state_path: str = "",
     video_path: str = "",
     transcript_path: str = "",
-    max_slots: int = 12,
+    max_slots: int = 0,
     min_gap_sec: float = 10.0,
     slot_duration_sec: float = 4.0,
+    density_sec: float = 45.0,
+    pair_video_and_image: bool = True,
 ) -> dict[str, Any]:
     """Suggest B-roll slots from the edited transcript."""
     return broll_suggest_slots_impl(
@@ -254,6 +266,8 @@ def broll_suggest_slots(
         max_slots=max_slots,
         min_gap_sec=min_gap_sec,
         slot_duration_sec=slot_duration_sec,
+        density_sec=density_sec,
+        pair_video_and_image=pair_video_and_image,
     )
 
 

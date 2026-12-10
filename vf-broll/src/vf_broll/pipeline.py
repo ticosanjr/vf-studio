@@ -6,8 +6,9 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from vf_core.contracts import (
     AssetEntry,
     JobState,
@@ -137,6 +138,41 @@ def _unique_id(raw: str, used: set[str]) -> str:
         index += 1
     used.add(candidate)
     return candidate
+
+
+def _even_dimension(value: float) -> int:
+    rounded = int(round(value))
+    return max(2, rounded - (rounded % 2))
+
+
+def _prepare_cover_image(
+    source: Path,
+    dest: Path,
+    profile: KdenliveProfile,
+) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    target_size = (
+        _even_dimension(profile.width * 1.20),
+        _even_dimension(profile.height * 1.20),
+    )
+    temporary = dest.with_name(
+        f"{dest.stem}.tmp.{uuid4().hex}.png"
+    )
+    try:
+        with Image.open(source) as image:
+            image.load()
+            fitted = ImageOps.fit(
+                ImageOps.exif_transpose(image).convert("RGB"),
+                target_size,
+                method=Image.LANCZOS,
+            )
+            fitted.save(temporary, format="PNG")
+        temporary.replace(dest)
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError("invalid_image_asset") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dest.resolve()
 
 
 def _image_size(path: Path) -> tuple[int, int]:
@@ -326,10 +362,17 @@ def apply_broll_project(
     used_ids: set[str] = set()
     for placement, local in resolved:
         asset_id = _unique_id(placement.asset_id, used_ids)
+        asset_local = local
+        if placement.kind == "image":
+            asset_local = _prepare_cover_image(
+                local,
+                output / "assets" / "broll" / f"{asset_id}.png",
+                profile,
+            )
         assets.append(
             _asset_from_placement(
                 placement,
-                local,
+                asset_local,
                 profile,
                 asset_id=asset_id,
             )
@@ -338,7 +381,7 @@ def apply_broll_project(
             ReviewItem(
                 asset_id=asset_id,
                 kind=placement.kind,
-                local_path=str(local),
+                local_path=str(asset_local),
                 start_sec=placement.start_sec,
                 end_sec=placement.end_sec,
                 spoken_context=placement.spoken_context,

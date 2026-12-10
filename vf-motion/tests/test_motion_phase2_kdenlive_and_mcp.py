@@ -1,0 +1,685 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import xml.etree.ElementTree as ET
+from datetime import UTC, datetime
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastmcp import Client
+from PIL import Image
+from vf_core.browser import find_windows_browser
+from vf_core.contracts import (
+    AssetEntry,
+    EditedSentence,
+    EditedTranscript,
+    EditedWord,
+    JobState,
+    StageManifest,
+    read_json_model,
+    write_json_atomic,
+)
+from vf_core.envelope import BaseTimeline
+from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+from vf_core.kdenlive import (
+    KdenliveAsset,
+    KdenliveClipItem,
+    KdenliveProfile,
+    KdenliveTrackSpec,
+    validate_kdenlive_file,
+)
+from vf_core.melt import find_melt
+
+from vf_motion import mcp_server, setup_local
+from vf_motion.pipeline import apply_motion_project, render_motion_kdenlive
+
+ROOT = Path(__file__).resolve().parents[1]
+WIDTH = 1280
+HEIGHT = 720
+FPS = 30
+
+
+def _make_video(
+    path: Path,
+    *,
+    seconds: float = 6.0,
+    color: str = "blue",
+) -> Path:
+    ffmpeg = find_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={color}:s={WIDTH}x{HEIGHT}:d={seconds}:r={FPS}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate=48000:duration={seconds}",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="motion_e2e_video",
+    )
+    return path
+
+
+def _write_ass(path: Path) -> Path:
+    path.write_text(
+        "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                f"PlayResX: {WIDTH}",
+                f"PlayResY: {HEIGHT}",
+                "",
+                "[Kdenlive Extradata]",
+                "MaxLayer: 0",
+                "DefaultStyles: Test",
+                "",
+                "[V4+ Styles]",
+                (
+                    "Format: Name, Fontname, Fontsize, PrimaryColour, "
+                    "SecondaryColour, OutlineColour, BackColour, Bold, "
+                    "Italic, Underline, StrikeOut, ScaleX, ScaleY, "
+                    "Spacing, Angle, BorderStyle, Outline, Shadow, "
+                    "Alignment, MarginL, MarginR, MarginV, Encoding"
+                ),
+                (
+                    "Style: Test,Arial,52,&H00FFFFFF,&H00FFFFFF,"
+                    "&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,"
+                    "3,1,2,40,40,40,1"
+                ),
+                "",
+                "[Events]",
+                (
+                    "Format: Layer, Start, End, Style, Name, MarginL, "
+                    "MarginR, MarginV, Effect, Text"
+                ),
+                (
+                    "Dialogue: 0,0:00:02.00,0:00:04.00,Test,,0,0,0,,"
+                    "LEGENDA"
+                ),
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _job(tmp_path: Path, video: Path) -> Path:
+    work = tmp_path / "job"
+    work.mkdir(parents=True, exist_ok=True)
+    clip = KdenliveClipItem(
+        asset_id="source",
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=180,
+        av_group_key="cut-1",
+    )
+    base = BaseTimeline(
+        source_video=str(video.resolve()),
+        edited_duration_sec=6.0,
+        profile=KdenliveProfile(
+            width=WIDTH,
+            height=HEIGHT,
+            fps_num=FPS,
+            fps_den=1,
+        ),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(video.resolve()),
+                kind="video",
+                duration_frames=180,
+                width=WIDTH,
+                height=HEIGHT,
+                fps_num=FPS,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=[clip]),
+            KdenliveTrackSpec(name="V1", kind="video", clips=[clip]),
+        ],
+    )
+    base_path = work / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    words = [
+        EditedWord(
+            word=token,
+            edited_start_sec=2.0 + index,
+            edited_end_sec=3.0 + index,
+            source_start_sec=2.0 + index,
+            source_end_sec=3.0 + index,
+        )
+        for index, token in enumerate(["fala", "simulada"])
+    ]
+    transcript = EditedTranscript(
+        source_video=str(video.resolve()),
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=6.0,
+        sentences=[
+            EditedSentence(
+                id=0,
+                edited_start_sec=2.0,
+                edited_end_sec=4.0,
+                source_start_sec=2.0,
+                source_end_sec=4.0,
+                text="fala simulada",
+                words=words,
+            )
+        ],
+    )
+    transcript_path = work / "edited_transcript.json"
+    write_json_atomic(transcript_path, transcript)
+
+    ass = _write_ass(work / "captions.ass")
+    captions = StageManifest(
+        stage="captions",
+        base_video=str(video.resolve()),
+        assets=[
+            AssetEntry(
+                asset_id="captions_ass",
+                stage="captions",
+                kind="subtitle",
+                path=str(ass.resolve()),
+                start_sec=2.0,
+                end_sec=4.0,
+                duration_sec=2.0,
+                z_hint=40,
+            )
+        ],
+        created_at_utc=datetime.now(UTC).isoformat(),
+    )
+    captions_path = work / "manifests" / "captions.json"
+    write_json_atomic(captions_path, captions)
+
+    broll_file = _make_video(
+        work / "broll_real.mp4",
+        seconds=2.0,
+        color="green",
+    )
+    broll = StageManifest(
+        stage="broll",
+        base_video=str(video.resolve()),
+        assets=[
+            AssetEntry(
+                asset_id="broll_one",
+                stage="broll",
+                kind="video",
+                path=str(broll_file.resolve()),
+                start_sec=3.0,
+                end_sec=4.0,
+                duration_sec=1.0,
+                z_hint=10,
+                meta={"asset_duration_frames": 90},
+            )
+        ],
+        created_at_utc=datetime.now(UTC).isoformat(),
+    )
+    broll_path = work / "manifests" / "broll.json"
+    write_json_atomic(broll_path, broll)
+
+    audio_file = work / "music_dummy.wav"
+    audio_file.write_bytes(b"dummy music")
+    audio_manifest = StageManifest(
+        stage="audio",
+        base_video=str(video.resolve()),
+        assets=[
+            AssetEntry(
+                asset_id="music_bed",
+                stage="audio",
+                kind="music",
+                path=str(audio_file.resolve()),
+                start_sec=0.0,
+                end_sec=6.0,
+                duration_sec=6.0,
+            )
+        ],
+        created_at_utc=datetime.now(UTC).isoformat(),
+        meta={"dialogue_gain_db": 0.0},
+    )
+    audio_path = work / "manifests" / "audio.json"
+    write_json_atomic(audio_path, audio_manifest)
+
+    job = JobState(
+        job_id="motion-job",
+        project_dir=str(work),
+        source_video=str(video.resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_path.resolve()),
+        completed_stages=["cut", "captions", "broll", "audio"],
+        manifests={
+            "captions": str(captions_path.resolve()),
+            "broll": str(broll_path.resolve()),
+            "audio": str(audio_path.resolve()),
+        },
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+    return job_path
+
+
+def _fake_segment(frame: np.ndarray) -> np.ndarray:
+    height, width = frame.shape[:2]
+    mask = np.zeros((height, width), dtype=np.uint8)
+    mask[height // 4 : 3 * height // 4, int(width * 0.4) : int(width * 0.6)] = 255
+    return mask
+
+
+def _extract_rgb(
+    path: Path,
+    seconds: float,
+    tmp_path: Path,
+) -> np.ndarray:
+    ffmpeg = find_ffmpeg()
+    raw = tmp_path / f"frame-{seconds:.2f}.rgb"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-i",
+            str(path),
+            "-ss",
+            str(seconds),
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            str(raw),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    data = np.frombuffer(raw.read_bytes(), dtype=np.uint8)
+    return data.reshape(HEIGHT, WIDTH, 3)
+
+
+@pytest.mark.integration
+def test_motion_cumulative_e2e_and_melt_transparency(
+    tmp_path: Path,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    green_image = tmp_path / "green.png"
+    Image.new("RGB", (800, 600), (20, 220, 20)).save(
+        green_image, format="PNG"
+    )
+    job_path = _job(tmp_path, video)
+    output = tmp_path / "motion out"
+    result = apply_motion_project(
+        output_dir=output,
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "kpi_main",
+                "kind": "graphic",
+                "start_sec": 0.5,
+                "end_sec": 2.0,
+                "template": "kpi_counter",
+                "params": {
+                    "value_from": 0,
+                    "value_to": 42,
+                    "label": "receita",
+                    "accent_color": "#FFD60A",
+                },
+                "title": "KPI principal",
+            },
+            {
+                "asset_id": "persp_main",
+                "kind": "perspective_25d",
+                "start_sec": 2.5,
+                "end_sec": 4.0,
+                "local_path": str(green_image),
+                "preset": "tilt_left",
+                "title": "Perspectiva 2.5D",
+            },
+            {
+                "asset_id": "behind_main",
+                "kind": "text_behind",
+                "start_sec": 4.5,
+                "end_sec": 6.0,
+                "text": "TEXTO ATRAS",
+                "title": "Texto atrás",
+            },
+        ],
+        matte_segment_fn=_fake_segment,
+    )
+    assert not list(output.rglob("*.mp4"))
+    assert result.placement_count == 3
+    assert Path(result.review_html_path).is_file()
+    review = Path(result.review_html_path).read_text(encoding="utf-8")
+    assert "KPI principal" in review
+    assert "TEXTO ATRAS" in review
+
+    job = read_json_model(Path(result.job_state_path), JobState)
+    assert set(job.manifests) == {
+        "captions",
+        "broll",
+        "audio",
+        "motion",
+    }
+    assert "motion" in job.completed_stages
+    for stage in ("captions", "broll", "audio"):
+        preserved = read_json_model(
+            Path(job.manifests[stage]),
+            StageManifest,
+        )
+        assert preserved.stage == stage
+
+    manifest = read_json_model(
+        Path(result.manifest_path),
+        StageManifest,
+    )
+    assert manifest.stage == "motion"
+    by_z = {}
+    for asset in manifest.assets:
+        by_z.setdefault(asset.z_hint, []).append(asset.asset_id)
+    assert 15 in by_z and 20 in by_z and 30 in by_z
+    assert len(manifest.assets) == 4
+    for asset in manifest.assets:
+        assert Path(asset.path).is_file()
+
+    root = ET.parse(result.kdenlive_path).getroot()
+    services = {
+        prop.text
+        for prop in root.findall(
+            ".//filter/property[@name='mlt_service']"
+        )
+    }
+    assert "frei0r.c0rners" in services
+
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    assert report["video_tracks"] >= 3
+    assert report["subtitle_file"]
+
+    if find_melt() is None:
+        return
+    rendered = render_motion_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "motion_render.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    graphic_frame = _extract_rgb(
+        Path(rendered.output_path), 1.0, tmp_path
+    )
+    card_region = graphic_frame[600:690, 60:320].astype(float)
+    assert float(card_region[:, :, 0].mean()) > 8.0
+    outside_card = graphic_frame[10, 640].astype(int)
+    assert outside_card[2] > outside_card[0] + 20
+
+    perspective_frame = _extract_rgb(
+        Path(rendered.output_path), 3.2, tmp_path
+    )
+    center = perspective_frame[360, 640].astype(int)
+    assert center[1] > center[0] + 20
+
+    behind_frame = _extract_rgb(
+        Path(rendered.output_path), 5.2, tmp_path
+    )
+    presenter_center = behind_frame[360, 640].astype(int)
+    assert presenter_center[2] > presenter_center[0] + 20
+    yellow = (
+        (behind_frame[:, :, 0] > 150)
+        & (behind_frame[:, :, 1] > 150)
+        & (behind_frame[:, :, 2] < 120)
+    )
+    assert int(yellow.sum()) > 50
+
+
+def test_mcp_tools_templates_render_and_errors(tmp_path: Path) -> None:
+    async def _run() -> tuple[dict, dict, dict, dict]:
+        async with Client(mcp_server.mcp) as client:
+            tools = await client.list_tools()
+            assert {tool.name for tool in tools} == {
+                "motion_health",
+                "motion_templates",
+                "motion_render_graphic",
+                "motion_apply",
+                "motion_render",
+            }
+            templates = await client.call_tool("motion_templates", {})
+            unknown = await client.call_tool(
+                "motion_render_graphic",
+                {
+                    "output_dir": str(tmp_path / "unknown"),
+                    "template": "nope",
+                    "params": {},
+                },
+            )
+            health = await client.call_tool("motion_health", {})
+            return templates.data, unknown.data, health.data, {}
+
+    templates, unknown, health, _extra = asyncio.run(_run())
+    assert templates["ok"] is True
+    assert templates["count"] == 6
+    assert {item["name"] for item in templates["templates"]} == {
+        "kpi_counter",
+        "bar_chart",
+        "lower_third",
+        "news_card",
+        "kinetic_title",
+        "callout_box",
+    }
+    assert unknown["ok"] is False
+    assert unknown["error_code"] == "unknown_motion_template"
+    assert health["ok"] is True
+    assert "browser_path" in health
+    assert "playwright_ok" in health
+    assert "matte_ok" in health
+    assert "frei0r_corners_ok" in health
+
+    if find_windows_browser() is not None:
+
+        async def _render() -> dict:
+            async with Client(mcp_server.mcp) as client:
+                rendered = await client.call_tool(
+                    "motion_render_graphic",
+                    {
+                        "output_dir": str(tmp_path / "graphic"),
+                        "template": "kpi_counter",
+                        "params": {
+                            "value_to": 7,
+                            "label": "testes",
+                        },
+                        "duration_sec": 1.0,
+                        "width": 640,
+                        "height": 360,
+                        "fps": 10,
+                        "name": "sample",
+                    },
+                )
+                return rendered.data
+
+        rendered = asyncio.run(_render())
+        assert rendered["ok"] is True
+        assert Path(rendered["path"]).is_file()
+
+
+def test_mcp_apply_structured_errors(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", seconds=6.0)
+    job_path = _job(tmp_path, video)
+
+    async def _run() -> tuple[dict, dict]:
+        async with Client(mcp_server.mcp) as client:
+            empty = await client.call_tool(
+                "motion_apply",
+                {
+                    "output_dir": str(tmp_path / "empty"),
+                    "items": [],
+                    "job_state_path": str(job_path),
+                },
+            )
+            out_of_bounds = await client.call_tool(
+                "motion_apply",
+                {
+                    "output_dir": str(tmp_path / "oob"),
+                    "job_state_path": str(job_path),
+                    "items": [
+                        {
+                            "asset_id": "behind_late",
+                            "kind": "text_behind",
+                            "start_sec": 5.0,
+                            "end_sec": 9.0,
+                            "text": "Tarde demais",
+                        }
+                    ],
+                },
+            )
+            return empty.data, out_of_bounds.data
+
+    empty, out_of_bounds = asyncio.run(_run())
+    assert empty["ok"] is False
+    assert empty["error_code"] == "empty_motion_items"
+    # duration 4s window itself is within matte limit; timeline bounds
+    # (end 9 > edited 6) must be reported as out of bounds by pipeline
+    assert out_of_bounds["ok"] is False
+    assert out_of_bounds["error_code"] == "motion_out_of_bounds"
+
+
+def test_cli_health_templates_subprocess() -> None:
+    health = subprocess.run(
+        ["uv", "run", "vf-motion", "health"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert health.returncode == 0, health.stderr
+    health_payload = json.loads(health.stdout)
+    assert health_payload["ok"] is True
+    assert health_payload["version"] == "1.0.0"
+    assert "browser_path" in health_payload
+
+    templates = subprocess.run(
+        ["uv", "run", "vf-motion", "templates"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert templates.returncode == 0, templates.stderr
+    templates_payload = json.loads(templates.stdout)
+    assert templates_payload["count"] == 6
+
+
+def test_setup_local_preserves_vf_cut_and_agents(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
+    target = tmp_path / "project"
+    target.mkdir()
+    original_agents = "# existing vf-cut guide\n"
+    (target / "AGENTS.md").write_text(
+        original_agents,
+        encoding="utf-8",
+    )
+    config = {
+        "mcp": {
+            "vf-cut": {
+                "type": "local",
+                "command": ["vf-cut-mcp"],
+            }
+        }
+    }
+    (target / "opencode.json").write_text(
+        "\ufeff" + json.dumps(config),
+        encoding="utf-8",
+    )
+
+    summary = setup_local.run(
+        target,
+        create=True,
+        self_check=False,
+    )
+    assert summary["ok"] is True
+    assert summary["backup"]
+    persisted = json.loads(
+        (target / "opencode.json").read_text(encoding="utf-8-sig")
+    )
+    assert "vf-cut" in persisted["mcp"]
+    entry = persisted["mcp"]["vf-motion"]
+    assert entry["type"] == "local"
+    assert entry["enabled"] is True
+    assert entry["command"][0] == "uv"
+    assert entry["environment"]["PYTHONUTF8"] == "1"
+    assert (target / "AGENTS.md").read_text(encoding="utf-8") == (
+        original_agents
+    )
+    assert (target / "VF_MOTION_GUIDE.md").is_file()
+    assert summary["vf_motion_guide"]
+
+    global_dir = home / ".config" / "opencode"
+    global_dir.mkdir(parents=True)
+    with pytest.raises(
+        setup_local.SetupError,
+        match="global_config_forbidden",
+    ):
+        setup_local.run(global_dir, create=True, self_check=False)
+
+
+def test_wrappers_agents_and_readme_contract() -> None:
+    install_wrapper = (ROOT / "instalar_vf_motion.bat").read_text(
+        encoding="utf-8"
+    )
+    prepare_wrapper = (
+        ROOT / "preparar_pasta_vf_motion.bat"
+    ).read_text(encoding="utf-8")
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for wrapper in (install_wrapper, prepare_wrapper):
+        assert "v1.0.0" in wrapper
+        assert "call" in wrapper.lower()
+    assert "instalar_vf_studio.bat" in install_wrapper.lower()
+    assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
+    assert len(agents.splitlines()) <= 60
+    for tool in (
+        "motion_health",
+        "motion_templates",
+        "motion_render_graphic",
+        "motion_apply",
+        "motion_render",
+    ):
+        assert tool in agents
+        assert tool in readme
+    assert "2b" in agents
+    assert "MP4" in agents or "mp4" in agents
+    assert "review_motion.html" in agents
+    assert "text_behind" in agents.lower()
+    assert "melt" in readme.lower()

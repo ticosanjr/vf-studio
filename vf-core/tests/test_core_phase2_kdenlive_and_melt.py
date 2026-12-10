@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -11,10 +12,13 @@ import pytest
 from pydantic import ValidationError
 
 from vf_core.audio import measure_loudness
+from vf_core.env import load_workspace_env
 from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
 from vf_core.kdenlive import (
     KdenliveAsset,
     KdenliveClipItem,
+    KdenliveCornersSpec,
+    KdenliveCropSpec,
     KdenliveProfile,
     KdenliveProjectSpec,
     KdenliveTrackSpec,
@@ -836,7 +840,7 @@ def test_clip_gain_db_without_keyframes_emits_constant_volume(
     volume_filter = volume_filters[0]
     assert _property(volume_filter, "level") == "-3.50"
     assert _property(volume_filter, "window") == "75"
-    assert _property(volume_filter, "max_gain") == "24dB"
+    assert _property(volume_filter, "max_gain") == "20dB"
     assert _property(volume_filter, "channel_mask") == "-1"
 
 
@@ -947,7 +951,7 @@ def test_track_gain_db_attenuates_rendered_audio(
     assert len(gain_filters) == 1
     assert _property(gain_filters[0], "disable") == "0"
     assert _property(gain_filters[0], "window") == "75"
-    assert _property(gain_filters[0], "max_gain") == "24dB"
+    assert _property(gain_filters[0], "max_gain") == "20dB"
     assert _property(gain_filters[0], "channel_mask") == "-1"
 
     loud_render = render_kdenlive_mp4(
@@ -970,3 +974,511 @@ def test_track_gain_db_attenuates_rendered_audio(
     )
     delta_db = quiet_lufs - loud_lufs
     assert -14.0 <= delta_db <= -10.0
+
+
+def _filter_map(element: ET.Element) -> dict[str, str]:
+    return {
+        prop.get("name") or "": prop.text or ""
+        for prop in element.findall("property")
+    }
+
+
+def test_no_internal_added_on_user_filters(tmp_path: Path) -> None:
+    spec, _ass = _rich_spec(tmp_path)
+    audio_track = spec.tracks[1]
+    gained_track = audio_track.model_copy(update={"gain_db": -12.0})
+    tracks = list(spec.tracks)
+    tracks[1] = gained_track
+    spec = spec.model_copy(update={"tracks": tracks})
+    output = tmp_path / "native.kdenlive"
+    compile_kdenlive_project(spec, output)
+    root = ET.parse(output).getroot()
+
+    for playlist in root.findall("playlist"):
+        if playlist.get("id") == "main_bin":
+            continue
+        for entry in playlist.findall("entry"):
+            for item in entry.findall("filter"):
+                assert "internal_added" not in _filter_map(item)
+
+    tractor1 = root.find("tractor[@id='tractor1']")
+    assert tractor1 is not None
+    internal = [
+        item
+        for item in tractor1.findall("filter")
+        if "internal_added" in _filter_map(item)
+    ]
+    assert len(internal) == 3
+    assert all(_property(item, "disable") == "1" for item in internal)
+    gain_filters = [
+        item
+        for item in tractor1.findall("filter")
+        if _property(item, "level") == "-12.00"
+    ]
+    assert len(gain_filters) == 1
+    assert _property(gain_filters[0], "disable") == "0"
+    assert _property(gain_filters[0], "max_gain") == "20dB"
+    assert _property(gain_filters[0], "kdenlive:collapsed") == "0"
+
+    playlist0 = root.find("playlist[@id='playlist0']")
+    assert playlist0 is not None
+    audio_entry = playlist0.find("entry")
+    assert audio_entry is not None
+    by_id = {
+        _property(item, "kdenlive_id"): item
+        for item in audio_entry.findall("filter")
+    }
+    fadein = _filter_map(by_id["fadein"])
+    assert fadein["window"] == "75"
+    assert fadein["max_gain"] == "20dB"
+    assert fadein["channel_mask"] == "-1"
+    assert fadein["gain"] == "0"
+    assert fadein["end"] == "1"
+    fadeout = _filter_map(by_id["fadeout"])
+    assert fadeout["gain"] == "1"
+    assert fadeout["end"] == "0"
+    volume = _filter_map(by_id["volume"])
+    assert volume["window"] == "75"
+    assert volume["max_gain"] == "20dB"
+    assert volume["channel_mask"] == "-1"
+    assert volume["kdenlive:collapsed"] == "0"
+
+    playlist2 = root.find("playlist[@id='playlist2']")
+    assert playlist2 is not None
+    video_entry = playlist2.find("entry")
+    assert video_entry is not None
+    transform = next(
+        item
+        for item in video_entry.findall("filter")
+        if _property(item, "mlt_service") == "qtblend"
+    )
+    assert transform.get("in") is None
+    assert transform.get("out") is None
+    transform_props = _filter_map(transform)
+    assert transform_props["rotate_center"] == "0"
+    assert transform_props["compositing"] == "0"
+    assert transform_props["distort"] == "0"
+    assert transform_props["kdenlive:collapsed"] == "0"
+    assert "0.800000" in transform_props["rect"]
+    assert "rotation" in transform_props
+
+
+def test_crop_and_corners_specs_xml_and_bounds(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValidationError):
+        KdenliveCropSpec(left=-1)
+    with pytest.raises(ValidationError):
+        KdenliveCornersSpec(
+            tl_x=1.5,
+            tl_y=0.0,
+            tr_x=1.0,
+            tr_y=0.0,
+            br_x=1.0,
+            br_y=1.0,
+            bl_x=0.0,
+            bl_y=1.0,
+        )
+    spec, _ass = _rich_spec(tmp_path)
+    video_clip = spec.tracks[0].clips[0]
+    new_clip = video_clip.model_copy(
+        update={
+            "crop": KdenliveCropSpec(
+                left=10,
+                right=20,
+                top=5,
+                bottom=5,
+            ),
+            "corners": KdenliveCornersSpec(
+                tl_x=0.1,
+                tl_y=0.1,
+                tr_x=0.9,
+                tr_y=0.1,
+                br_x=0.9,
+                br_y=0.9,
+                bl_x=0.1,
+                bl_y=0.9,
+                feather=0.25,
+            ),
+        }
+    )
+    new_track = spec.tracks[0].model_copy(update={"clips": [new_clip]})
+    tracks = list(spec.tracks)
+    tracks[0] = new_track
+    spec = spec.model_copy(update={"tracks": tracks})
+    output = tmp_path / "crop_corners.kdenlive"
+    compile_kdenlive_project(spec, output)
+    root = ET.parse(output).getroot()
+    playlist2 = root.find("playlist[@id='playlist2']")
+    assert playlist2 is not None
+    entry = playlist2.find("entry")
+    assert entry is not None
+    services = [
+        _property(item, "mlt_service")
+        for item in entry.findall("filter")
+    ]
+    assert services.index("crop") < services.index("qtblend")
+    assert services.index("frei0r.c0rners") < services.index("qtblend")
+    crop_filter = next(
+        item
+        for item in entry.findall("filter")
+        if _property(item, "mlt_service") == "crop"
+    )
+    crop_props = _filter_map(crop_filter)
+    assert crop_props["left"] == "10"
+    assert crop_props["right"] == "20"
+    assert crop_props["top"] == "5"
+    assert crop_props["bottom"] == "5"
+    assert crop_props["center"] == "0"
+    assert crop_props["use_profile"] == "0"
+    corners_filter = next(
+        item
+        for item in entry.findall("filter")
+        if _property(item, "mlt_service") == "frei0r.c0rners"
+    )
+    corners_props = _filter_map(corners_filter)
+    assert corners_props["0"] == "0.100000"
+    assert corners_props["7"] == "0.900000"
+    assert corners_props["8"] == "0.333333"
+    assert corners_props["9"] == "0.333333"
+    assert corners_props["10"] == "0"
+    assert corners_props["11"] == "0.250000"
+
+
+def test_load_workspace_env_searches_upward(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setenv("VFEXISTING", "keep")
+    monkeypatch.delenv("VFNEWKEY", raising=False)
+    monkeypatch.delenv("VFSINGLE", raising=False)
+    root = tmp_path / "workspace"
+    deep = root / "a" / "b" / "c"
+    deep.mkdir(parents=True)
+    (root / ".env").write_text(
+        "# comment\n"
+        "VFEXISTING=override\n"
+        'VFNEWKEY="val ue"\n'
+        "VFSINGLE='a=b'\n"
+        "INVALID LINE WITHOUT EQUALS\n"
+        "1BAD=nope\n",
+        encoding="utf-8",
+    )
+    loaded = load_workspace_env(deep)
+    assert "VFNEWKEY" in loaded
+    assert "VFSINGLE" in loaded
+    assert "VFEXISTING" not in loaded
+    assert all("val ue" not in name for name in loaded)
+    assert os.environ["VFNEWKEY"] == "val ue"
+    assert os.environ["VFSINGLE"] == "a=b"
+    assert os.environ["VFEXISTING"] == "keep"
+
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    assert load_workspace_env(empty_dir) == []
+
+
+def _extract_frame(
+    path: Path,
+    seconds: float,
+    *,
+    width: int,
+    height: int,
+    tmp_path: Path,
+) -> np.ndarray:
+    ffmpeg = find_ffmpeg()
+    raw = tmp_path / f"frame-{width}x{height}-{seconds:.2f}.rgb"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-i",
+            str(path),
+            "-ss",
+            str(seconds),
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            str(raw),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    data = np.frombuffer(raw.read_bytes(), dtype=np.uint8)
+    return data.reshape(height, width, 3)
+
+
+def _make_split_video(path: Path) -> Path:
+    ffmpeg = find_ffmpeg()
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=360x1280:d=2:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=green:s=360x1280:d=2:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-filter_complex",
+            "[0:v][1:v]hstack=inputs=2[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "2:a",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "96k",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="test_crop_split_video",
+    )
+    return path
+
+
+def test_crop_melt_split_screen_no_leak(tmp_path: Path) -> None:
+    if find_melt() is None:
+        pytest.skip(
+            "melt executable not found; set VF_MELT_PATH or install "
+            "Kdenlive to run the crop render test"
+        )
+    video = _make_split_video(tmp_path / "split.mp4")
+    spec = KdenliveProjectSpec(
+        profile=_profile(720, 1280, 30),
+        assets=[
+            KdenliveAsset(
+                asset_id="base",
+                path=str(video),
+                kind="video",
+                duration_frames=60,
+                width=720,
+                height=1280,
+                fps_num=30,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(
+                name="A1",
+                kind="audio",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="base",
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=60,
+                    )
+                ],
+            ),
+            KdenliveTrackSpec(
+                name="V1",
+                kind="video",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="base",
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=60,
+                        crop=KdenliveCropSpec(left=360),
+                        transform_keyframes=[
+                            KdenliveTransformKeyframe(
+                                frame_offset=0,
+                                x=0,
+                                y=0,
+                                width=720,
+                                height=1280,
+                            )
+                        ],
+                    )
+                ],
+            ),
+        ],
+    )
+    project = tmp_path / "crop.kdenlive"
+    compile_kdenlive_project(spec, project)
+    rendered = render_kdenlive_mp4(
+        project,
+        tmp_path / "crop.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_frame(
+        Path(rendered.output_path),
+        1.0,
+        width=720,
+        height=1280,
+        tmp_path=tmp_path,
+    )
+    # MLT crop keeps the remaining half at natural size inside the
+    # qtblend rect: the red left half must be fully gone (no leak)
+    # and the green right half is visible in the center.
+    assert int(frame[:, :, 0].max()) < 20
+    center_pixel = frame[640, 360].astype(int)
+    assert center_pixel[1] > center_pixel[0] + 20
+
+
+def test_corners_melt_25d(tmp_path: Path) -> None:
+    melt = find_melt()
+    if melt is None:
+        pytest.skip(
+            "melt executable not found; set VF_MELT_PATH or install "
+            "Kdenlive to run the corners render test"
+        )
+    query = subprocess.run(
+        [str(melt), "-query", "filters"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if "frei0r.c0rners" not in (query.stdout + query.stderr):
+        pytest.skip("frei0r.c0rners filter not available in this melt")
+    blue = _make_real_mp4(tmp_path / "corners_blue.mp4")
+    ffmpeg = find_ffmpeg()
+    green = tmp_path / "corners_green.mp4"
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=green:s=1280x720:d=4:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=220:sample_rate=48000:duration=4",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "96k",
+            str(green),
+        ],
+        timeout=120.0,
+        stage="test_corners_green",
+    )
+    spec = KdenliveProjectSpec(
+        profile=_profile(1280, 720, 30),
+        assets=[
+            KdenliveAsset(
+                asset_id="blue",
+                path=str(blue),
+                kind="video",
+                duration_frames=120,
+                width=1280,
+                height=720,
+                fps_num=30,
+                fps_den=1,
+            ),
+            KdenliveAsset(
+                asset_id="green",
+                path=str(green),
+                kind="video",
+                duration_frames=120,
+                width=1280,
+                height=720,
+                fps_num=30,
+                fps_den=1,
+            ),
+        ],
+        tracks=[
+            KdenliveTrackSpec(
+                name="A1",
+                kind="audio",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="blue",
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=120,
+                    )
+                ],
+            ),
+            KdenliveTrackSpec(
+                name="V1",
+                kind="video",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="blue",
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=120,
+                    )
+                ],
+            ),
+            KdenliveTrackSpec(
+                name="V2",
+                kind="video",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="green",
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=120,
+                        corners=KdenliveCornersSpec(
+                            tl_x=0.25,
+                            tl_y=0.25,
+                            tr_x=0.75,
+                            tr_y=0.25,
+                            br_x=0.75,
+                            br_y=0.75,
+                            bl_x=0.25,
+                            bl_y=0.75,
+                        ),
+                        transform_keyframes=[
+                            KdenliveTransformKeyframe(
+                                frame_offset=0,
+                                x=0,
+                                y=0,
+                                width=1280,
+                                height=720,
+                            )
+                        ],
+                    )
+                ],
+            ),
+        ],
+    )
+    project = tmp_path / "corners.kdenlive"
+    compile_kdenlive_project(spec, project)
+    rendered = render_kdenlive_mp4(
+        project,
+        tmp_path / "corners.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_rgb(Path(rendered.output_path), 1.0, tmp_path)
+    center = frame[360, 640].astype(int)
+    corner = frame[10, 10].astype(int)
+    assert center[1] > center[0] + 20
+    assert corner[2] > corner[0] + 20
+    assert corner[2] > corner[1] + 20

@@ -126,6 +126,29 @@ class KdenliveVolumeKeyframe(BaseModel):
     db: float
 
 
+class KdenliveCropSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    left: int = Field(default=0, ge=0)
+    right: int = Field(default=0, ge=0)
+    top: int = Field(default=0, ge=0)
+    bottom: int = Field(default=0, ge=0)
+
+
+class KdenliveCornersSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tl_x: float = Field(ge=0.0, le=1.0)
+    tl_y: float = Field(ge=0.0, le=1.0)
+    tr_x: float = Field(ge=0.0, le=1.0)
+    tr_y: float = Field(ge=0.0, le=1.0)
+    br_x: float = Field(ge=0.0, le=1.0)
+    br_y: float = Field(ge=0.0, le=1.0)
+    bl_x: float = Field(ge=0.0, le=1.0)
+    bl_y: float = Field(ge=0.0, le=1.0)
+    feather: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
 class KdenliveClipItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -145,6 +168,8 @@ class KdenliveClipItem(BaseModel):
         default_factory=list
     )
     gain_db: float = Field(default=0.0, ge=-60.0, le=24.0)
+    crop: KdenliveCropSpec | None = None
+    corners: KdenliveCornersSpec | None = None
 
 
 class KdenliveTrackSpec(BaseModel):
@@ -363,6 +388,8 @@ def _append_audio_fade(
             "=0"
         )
         kdenlive_id = "fadein"
+        gain_value = "0"
+        end_value = "1"
     else:
         start = max(source_in, source_out - duration + 1)
         end = source_out
@@ -373,6 +400,8 @@ def _append_audio_fade(
             "=-60"
         )
         kdenlive_id = "fadeout"
+        gain_value = "1"
+        end_value = "0"
     fade_filter = ET.SubElement(
         entry,
         "filter",
@@ -390,10 +419,15 @@ def _append_audio_fade(
             ),
         },
     )
+    _property(fade_filter, "window", "75")
+    _property(fade_filter, "max_gain", "20dB")
+    _property(fade_filter, "channel_mask", "-1")
     _property(fade_filter, "mlt_service", "volume")
     _property(fade_filter, "kdenlive_id", kdenlive_id)
-    _property(fade_filter, "internal_added", 237)
+    _property(fade_filter, "gain", gain_value)
+    _property(fade_filter, "end", end_value)
     _property(fade_filter, "level", level)
+    _property(fade_filter, "kdenlive:collapsed", 0)
 
 
 def _append_video_fade(
@@ -459,7 +493,7 @@ def _append_transform_filter(
 ) -> None:
     if not clip.transform_keyframes:
         return
-    source_in, source_out = _source_range(clip, profile)
+    source_in, _source_out = _source_range(clip, profile)
     rect_values: list[str] = []
     rotation_values: list[str] = []
     for keyframe in clip.transform_keyframes:
@@ -472,10 +506,45 @@ def _append_transform_filter(
         rect_values.append(
             f"{timecode}={keyframe.x} {keyframe.y} "
             f"{keyframe.width} {keyframe.height} "
-            f"{keyframe.opacity:.6g}"
+            f"{keyframe.opacity:.6f}"
         )
         rotation_values.append(f"{timecode}={keyframe.rotation:.6g}")
     transform_filter = ET.SubElement(
+        entry,
+        "filter",
+        id=f"filter{filter_id}",
+    )
+    _property(transform_filter, "rotate_center", "0")
+    _property(transform_filter, "mlt_service", "qtblend")
+    _property(transform_filter, "kdenlive_id", "qtblend")
+    _property(transform_filter, "compositing", "0")
+    _property(transform_filter, "distort", "0")
+    _property(transform_filter, "rect", ";".join(rect_values))
+    _property(transform_filter, "rotate_anchor", "0.5 0.5")
+    _property(transform_filter, "rotation", ";".join(rotation_values))
+    _property(transform_filter, "kdenlive:collapsed", "0")
+
+
+def _crop_active(clip: KdenliveClipItem) -> bool:
+    crop = clip.crop
+    return crop is not None and any(
+        value > 0
+        for value in (crop.left, crop.right, crop.top, crop.bottom)
+    )
+
+
+def _append_crop_filter(
+    entry: ET.Element,
+    clip: KdenliveClipItem,
+    profile: KdenliveProfile,
+    *,
+    filter_id: int,
+) -> None:
+    if not _crop_active(clip) or clip.crop is None:
+        return
+    crop = clip.crop
+    source_in, source_out = _source_range(clip, profile)
+    crop_filter = ET.SubElement(
         entry,
         "filter",
         id=f"filter{filter_id}",
@@ -492,16 +561,64 @@ def _append_transform_filter(
             ),
         },
     )
-    _property(transform_filter, "mlt_service", "qtblend")
-    _property(transform_filter, "kdenlive_id", "qtblend")
-    _property(transform_filter, "internal_added", 237)
-    _property(transform_filter, "rect", ";".join(rect_values))
-    if any(keyframe.rotation for keyframe in clip.transform_keyframes):
-        _property(
-            transform_filter,
-            "rotation",
-            ";".join(rotation_values),
-        )
+    _property(crop_filter, "mlt_service", "crop")
+    _property(crop_filter, "kdenlive_id", "crop")
+    _property(crop_filter, "left", crop.left)
+    _property(crop_filter, "right", crop.right)
+    _property(crop_filter, "top", crop.top)
+    _property(crop_filter, "bottom", crop.bottom)
+    _property(crop_filter, "center", "0")
+    _property(crop_filter, "use_profile", "0")
+    _property(crop_filter, "kdenlive:collapsed", "0")
+
+
+def _append_corners_filter(
+    entry: ET.Element,
+    clip: KdenliveClipItem,
+    profile: KdenliveProfile,
+    *,
+    filter_id: int,
+) -> None:
+    if clip.corners is None:
+        return
+    corners = clip.corners
+    source_in, source_out = _source_range(clip, profile)
+    corners_filter = ET.SubElement(
+        entry,
+        "filter",
+        id=f"filter{filter_id}",
+        **{
+            "in": frames_to_mlt_timecode(
+                source_in,
+                profile.fps_num,
+                profile.fps_den,
+            ),
+            "out": frames_to_mlt_timecode(
+                source_out,
+                profile.fps_num,
+                profile.fps_den,
+            ),
+        },
+    )
+    _property(corners_filter, "mlt_service", "frei0r.c0rners")
+    _property(corners_filter, "kdenlive_id", "frei0r.c0rners")
+    coordinates = (
+        corners.tl_x,
+        corners.tl_y,
+        corners.tr_x,
+        corners.tr_y,
+        corners.br_x,
+        corners.br_y,
+        corners.bl_x,
+        corners.bl_y,
+    )
+    for index, value in enumerate(coordinates):
+        _property(corners_filter, str(index), f"{value:.6f}")
+    _property(corners_filter, "8", "0.333333")
+    _property(corners_filter, "9", "0.333333")
+    _property(corners_filter, "10", "0")
+    _property(corners_filter, "11", f"{corners.feather:.6f}")
+    _property(corners_filter, "kdenlive:collapsed", "0")
 
 
 def _append_volume_filter(
@@ -547,14 +664,13 @@ def _append_volume_filter(
             ),
         },
     )
+    _property(volume_filter, "window", "75")
+    _property(volume_filter, "max_gain", "20dB")
+    _property(volume_filter, "channel_mask", "-1")
     _property(volume_filter, "mlt_service", "volume")
     _property(volume_filter, "kdenlive_id", "volume")
-    _property(volume_filter, "internal_added", 237)
-    if not clip.volume_keyframes:
-        _property(volume_filter, "window", "75")
-        _property(volume_filter, "max_gain", "24dB")
-        _property(volume_filter, "channel_mask", "-1")
     _property(volume_filter, "level", levels)
+    _property(volume_filter, "kdenlive:collapsed", "0")
 
 
 def _append_clip_filters(
@@ -610,6 +726,22 @@ def _append_clip_filters(
                 profile,
                 filter_id=filter_ids[0],
                 fade_in=False,
+            )
+        if _crop_active(clip):
+            filter_ids[0] += 1
+            _append_crop_filter(
+                entry,
+                clip,
+                profile,
+                filter_id=filter_ids[0],
+            )
+        if clip.corners is not None:
+            filter_ids[0] += 1
+            _append_corners_filter(
+                entry,
+                clip,
+                profile,
+                filter_id=filter_ids[0],
             )
         if clip.transform_keyframes:
             filter_ids[0] += 1
@@ -762,13 +894,13 @@ def _append_track_tractor(
         "filter",
         id=f"filter{filter_ids[0]}",
     )
+    _property(gain_filter, "window", "75")
+    _property(gain_filter, "max_gain", "20dB")
+    _property(gain_filter, "channel_mask", "-1")
     _property(gain_filter, "mlt_service", "volume")
     _property(gain_filter, "kdenlive_id", "volume")
-    _property(gain_filter, "window", "75")
-    _property(gain_filter, "max_gain", "24dB")
-    _property(gain_filter, "channel_mask", "-1")
     _property(gain_filter, "level", f"{gain_db:.2f}")
-    _property(gain_filter, "internal_added", 237)
+    _property(gain_filter, "kdenlive:collapsed", "0")
     _property(gain_filter, "disable", 0)
 
 

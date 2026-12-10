@@ -1,0 +1,579 @@
+"""Kdenlive-first motion pipeline: graphics, 2.5D and text-behind."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from PIL import Image, UnidentifiedImageError
+from pydantic import ValidationError
+from vf_core.contracts import (
+    AssetEntry,
+    EditedTranscript,
+    JobState,
+    ReviewItem,
+    StageManifest,
+    read_json_model,
+    write_json_atomic,
+)
+from vf_core.envelope import (
+    BaseTimeline,
+    base_timeline_from_video,
+    compile_envelope_kdenlive,
+    upsert_stage_manifest,
+)
+from vf_core.ffmpeg import CoreMediaError, probe_media
+from vf_core.kdenlive import KdenliveProfile
+from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
+from vf_core.review import build_review_html
+from vf_core.transcript import resolve_transcript
+
+from .models import (
+    MotionApplyResult,
+    MotionGraphicSpec,
+    MotionPlacement,
+)
+from .renderer import (
+    perspective_preset_corners,
+    render_html_alpha_webm,
+)
+from .subject_matte import SegmentFrameFn, render_foreground_alpha_webm
+from .templates import render_template
+
+_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+_VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
+
+
+def _resolve_path(base: Path, raw: str) -> Path:
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() else base / path
+
+
+def _frame_at(seconds: float, profile: KdenliveProfile) -> int:
+    return max(
+        0,
+        int(round(seconds * profile.fps_num / profile.fps_den)),
+    )
+
+
+def _unique_id(raw: str, used: set[str]) -> str:
+    candidate = raw
+    index = 2
+    while candidate in used:
+        candidate = f"{raw}_{index}"
+        index += 1
+    used.add(candidate)
+    return candidate
+
+
+def _prepare_job_copy(job_path: Path, output_dir: Path) -> Path:
+    if job_path.parent.resolve() == output_dir.resolve():
+        return job_path
+    job = read_json_model(job_path, JobState)
+    update: dict[str, str] = {}
+    for field in (
+        "source_video",
+        "base_video",
+        "base_timeline_path",
+        "edited_transcript_path",
+    ):
+        value = getattr(job, field)
+        if value:
+            update[field] = str(
+                _resolve_path(job_path.parent, value).resolve()
+            )
+    copied = job.model_copy(update=update)
+    target = output_dir / job_path.name
+    write_json_atomic(target, copied)
+    return target
+
+
+def _load_transcript(
+    job: JobState,
+    job_path: Path,
+    transcript_path: Path | None,
+) -> EditedTranscript:
+    raw = (
+        str(transcript_path)
+        if transcript_path is not None
+        else job.edited_transcript_path
+    )
+    if not raw:
+        raise FileNotFoundError("transcript_not_found")
+    path = _resolve_path(job_path.parent, raw)
+    if not path.is_file():
+        raise FileNotFoundError("transcript_not_found")
+    try:
+        return read_json_model(path, EditedTranscript)
+    except (ValidationError, ValueError) as exc:
+        raise ValueError("invalid_transcript_schema") from exc
+
+
+def _load_base_timeline(job: JobState, job_path: Path) -> BaseTimeline:
+    if job.base_timeline_path:
+        return read_json_model(
+            _resolve_path(job_path.parent, job.base_timeline_path),
+            BaseTimeline,
+        )
+    source = _resolve_path(
+        job_path.parent,
+        job.base_video or job.source_video,
+    )
+    return base_timeline_from_video(source)
+
+
+def _standalone_job(
+    output_dir: Path,
+    video_path: Path,
+    transcript_path: Path | None,
+) -> tuple[JobState, Path, EditedTranscript]:
+    base = base_timeline_from_video(video_path)
+    base_path = output_dir / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    transcript, resolved = resolve_transcript(
+        video_path,
+        transcript_path=transcript_path,
+        work_dir=output_dir / "work",
+    )
+    job = JobState(
+        job_id=output_dir.name or "motion",
+        project_dir=str(output_dir),
+        source_video=str(video_path.expanduser().resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(resolved),
+        completed_stages=[],
+        manifests={},
+    )
+    job_path = output_dir / "job_state.json"
+    write_json_atomic(job_path, job)
+    return job, job_path, transcript
+
+
+def _project_stem(job: JobState, project_name: str) -> str:
+    if project_name:
+        name = project_name
+        if name.endswith(".kdenlive"):
+            name = name[: -len(".kdenlive")]
+        return name
+    return f"{Path(job.source_video).stem}_motion"
+
+
+def _resolve_local(raw: str, output: Path) -> Path:
+    local = Path(raw).expanduser()
+    if not local.is_absolute():
+        local = output / local
+    if not local.is_file():
+        raise FileNotFoundError("motion_asset_missing")
+    return local.resolve()
+
+
+def _image_size(path: Path) -> tuple[int, int]:
+    try:
+        with Image.open(path) as image:
+            image.load()
+            return image.size
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError("invalid_image_asset") from exc
+
+
+def _render_graphic(
+    *,
+    template: str,
+    params: dict[str, Any],
+    duration_sec: float,
+    dest: Path,
+    profile: KdenliveProfile,
+) -> tuple[Path, Any]:
+    spec = MotionGraphicSpec(
+        template=template,  # type: ignore[arg-type]
+        params=dict(params),
+        duration_sec=duration_sec,
+        width=profile.width,
+        height=profile.height,
+        fps=profile.fps_num,
+    )
+    html_content = render_template(
+        spec.template,
+        spec.params,
+        width=spec.width,
+        height=spec.height,
+        duration_sec=spec.duration_sec,
+    )
+    return render_html_alpha_webm(
+        html_content,
+        dest,
+        width=spec.width,
+        height=spec.height,
+        fps=spec.fps,
+        duration_sec=spec.duration_sec,
+    )
+
+
+def _video_entry_meta(
+    probe: Any,
+    profile: KdenliveProfile,
+) -> dict[str, Any]:
+    frames = probe.total_frames or max(
+        1,
+        int(round(float(probe.duration_sec) * profile.fps_num / profile.fps_den)),
+    )
+    return {
+        "asset_duration_frames": int(frames),
+        "width": int(probe.width),
+        "height": int(probe.height),
+        "fps_num": int(probe.fps_num or profile.fps_num),
+        "fps_den": int(probe.fps_den or profile.fps_den),
+        "sample_rate": int(probe.sample_rate or 48000),
+        "channels": int(probe.channels or 0),
+        "video_index": max(0, int(probe.video_stream_index)),
+        "audio_index": (
+            max(0, int(probe.audio_stream_index))
+            if probe.has_audio
+            else -1
+        ),
+        "file_size": int(probe.file_size),
+    }
+
+
+def apply_motion_project(
+    *,
+    output_dir: Path,
+    items: Sequence[MotionPlacement | dict[str, Any]],
+    job_state_path: Path | None = None,
+    video_path: Path | None = None,
+    transcript_path: Path | None = None,
+    generate_review_html: bool = True,
+    project_name: str = "",
+    matte_segment_fn: SegmentFrameFn | None = None,
+) -> MotionApplyResult:
+    """Apply motion graphics to a cumulative Kdenlive envelope."""
+    if job_state_path is None and video_path is None:
+        raise ValueError("missing_motion_input")
+    parsed = [
+        item
+        if isinstance(item, MotionPlacement)
+        else MotionPlacement.model_validate(item)
+        for item in items
+    ]
+    if not parsed:
+        raise ValueError("empty_motion_items")
+    output = Path(output_dir)
+    resolved: list[tuple[MotionPlacement, Path | None]] = []
+    for placement in parsed:
+        local: Path | None = None
+        if placement.kind == "perspective_25d":
+            if not placement.local_path:
+                raise FileNotFoundError("motion_asset_missing")
+            local = _resolve_local(placement.local_path, output)
+        resolved.append((placement, local))
+    output.mkdir(parents=True, exist_ok=True)
+
+    transcript: EditedTranscript
+    if job_state_path is not None:
+        job_path = _prepare_job_copy(Path(job_state_path), output)
+        job = read_json_model(job_path, JobState)
+        transcript = _load_transcript(
+            job,
+            job_path,
+            Path(transcript_path) if transcript_path else None,
+        )
+        source_video = _resolve_path(job_path.parent, job.source_video)
+    else:
+        video = Path(str(video_path)).expanduser().resolve()
+        job, job_path, transcript = _standalone_job(
+            output,
+            video,
+            Path(transcript_path) if transcript_path else None,
+        )
+        source_video = video
+    _ = transcript
+    base = _load_base_timeline(job, job_path)
+    profile = base.profile
+    edited_duration = float(base.edited_duration_sec)
+    if edited_duration <= 0:
+        edited_duration = float(transcript.edited_duration_sec)
+    for placement in parsed:
+        if (
+            placement.start_sec >= edited_duration
+            or placement.end_sec > edited_duration + 1e-6
+        ):
+            raise ValueError("motion_out_of_bounds")
+
+    assets_dir = output / "assets" / "motion"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    entries: list[AssetEntry] = []
+    review_items: list[ReviewItem] = []
+    used_ids: set[str] = set()
+
+    for placement, local in resolved:
+        uid = _unique_id(placement.asset_id, used_ids)
+        duration = float(placement.end_sec - placement.start_sec)
+        if placement.kind == "graphic":
+            assert placement.template is not None
+            render_duration = (
+                float(placement.duration_sec)
+                if placement.duration_sec > 0
+                else duration
+            )
+            dest = assets_dir / f"{uid}.webm"
+            probe = _render_graphic(
+                template=placement.template,
+                params=placement.params,
+                duration_sec=render_duration,
+                dest=dest,
+                profile=profile,
+            )
+            entries.append(
+                AssetEntry(
+                    asset_id=uid,
+                    stage="motion",
+                    kind="video",
+                    path=str(dest.resolve()),
+                    start_sec=float(placement.start_sec),
+                    end_sec=float(placement.end_sec),
+                    duration_sec=duration,
+                    z_hint=20,
+                    provider=placement.provider,
+                    license=placement.license,
+                    source_url=placement.source_url,
+                    approved=placement.approved,
+                    meta={
+                        **_video_entry_meta(probe, profile),
+                        "template": placement.template,
+                    },
+                )
+            )
+            review_items.append(
+                ReviewItem(
+                    asset_id=uid,
+                    kind="video",
+                    local_path=str(dest.resolve()),
+                    start_sec=float(placement.start_sec),
+                    end_sec=float(placement.end_sec),
+                    spoken_context="",
+                    title=placement.title
+                    or f"{placement.template}:{uid}",
+                    note=f"graphic template={placement.template}",
+                    license=placement.license,
+                    provider=placement.provider,
+                )
+            )
+        elif placement.kind == "perspective_25d":
+            assert local is not None
+            corners = (
+                placement.corners
+                if placement.corners is not None
+                else perspective_preset_corners(
+                    placement.preset or "tilt_left"
+                )
+            )
+            suffix = local.suffix.lower()
+            if suffix in _IMAGE_EXTENSIONS:
+                width, height = _image_size(local)
+                kind: Literal["image", "video"] = "image"
+                meta: dict[str, Any] = {
+                    "width": width,
+                    "height": height,
+                    "asset_duration_frames": _frame_at(
+                        duration, profile
+                    ),
+                    "corners": corners.model_dump(mode="json"),
+                }
+                review_kind: Literal["video", "image"] = "image"
+            elif suffix in _VIDEO_EXTENSIONS:
+                kind = "video"
+                review_kind = "video"
+                try:
+                    probe = probe_media(local)
+                except CoreMediaError as exc:
+                    raise ValueError("invalid_motion_video") from exc
+                if not probe.has_video:
+                    raise ValueError("invalid_motion_video")
+                meta = {
+                    **_video_entry_meta(probe, profile),
+                    "corners": corners.model_dump(mode="json"),
+                    "source_in_frame": _frame_at(
+                        max(0.0, float(placement.source_start_sec)),
+                        profile,
+                    ),
+                }
+            else:
+                raise ValueError("invalid_motion_media")
+            entries.append(
+                AssetEntry(
+                    asset_id=uid,
+                    stage="motion",
+                    kind=kind,
+                    path=str(local),
+                    start_sec=float(placement.start_sec),
+                    end_sec=float(placement.end_sec),
+                    duration_sec=duration,
+                    z_hint=15,
+                    provider=placement.provider,
+                    license=placement.license,
+                    source_url=placement.source_url,
+                    approved=placement.approved,
+                    meta=meta,
+                )
+            )
+            review_items.append(
+                ReviewItem(
+                    asset_id=uid,
+                    kind=review_kind,
+                    local_path=str(local),
+                    start_sec=float(placement.start_sec),
+                    end_sec=float(placement.end_sec),
+                    spoken_context="",
+                    title=placement.title or local.stem,
+                    note="perspective_25d",
+                    license=placement.license,
+                    provider=placement.provider,
+                )
+            )
+        else:  # text_behind
+            sign_dest = assets_dir / f"{uid}_sign.webm"
+            sign_probe = _render_graphic(
+                template="kinetic_title",
+                params={
+                    "title": placement.text,
+                    "subtitle": placement.subtitle,
+                    "accent_color": placement.accent_color,
+                },
+                duration_sec=duration,
+                dest=sign_dest,
+                profile=profile,
+            )
+            presenter_dest = assets_dir / f"{uid}_presenter.webm"
+            matte_start = (
+                float(placement.source_start_sec)
+                + float(placement.start_sec)
+            )
+            presenter_probe = render_foreground_alpha_webm(
+                source_video,
+                matte_start,
+                duration,
+                presenter_dest,
+                fps=profile.fps_num,
+                segment_frame_fn=matte_segment_fn,
+            )
+            entries.append(
+                AssetEntry(
+                    asset_id=uid,
+                    stage="motion",
+                    kind="video",
+                    path=str(sign_dest.resolve()),
+                    start_sec=float(placement.start_sec),
+                    end_sec=float(placement.end_sec),
+                    duration_sec=duration,
+                    z_hint=20,
+                    provider=placement.provider,
+                    license=placement.license,
+                    source_url=placement.source_url,
+                    approved=placement.approved,
+                    meta={
+                        **_video_entry_meta(sign_probe, profile),
+                        "template": "kinetic_title",
+                        "text_behind": True,
+                    },
+                )
+            )
+            entries.append(
+                AssetEntry(
+                    asset_id=f"{uid}_fg"[:64],
+                    stage="motion",
+                    kind="video",
+                    path=str(presenter_dest.resolve()),
+                    start_sec=float(placement.start_sec),
+                    end_sec=float(placement.end_sec),
+                    duration_sec=duration,
+                    z_hint=30,
+                    provider=placement.provider,
+                    license=placement.license,
+                    source_url=placement.source_url,
+                    approved=placement.approved,
+                    meta={
+                        **_video_entry_meta(presenter_probe, profile),
+                        "text_behind_presenter": True,
+                    },
+                )
+            )
+            review_items.append(
+                ReviewItem(
+                    asset_id=uid,
+                    kind="video",
+                    local_path=str(sign_dest.resolve()),
+                    start_sec=float(placement.start_sec),
+                    end_sec=float(placement.end_sec),
+                    spoken_context=placement.text,
+                    title=placement.title or placement.text,
+                    note="text_behind sign+presenter",
+                    license=placement.license,
+                    provider=placement.provider,
+                )
+            )
+
+    stem = _project_stem(job, project_name)
+    kdenlive_path = output / f"{stem}.kdenlive"
+    manifest = StageManifest(
+        stage="motion",
+        base_video=job.base_video or job.source_video,
+        assets=entries,
+        kdenlive_path=str(kdenlive_path.resolve()),
+        created_at_utc=datetime.now(UTC).isoformat(),
+    )
+    manifest_path = output / "manifests" / "motion.json"
+    upsert_stage_manifest(
+        job_path,
+        manifest,
+        manifest_path,
+        kdenlive_path=kdenlive_path,
+    )
+    compile_envelope_kdenlive(job_path, kdenlive_path)
+
+    review_path: Path | None = None
+    if generate_review_html and review_items:
+        review_path = build_review_html(
+            output,
+            review_items,
+            output_name="review_motion.html",
+            title="vf-motion — Revisão de Motion",
+        )
+    return MotionApplyResult(
+        output_dir=str(output.resolve()),
+        kdenlive_path=str(kdenlive_path.resolve()),
+        manifest_path=str(manifest_path.resolve()),
+        review_html_path=(
+            str(review_path.resolve()) if review_path is not None else ""
+        ),
+        job_state_path=str(job_path.resolve()),
+        placement_count=len(parsed),
+        approved_count=sum(1 for item in parsed if item.approved),
+    )
+
+
+def render_motion_kdenlive(
+    kdenlive_path: Path,
+    output_mp4_path: Path | None = None,
+    *,
+    mode: Literal["preview", "final"] = "final",
+    use_nvenc: bool = True,
+    auto_suffix_if_locked: bool = True,
+) -> MeltRenderResult:
+    """Render a motion .kdenlive to MP4 explicitly through melt."""
+    project = Path(kdenlive_path)
+    output = (
+        Path(output_mp4_path)
+        if output_mp4_path is not None
+        else project.with_suffix(".mp4")
+    )
+    return render_kdenlive_mp4(
+        project,
+        output,
+        mode=mode,
+        use_nvenc=use_nvenc,
+        auto_suffix_if_locked=auto_suffix_if_locked,
+    )
+

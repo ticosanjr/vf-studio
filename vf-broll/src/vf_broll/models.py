@@ -24,6 +24,8 @@ BrollProvider = Literal[
     "pixabay",
     "openverse",
     "wikimedia",
+    "archive",
+    "nasa",
     "local",
 ]
 
@@ -57,6 +59,7 @@ class BrollSlotSuggestion(BaseModel):
         max_length=3,
     )
     recommended_kind: BrollKind = "video"
+    suggested_motion: KenBurnsMotion = "zoom_in"
     score: float = 0.0
     signals: list[str] = Field(default_factory=list)
 

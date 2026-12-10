@@ -222,6 +222,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
                             "reason": "whoosh soft",
                         }
                     ],
+                    "dialogue_mode": "track_gain",
                 },
             )
             return (
@@ -233,7 +234,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
 
     health, suggestions, search, applied = asyncio.run(_run())
     assert health["ok"] is True
-    assert health["version"] == "1.0.0"
+    assert health["version"] == "1.1.0"
     assert health["providers"]["openverse"]["configured"] is True
     assert health["providers"]["freesound"]["requires_key"] is True
     assert suggestions["ok"] is True
@@ -246,6 +247,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
     assert applied["music_count"] == 1
     assert applied["sfx_count"] == 1
     assert applied["approved_count"] == 2
+    assert applied["dialogue_mode_used"] == "track_gain"
     assert Path(applied["kdenlive_path"]).is_file()
     assert Path(applied["manifest_path"]).is_file()
     assert Path(applied["review_html_path"]).is_file()
@@ -323,7 +325,7 @@ def test_cli_health_and_suggest_subprocess(tmp_path: Path) -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.0.0"
+    assert health_payload["version"] == "1.1.0"
     assert "providers" in health_payload
     assert "melt_ok" in health_payload
 

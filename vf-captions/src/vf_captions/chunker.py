@@ -96,6 +96,7 @@ def _repair_sentence_words(
     *,
     min_last_word_sec: float = 0.22,
     timing_offset_ms: int = 0,
+    max_last_word_extension_sec: float = MAX_LAST_WORD_EXTENSION_SEC,
 ) -> list[tuple[str, float, float]]:
     words = _sentence_words(sentence)
     if not words:
@@ -120,7 +121,7 @@ def _repair_sentence_words(
     if sentence_end > last_end:
         extended = min(
             sentence_end,
-            last_end + MAX_LAST_WORD_EXTENSION_SEC,
+            last_end + max_last_word_extension_sec,
             upper_cap,
         )
         if extended > last_end:
@@ -160,6 +161,7 @@ def _selected_words(
     uppercase: bool | None,
     min_last_word_sec: float,
     timing_offset_ms: int,
+    max_sentence_tail_expand_sec: float = MAX_LAST_WORD_EXTENSION_SEC,
 ) -> list[tuple[str, float, float, CaptionStylePreset]]:
     selected: list[tuple[str, float, float, CaptionStylePreset]] = []
     for index, sentence in enumerate(transcript.sentences):
@@ -174,6 +176,7 @@ def _selected_words(
             transcript.edited_duration_sec,
             min_last_word_sec=min_last_word_sec,
             timing_offset_ms=timing_offset_ms,
+            max_last_word_extension_sec=max_sentence_tail_expand_sec,
         )
         for text, start, end in repaired:
             midpoint = (start + end) / 2.0
@@ -288,6 +291,7 @@ def build_caption_chunks(
     tail_linger_sec: float = 0.22,
     min_last_word_sec: float = 0.22,
     timing_offset_ms: int = 0,
+    max_sentence_tail_expand_sec: float = MAX_LAST_WORD_EXTENSION_SEC,
 ) -> list[CaptionChunk]:
     """Filter transcript words by ranges and group them into caption chunks."""
     project_width = width or transcript.width
@@ -312,6 +316,7 @@ def build_caption_chunks(
         uppercase=uppercase,
         min_last_word_sec=min_last_word_sec,
         timing_offset_ms=timing_offset_ms,
+        max_sentence_tail_expand_sec=max_sentence_tail_expand_sec,
     )
     normalised = _normalise_words(selected)
     if not normalised:

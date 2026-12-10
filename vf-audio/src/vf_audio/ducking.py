@@ -10,7 +10,7 @@ from vf_core.contracts import EditedTranscript
 def build_speech_intervals(
     transcript: EditedTranscript,
     *,
-    merge_pause_sec: float = 1.20,
+    merge_pause_sec: float = 0.40,
 ) -> list[tuple[float, float]]:
     """Merge sentence bounds separated by pauses below the threshold."""
     sentences = sorted(
@@ -61,8 +61,8 @@ def build_ducking_keyframes(
     fps_den: int,
     base_gain_db: float = -18.0,
     duck_gain_db: float = -30.0,
-    ramp_down_sec: float = 0.25,
-    ramp_up_sec: float = 0.70,
+    ramp_down_sec: float = 0.18,
+    ramp_up_sec: float = 0.45,
 ) -> list[dict[str, object]]:
     """Build strictly increasing MLT volume keyframes for one clip."""
     if fps_num <= 0 or fps_den <= 0:

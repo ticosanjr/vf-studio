@@ -117,6 +117,7 @@ class CaptionGenerateResult(BaseModel):
     transcript_origin: str = ""
     alignment_applied: bool = False
     aligned_sentences: int = Field(default=0, ge=0)
+    alignment_reason: str = ""
     caption_mode: CaptionMode = "full"
     selected_moments: list[SmartCaptionMoment] = Field(
         default_factory=list

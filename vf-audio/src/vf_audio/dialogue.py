@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import math
 import tempfile
+import wave
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from vf_core.audio import measure_loudness
+from vf_core.audio import measure_loudness, normalize_loudness_2pass
 from vf_core.envelope import BaseTimeline
 from vf_core.ffmpeg import (
     CoreMediaError,
@@ -33,6 +35,7 @@ def _extract_segment(
     *,
     start_sec: float,
     duration_sec: float,
+    channels: int = 1,
 ) -> None:
     run_ffmpeg_safe(
         [
@@ -46,7 +49,7 @@ def _extract_segment(
             str(source),
             "-vn",
             "-ac",
-            "1",
+            str(channels),
             "-ar",
             "48000",
             "-c:a",
@@ -187,4 +190,160 @@ def measure_dialogue_gain_db(
             sum(duration for _start, duration in segments),
             3,
         ),
+    }
+
+
+def _write_silence(dest: Path, *, duration_sec: float) -> None:
+    total_samples = max(0, int(round(duration_sec * 48000)))
+    chunk_seconds = 1.0
+    chunk = b"\x00\x00" * int(48000 * chunk_seconds * 2)
+    with wave.open(str(dest), "wb") as handle:
+        handle.setnchannels(2)
+        handle.setsampwidth(2)
+        handle.setframerate(48000)
+        remaining = total_samples
+        while remaining > 0:
+            take = min(remaining, 48000)
+            frames_to_write = chunk if take == 48000 else b"\x00\x00" * take * 2
+            handle.writeframes(frames_to_write)
+            remaining -= take
+
+
+def build_normalized_dialogue_wav(
+    base_timeline: BaseTimeline,
+    dest_wav_path: Path,
+    *,
+    target_lufs: float = -16.0,
+    true_peak_dbtp: float = -1.5,
+) -> dict[str, Any]:
+    """Stitch the full A1 audio in frame sync and normalize it.
+
+    Every A1 clip is extracted (audio only, stereo 48 kHz) at its exact
+    source position, gaps become exact silence, the parts are
+    concatenated and normalized with the two-pass loudnorm to
+    ``target_lufs`` / ``true_peak_dbtp`` written atomically to dest.
+    """
+    audio_track = next(
+        (track for track in base_timeline.tracks if track.kind == "audio"),
+        None,
+    )
+    if audio_track is None or not audio_track.clips:
+        raise ValueError("dialogue_track_missing")
+    source = Path(base_timeline.source_video).expanduser()
+    if not source.is_absolute():
+        source = (Path.cwd() / source).resolve()
+    if not source.is_file():
+        raise FileNotFoundError("audio_asset_missing")
+    try:
+        source_probe = probe_media(source)
+    except CoreMediaError as exc:
+        raise ValueError("invalid_dialogue_audio") from exc
+    if not source_probe.has_audio:
+        raise ValueError("dialogue_audio_missing")
+
+    profile = base_timeline.profile
+    clips = sorted(
+        audio_track.clips,
+        key=lambda clip: clip.timeline_in_frame,
+    )
+    expected_frames = max(
+        clip.timeline_in_frame + clip.duration_frames for clip in clips
+    )
+    expected_duration = (
+        expected_frames * profile.fps_den / profile.fps_num
+    )
+    dest = Path(dest_wav_path).expanduser()
+    if dest.suffix.lower() != ".wav":
+        dest = dest.with_suffix(".wav")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dest.with_name(
+        f"{dest.stem}.tmp.{uuid4().hex}.wav"
+    )
+    try:
+        ffmpeg = find_ffmpeg()
+        with tempfile.TemporaryDirectory(
+            prefix="vf_audio_dialogue_norm_"
+        ) as raw_dir:
+            work_dir = Path(raw_dir)
+            parts: list[Path] = []
+            cursor_frame = 0
+            for index, clip in enumerate(clips):
+                gap_frames = clip.timeline_in_frame - cursor_frame
+                if gap_frames > 0:
+                    silence = work_dir / f"silence{index}.wav"
+                    _write_silence(
+                        silence,
+                        duration_sec=(
+                            gap_frames
+                            * profile.fps_den
+                            / profile.fps_num
+                        ),
+                    )
+                    parts.append(silence)
+                part = work_dir / f"part{index}.wav"
+                _extract_segment(
+                    ffmpeg,
+                    source,
+                    part,
+                    start_sec=(
+                        clip.source_in_frame
+                        * profile.fps_den
+                        / profile.fps_num
+                    ),
+                    duration_sec=(
+                        clip.duration_frames
+                        * profile.fps_den
+                        / profile.fps_num
+                    ),
+                    channels=2,
+                )
+                parts.append(part)
+                cursor_frame = (
+                    clip.timeline_in_frame + clip.duration_frames
+                )
+            stitched = _concat_segments(
+                ffmpeg,
+                parts,
+                work_dir / "stitched.wav",
+                work_dir,
+            )
+            normalize_loudness_2pass(
+                stitched,
+                temporary,
+                target_lufs=float(target_lufs),
+                true_peak_dbtp=float(true_peak_dbtp),
+                sample_rate=48000,
+            )
+        probe = probe_media(temporary)
+        if not probe.has_audio or probe.duration_sec <= 0:
+            raise ValueError("invalid_dialogue_audio")
+        if abs(probe.duration_sec - expected_duration) > 0.25:
+            raise ValueError("dialogue_wav_duration_mismatch")
+        temporary.replace(dest)
+    except CoreMediaError as exc:
+        raise ValueError("invalid_dialogue_audio") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
+    final_probe = probe_media(dest)
+    try:
+        measured_lufs, measured_tp = measure_loudness(dest)
+    except CoreMediaError:
+        measured_lufs, measured_tp = None, None
+    return {
+        "path": str(dest.resolve()),
+        "duration_sec": final_probe.duration_sec,
+        "expected_duration_sec": round(expected_duration, 3),
+        "sample_rate": final_probe.sample_rate,
+        "channels": final_probe.channels,
+        "measured_lufs": (
+            round(measured_lufs, 2)
+            if measured_lufs is not None and math.isfinite(measured_lufs)
+            else None
+        ),
+        "true_peak_dbtp": (
+            round(measured_tp, 2)
+            if measured_tp is not None and math.isfinite(measured_tp)
+            else None
+        ),
+        "target_lufs": target_lufs,
     }

@@ -25,6 +25,7 @@ from vf_core.nvenc import probe_nvenc
 from vf_core.transcript import resolve_transcript
 
 from . import __version__
+from .aligner import aligner_status
 from .pipeline import (
     generate_captions_project,
     render_captions_kdenlive,
@@ -165,6 +166,7 @@ def _health_payload() -> dict[str, Any]:
         "asr_available": (
             importlib.util.find_spec("faster_whisper") is not None
         ),
+        "aligner": aligner_status(),
     }
 
 

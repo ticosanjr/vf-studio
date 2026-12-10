@@ -42,9 +42,16 @@ def main(argv: list[str] | None = None) -> int:
     slots_parser.add_argument("--job-state", default="")
     slots_parser.add_argument("--video", default="")
     slots_parser.add_argument("--transcript", default="")
-    slots_parser.add_argument("--max-slots", type=int, default=12)
+    slots_parser.add_argument("--max-slots", type=int, default=0)
     slots_parser.add_argument("--min-gap", type=float, default=10.0)
     slots_parser.add_argument("--slot-duration", type=float, default=4.0)
+    slots_parser.add_argument("--density", type=float, default=45.0)
+    slots_parser.add_argument(
+        "--pair",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        dest="pair_video_and_image",
+    )
 
     search_parser = subparsers.add_parser("search")
     search_parser.add_argument("--query", required=True)
@@ -107,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
                 max_slots=args.max_slots,
                 min_gap_sec=args.min_gap,
                 slot_duration_sec=args.slot_duration,
+                density_sec=args.density,
+                pair_video_and_image=args.pair_video_and_image,
             )
         )
     if args.command == "search":

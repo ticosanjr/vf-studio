@@ -1,0 +1,354 @@
+from __future__ import annotations
+
+import ast
+import sys
+from pathlib import Path
+
+import pytest
+from vf_core.contracts import (
+    EditedSentence,
+    EditedTranscript,
+    EditedWord,
+)
+from vf_core.envelope import BaseTimeline
+from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+from vf_core.kdenlive import (
+    KdenliveAsset,
+    KdenliveClipItem,
+    KdenliveProfile,
+    KdenliveTrackSpec,
+)
+
+import vf_shorts
+from vf_shorts.face_tracker import (
+    build_smoothed_crop_keyframes,
+    track_speaker_centers,
+)
+from vf_shorts.hook_selector import suggest_short_hooks
+from vf_shorts.models import FaceTrackPoint
+from vf_shorts.pipeline import (
+    slice_base_timeline,
+    slice_edited_transcript,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+_ALLOWED_THIRD_PARTY = {
+    "cv2",
+    "fastmcp",
+    "numpy",
+    "PIL",
+    "pydantic",
+    "vf_core",
+}
+
+
+def _sentence(
+    sentence_id: int,
+    start: float,
+    end: float,
+    text: str,
+) -> EditedSentence:
+    tokens = text.split()
+    share = (end - start) / len(tokens)
+    words = [
+        EditedWord(
+            word=token,
+            edited_start_sec=start + index * share,
+            edited_end_sec=start + (index + 1) * share,
+            source_start_sec=start + index * share,
+            source_end_sec=start + (index + 1) * share,
+        )
+        for index, token in enumerate(tokens)
+    ]
+    return EditedSentence(
+        id=sentence_id,
+        edited_start_sec=start,
+        edited_end_sec=end,
+        source_start_sec=start,
+        source_end_sec=end,
+        text=text,
+        words=words,
+    )
+
+
+def _transcript(
+    sentences: list[EditedSentence],
+    *,
+    duration: float,
+) -> EditedTranscript:
+    return EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=duration,
+        sentences=sentences,
+    )
+
+
+def test_shorts_isolated_from_sibling_packages() -> None:
+    source_dir = Path(vf_shorts.__file__).parent
+    for path in sorted(source_dir.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            modules: list[str] = []
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and node.level == 0
+            ):
+                modules = [node.module]
+            for module in modules:
+                top = module.split(".", 1)[0]
+                assert top not in {
+                    "vf_cut",
+                    "vf_captions",
+                    "vf_broll",
+                    "vf_audio",
+                    "torch",
+                }
+                assert (
+                    top in sys.stdlib_module_names
+                    or top in _ALLOWED_THIRD_PARTY
+                ), f"{path}:{module}"
+
+
+def test_suggest_short_hooks_long_video() -> None:
+    texts = [
+        "cidade à noite com 3 carros",
+        "linha calma do roteiro aqui",
+        "Atenção: segredo importante!",
+        "o projeto segue em linha reta",
+        "mais 42 resultados finais agora",
+    ]
+    sentences = [
+        _sentence(index, index * 5.0, index * 5.0 + 4.0, texts[index % 5])
+        for index in range(36)
+    ]
+    transcript = _transcript(sentences, duration=180.0)
+    hooks = suggest_short_hooks(transcript, max_hooks=5)
+    assert len(hooks) >= 3
+    assert hooks == sorted(hooks, key=lambda item: item.start_sec)
+    for hook in hooks:
+        assert 25.0 <= hook.duration_sec <= 55.0
+        assert hook.recommended_layout in {"full_face", "split_screen"}
+        assert hook.text
+    for previous, following in zip(hooks, hooks[1:], strict=False):
+        assert following.start_sec >= previous.end_sec
+
+
+def test_suggest_short_hooks_short_videos() -> None:
+    short = _transcript(
+        [
+            _sentence(0, 0.0, 6.0, "gancho inicial forte aqui"),
+            _sentence(1, 7.0, 13.0, "desenvolvimento do tema agora"),
+            _sentence(2, 14.0, 20.0, "fechamento com resultado final"),
+        ],
+        duration=20.0,
+    )
+    hooks = suggest_short_hooks(short)
+    assert len(hooks) == 1
+    assert hooks[0].duration_sec == 20.0
+
+    tiny = _transcript(
+        [_sentence(0, 0.0, 5.0, "frase curta demais")],
+        duration=5.0,
+    )
+    assert suggest_short_hooks(tiny) == []
+
+
+def test_smoothed_keyframes_deadzone_ema_and_cap() -> None:
+    jitter = [
+        FaceTrackPoint(time_sec=index * 0.5, cx=0.50 + (0.02 if i % 2 else -0.02), cy=0.5)
+        for index, i in enumerate(range(20))
+    ]
+    keyframes = build_smoothed_crop_keyframes(
+        jitter,
+        duration_sec=10.0,
+        fps_num=30,
+        fps_den=1,
+        source_width=1920,
+        source_height=1080,
+        target_width=1080,
+        target_height=1920,
+    )
+    xs = {int(item["x"]) for item in keyframes}  # type: ignore[arg-type]
+    assert len(xs) == 1
+
+    moving = [
+        FaceTrackPoint(time_sec=index * 0.5, cx=0.2 + index * 0.05, cy=0.5)
+        for index in range(13)
+    ]
+    moving_keyframes = build_smoothed_crop_keyframes(
+        moving,
+        duration_sec=10.0,
+        fps_num=30,
+        fps_den=1,
+        source_width=1920,
+        source_height=1080,
+        target_width=1080,
+        target_height=1920,
+    )
+    moving_xs = [int(item["x"]) for item in moving_keyframes]  # type: ignore[arg-type]
+    assert moving_xs == sorted(moving_xs, reverse=True)
+    assert all(
+        int(item["x"]) >= 1080 - int(item["width"])  # type: ignore[arg-type]
+        for item in moving_keyframes
+    )
+
+    many = [
+        FaceTrackPoint(
+            time_sec=index * 0.1,
+            cx=0.3 if index % 2 else 0.7,
+            cy=0.5,
+        )
+        for index in range(200)
+    ]
+    capped = build_smoothed_crop_keyframes(
+        many,
+        duration_sec=20.0,
+        fps_num=30,
+        fps_den=1,
+        source_width=1920,
+        source_height=1080,
+        target_width=1080,
+        target_height=1920,
+    )
+    offsets = [int(item["frame_offset"]) for item in capped]  # type: ignore[arg-type]
+    assert len(capped) <= 25
+    assert offsets == sorted(set(offsets))
+    assert offsets[0] == 0
+    assert max(offsets) < 600
+
+    empty = build_smoothed_crop_keyframes(
+        [],
+        duration_sec=5.0,
+        fps_num=30,
+        fps_den=1,
+        source_width=1920,
+        source_height=1080,
+        target_width=1080,
+        target_height=1920,
+    )
+    assert len(empty) == 1
+    assert int(empty[0]["width"]) > 1080  # type: ignore[arg-type]
+
+
+def _make_testsrc(path: Path) -> Path:
+    ffmpeg = find_ffmpeg()
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=640x360:rate=30:duration=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=3",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="shorts_tracker_video",
+    )
+    return path
+
+
+def test_track_speaker_centers_runs_on_real_video(tmp_path: Path) -> None:
+    video = _make_testsrc(tmp_path / "tracker.mp4")
+    points = track_speaker_centers(video, 0.0, 3.0)
+    assert isinstance(points, list)
+    for point in points:
+        assert 0.0 <= point.cx <= 1.0
+        assert 0.0 <= point.cy <= 1.0
+        assert 0.0 <= point.time_sec <= 3.0
+
+
+def _base_multi_clip() -> BaseTimeline:
+    profile = KdenliveProfile(
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+    )
+    asset = KdenliveAsset(
+        asset_id="source",
+        path="/tmp/source.mp4",
+        kind="video",
+        duration_frames=300,
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+    )
+    clips = [
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=0,
+            source_in_frame=100,
+            duration_frames=60,
+            av_group_key="cut-1",
+        ),
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=60,
+            source_in_frame=200,
+            duration_frames=60,
+            av_group_key="cut-2",
+        ),
+    ]
+    return BaseTimeline(
+        source_video="/tmp/source.mp4",
+        edited_duration_sec=4.0,
+        profile=profile,
+        assets=[asset],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=clips),
+            KdenliveTrackSpec(name="V1", kind="video", clips=clips),
+        ],
+    )
+
+
+def test_slice_base_timeline_and_transcript() -> None:
+    sliced = slice_base_timeline(_base_multi_clip(), 1.0, 3.0)
+    assert sliced.edited_duration_sec == pytest.approx(2.0)
+    assert (sliced.profile.width, sliced.profile.height) == (1080, 1920)
+    for track in sliced.tracks:
+        assert len(track.clips) == 2
+        assert track.clips[0].timeline_in_frame == 0
+        assert track.clips[0].source_in_frame == 130
+        assert track.clips[0].duration_frames == 30
+        assert track.clips[1].timeline_in_frame == 30
+
+    transcript = _transcript(
+        [
+            _sentence(0, 0.0, 2.0, "antes da janela aqui"),
+            _sentence(1, 2.0, 4.0, "dentro da janela agora"),
+        ],
+        duration=4.0,
+    )
+    sliced_transcript = slice_edited_transcript(transcript, 1.0, 3.0)
+    assert len(sliced_transcript.sentences) == 2
+    first = sliced_transcript.sentences[0]
+    assert first.edited_start_sec == 0.0
+    assert first.source_start_sec == 0.0
+    second = sliced_transcript.sentences[1]
+    assert second.edited_start_sec == pytest.approx(1.0)
+    assert second.source_start_sec == pytest.approx(2.0)
+    assert sliced_transcript.edited_duration_sec == pytest.approx(2.0)
+    with pytest.raises(ValueError, match="invalid_short_bounds"):
+        slice_base_timeline(_base_multi_clip(), 3.0, 3.0)

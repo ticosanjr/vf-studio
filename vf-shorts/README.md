@@ -1,0 +1,60 @@
+# vf-shorts v1.0
+
+Projetos `.kdenlive` verticais 9:16 (Shorts) a partir do envelope do vídeo
+longo, em modo Kdenlive-first (`2b`, sem MP4 intermediário).
+
+## Instalação
+
+O fluxo oficial é o instalador unificado da raiz
+(`instalar_vf_studio.bat`), que instala `vf-core`, `vf-cut`, `vf-captions`,
+`vf-broll`, `vf-audio` e `vf-shorts`, valida os pacotes e registra os MCPs.
+
+1. No Windows, execute `instalar_vf_studio.bat` na raiz do bundle.
+2. Para preparar outra pasta de edição:
+   ```bat
+   preparar_pasta_vf_studio.bat "C:\Edicao\MeuProjeto"
+   ```
+
+## CLI
+
+```bash
+vf-shorts health
+vf-shorts suggest-hooks --job-state ./work/job_state.json --max-hooks 5
+vf-shorts create --output-dir ./shorts \
+  --job-state ./work/job_state.json \
+  --start 12 --end 52 --layout full_face --short-name short_01
+vf-shorts create --output-dir ./shorts \
+  --job-state ./work/job_state.json \
+  --start 70 --end 110 --layout split_screen \
+  --bottom-media ./broll/clipe.mp4 --subtitle ./shorts/short_02.ass \
+  --short-name short_02
+vf-shorts render ./shorts/short_01/short_01.kdenlive ./short_01.mp4 --mode preview
+```
+
+`create` **não** gera MP4. `render` é sempre opt-in e usa `melt`.
+
+## MCP (4 tools)
+
+- `shorts_health` — FFmpeg, melt, NVENC, OpenCV e versões.
+- `shorts_suggest_hooks` — ganchos virais com layout recomendado.
+- `shorts_create` — fatia timeline/transcript e compila o Short 9:16.
+- `shorts_render` — render opt-in via `melt`.
+
+## Modos
+
+- `full_face`: apresentador em tela cheia 9:16 seguindo o rosto rastreado
+  (Haar OpenCV, deadzone + EMA, ≤25 keyframes `qtblend`).
+- `split_screen`: apresentador recortado na metade superior; metade
+  inferior com `bottom_media_path` (imagem cover-cropped ou vídeo) ou
+  segunda instância do vídeo original.
+- Cada Short grava `<nome>_base_timeline.json`,
+  `<nome>_edited_transcript.json`, `<nome>_job_state.json` e
+  `<nome>.kdenlive` em `output_dir/<nome>/`.
+
+## Desenvolvimento
+
+```bash
+uv sync --group dev
+uv run ruff check src tests
+uv run pytest -q
+```

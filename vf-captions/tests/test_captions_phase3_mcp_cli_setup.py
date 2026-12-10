@@ -168,7 +168,9 @@ def test_mcp_tools_registered_and_generate(
 
     health, presets, generated = asyncio.run(_run())
     assert health["ok"] is True
-    assert health["version"] == "1.1.0"
+    assert health["version"] == "1.1.1"
+    assert "aligner" in health
+    assert isinstance(health["aligner"]["ok"], bool)
     assert health["vf_core_version"]
     assert health["preset_fonts_status"]
     assert len(presets["presets"]) == 5
@@ -379,7 +381,8 @@ def test_cli_health_subprocess() -> None:
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["ok"] is True
-    assert payload["version"] == "1.1.0"
+    assert payload["version"] == "1.1.1"
+    assert "aligner" in payload
     assert "melt_ok" in payload
     assert "preset_fonts_status" in payload
 

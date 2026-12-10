@@ -1,0 +1,61 @@
+# vf-motion v1.0
+
+Gráficos Web Animation com alfa real, perspectiva 2.5D e Texto Atrás do
+Apresentador, compilados cumulativamente no `.kdenlive` em modo
+Kdenlive-first (`2b`, sem MP4 intermediário).
+
+## Instalação
+
+O fluxo oficial é o instalador unificado da raiz
+(`instalar_vf_studio.bat`), que instala `vf-core`, `vf-cut`, `vf-captions`,
+`vf-broll`, `vf-audio`, `vf-shorts` e `vf-motion`, valida os pacotes e
+registra os MCPs.
+
+1. No Windows, execute `instalar_vf_studio.bat` na raiz do bundle.
+2. Para preparar outra pasta de edição:
+   ```bat
+   preparar_pasta_vf_studio.bat "C:\Edicao\MeuProjeto"
+   ```
+
+O render de templates usa o Edge/Chrome já instalado via Playwright (sem
+baixar Chromium). O recorte de apresentador é opcional:
+`uv sync --extra matte` instala `rembg`/`onnxruntime`.
+
+## CLI
+
+```bash
+vf-motion health
+vf-motion templates
+vf-motion render-graphic --output-dir ./motion --template kpi_counter \
+  --params '{"value_to": 42, "label": "receita"}' --name kpi_01
+vf-motion apply --output-dir ./motion \
+  --job-state ./work/job_state.json --items ./items.json
+vf-motion render ./motion/projeto_motion.kdenlive ./motion/preview.mp4 --mode preview
+```
+
+`apply` **não** gera MP4. `render` é sempre opt-in e usa `melt`.
+
+## MCP (5 tools)
+
+- `motion_health` — FFmpeg, melt, NVENC, browser, Playwright e matte.
+- `motion_templates` — os 6 templates com parâmetros e exemplos.
+- `motion_render_graphic` — gera um WebM VP9 transparente isolado.
+- `motion_apply` — gráficos V3, 2.5D e texto atrás (V3+V4) no envelope.
+- `motion_render` — render opt-in via `melt`.
+
+## Efeitos
+
+- Gráficos (`kpi_counter`, `bar_chart`, `lower_third`, `news_card`,
+  `kinetic_title`, `callout_box`): WebM VP9 `yuva420p` com alfa real,
+  renderizado frame a frame pelo relógio determinístico `__vfSetTime`.
+- 2.5D: presets `tilt_left`/`tilt_right` via `frei0r.c0rners`.
+- Texto Atrás do Apresentador: letreiro atrás do apresentador recortado
+  (janela ≤ 8 s) com máscara suavizada.
+
+## Desenvolvimento
+
+```bash
+uv sync --group dev
+uv run ruff check src tests
+uv run pytest -q
+```

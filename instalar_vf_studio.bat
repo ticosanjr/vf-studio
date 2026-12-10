@@ -6,7 +6,7 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
 echo ============================================
-echo  vf-studio v1.5.0 - instalador unificado
+echo  vf-studio v2.0.0 - instalador unificado
 echo ============================================
 
 where uv >nul 2>nul
@@ -35,6 +35,8 @@ taskkill /F /IM vf-cut-mcp.exe >nul 2>nul
 taskkill /F /IM vf-captions-mcp.exe >nul 2>nul
 taskkill /F /IM vf-broll-mcp.exe >nul 2>nul
 taskkill /F /IM vf-audio-mcp.exe >nul 2>nul
+taskkill /F /IM vf-shorts-mcp.exe >nul 2>nul
+taskkill /F /IM vf-motion-mcp.exe >nul 2>nul
 
 where ffmpeg >nul 2>nul
 if not errorlevel 1 (
@@ -75,7 +77,7 @@ if errorlevel 1 (
 :ffmpeg_ready
 echo [3/5] FFmpeg e ffprobe encontrados.
 
-echo [4/5] Sincronizando vf-core, vf-cut, vf-captions, vf-broll e vf-audio...
+echo [4/5] Sincronizando vf-core, vf-cut, vf-captions, vf-broll, vf-audio, vf-shorts e vf-motion...
 uv run --no-project python "%~dp0tools\vf_studio_setup.py" install
 if errorlevel 1 (
     echo ERRO: a instalacao unificada falhou.

@@ -295,6 +295,15 @@ def generate_captions_project(
         job_path,
         transcript,
     )
+    alignment_applied = bool(alignment.get("applied"))
+    effective_tail_linger_sec = (
+        min(tail_linger_sec, 0.14)
+        if alignment_applied
+        else tail_linger_sec
+    )
+    max_sentence_tail_expand_sec = (
+        0.12 if alignment_applied else 0.45
+    )
     chunks = build_caption_chunks(
         transcript,
         computed_ranges,
@@ -304,9 +313,10 @@ def generate_captions_project(
         max_words_per_line=max_words_per_line,
         max_lines=max_lines,
         uppercase=uppercase,
-        tail_linger_sec=tail_linger_sec,
+        tail_linger_sec=effective_tail_linger_sec,
         min_last_word_sec=min_last_word_sec,
         timing_offset_ms=timing_offset_ms,
+        max_sentence_tail_expand_sec=max_sentence_tail_expand_sec,
     )
     stem = _project_stem(job, project_name)
     kdenlive_path = output / f"{stem}.kdenlive"
@@ -330,7 +340,7 @@ def generate_captions_project(
         preset=preset,
         caption_mode=effective_mode,
         highlight_mode=highlight_mode,
-        tail_linger_sec=tail_linger_sec,
+        tail_linger_sec=effective_tail_linger_sec,
         timing_offset_ms=timing_offset_ms,
         selected_moments=selected_moments,
         chunks=chunks,
@@ -384,10 +394,11 @@ def generate_captions_project(
         chunk_count=len(chunks),
         dialogue_count=total_dialogues,
         transcript_origin=transcript.origin,
-        alignment_applied=bool(alignment.get("applied")),
+        alignment_applied=alignment_applied,
         aligned_sentences=int(
             alignment.get("aligned_sentences", 0)
         ),
+        alignment_reason=str(alignment.get("reason", "")),
         caption_mode=effective_mode,
         selected_moments=selected_moments,
     )

@@ -1,0 +1,827 @@
+"""9:16 Shorts pipeline: slicing, face-tracked cover and split-screen."""
+
+from __future__ import annotations
+
+import re
+import statistics
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+from uuid import uuid4
+
+from PIL import Image, ImageOps, UnidentifiedImageError
+from pydantic import ValidationError
+from vf_core.contracts import (
+    AssetEntry,
+    EditedTranscript,
+    EditedWord,
+    JobState,
+    StageManifest,
+    read_json_model,
+    write_json_atomic,
+)
+from vf_core.envelope import (
+    BaseTimeline,
+    base_timeline_from_video,
+    compile_envelope_kdenlive,
+)
+from vf_core.ffmpeg import CoreMediaError, probe_media
+from vf_core.kdenlive import (
+    KdenliveAsset,
+    KdenliveClipItem,
+    KdenliveCropSpec,
+    KdenliveProfile,
+    KdenliveTrackSpec,
+    KdenliveTransformKeyframe,
+)
+from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
+from vf_core.transcript import resolve_transcript
+
+from .face_tracker import (
+    build_smoothed_crop_keyframes,
+    track_speaker_centers,
+)
+from .models import (
+    FaceTrackPoint,
+    ShortCreateResult,
+    ShortLayout,
+)
+
+_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+_VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
+
+
+def _resolve_path(base: Path, raw: str) -> Path:
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() else base / path
+
+
+def _load_transcript(
+    job: JobState,
+    job_path: Path,
+    transcript_path: Path | None,
+) -> EditedTranscript:
+    raw = (
+        str(transcript_path)
+        if transcript_path is not None
+        else job.edited_transcript_path
+    )
+    if not raw:
+        raise FileNotFoundError("transcript_not_found")
+    path = _resolve_path(job_path.parent, raw)
+    if not path.is_file():
+        raise FileNotFoundError("transcript_not_found")
+    try:
+        return read_json_model(path, EditedTranscript)
+    except (ValidationError, ValueError) as exc:
+        raise ValueError("invalid_transcript_schema") from exc
+
+
+def _load_base_timeline(job: JobState, job_path: Path) -> BaseTimeline:
+    if job.base_timeline_path:
+        return read_json_model(
+            _resolve_path(job_path.parent, job.base_timeline_path),
+            BaseTimeline,
+        )
+    source = _resolve_path(
+        job_path.parent,
+        job.base_video or job.source_video,
+    )
+    return base_timeline_from_video(source)
+
+
+def _frame_at(seconds: float, profile: KdenliveProfile) -> int:
+    return max(
+        0,
+        int(round(seconds * profile.fps_num / profile.fps_den)),
+    )
+
+
+def slice_base_timeline(
+    base: BaseTimeline,
+    start_sec: float,
+    end_sec: float,
+    *,
+    target_width: int = 1080,
+    target_height: int = 1920,
+) -> BaseTimeline:
+    """Slice every track to [start, end), reindexed from frame 0."""
+    if end_sec <= start_sec:
+        raise ValueError("invalid_short_bounds")
+    profile = base.profile
+    start_frame = _frame_at(start_sec, profile)
+    end_frame = _frame_at(end_sec, profile)
+    if end_frame <= start_frame:
+        raise ValueError("invalid_short_bounds")
+    sliced_tracks: list[KdenliveTrackSpec] = []
+    for track in base.tracks:
+        clips: list[KdenliveClipItem] = []
+        for clip in track.clips:
+            overlap_start = max(clip.timeline_in_frame, start_frame)
+            overlap_end = min(
+                clip.timeline_in_frame + clip.duration_frames,
+                end_frame,
+            )
+            if overlap_end <= overlap_start:
+                continue
+            clips.append(
+                clip.model_copy(
+                    update={
+                        "timeline_in_frame": overlap_start - start_frame,
+                        "source_in_frame": (
+                            clip.source_in_frame
+                            + (overlap_start - clip.timeline_in_frame)
+                        ),
+                        "duration_frames": overlap_end - overlap_start,
+                    }
+                )
+            )
+        sliced_tracks.append(
+            track.model_copy(update={"clips": clips})
+        )
+    target_profile = profile.model_copy(
+        update={
+            "width": int(target_width),
+            "height": int(target_height),
+        }
+    )
+    return BaseTimeline(
+        source_video=base.source_video,
+        edited_duration_sec=(
+            (end_frame - start_frame)
+            * profile.fps_den
+            / profile.fps_num
+        ),
+        profile=target_profile,
+        assets=[asset.model_copy(deep=True) for asset in base.assets],
+        tracks=sliced_tracks,
+    )
+
+
+def slice_edited_transcript(
+    transcript: EditedTranscript,
+    start_sec: float,
+    end_sec: float,
+    *,
+    target_width: int = 1080,
+    target_height: int = 1920,
+) -> EditedTranscript:
+    """Shift edited times by -start, preserving source times."""
+    if end_sec <= start_sec:
+        raise ValueError("invalid_short_bounds")
+    fps_num = transcript.fps_num
+    fps_den = transcript.fps_den
+    start_frame = int(round(start_sec * fps_num / fps_den))
+    end_frame = int(round(end_sec * fps_num / fps_den))
+    if end_frame <= start_frame:
+        raise ValueError("invalid_short_bounds")
+    start_exact = start_frame * fps_den / fps_num
+    duration = (end_frame - start_frame) * fps_den / fps_num
+    sentences = []
+    for sentence in transcript.sentences:
+        words_out: list[EditedWord] = []
+        if sentence.words:
+            for word in sentence.words:
+                if (
+                    word.edited_end_sec <= start_exact
+                    or word.edited_start_sec >= end_sec
+                ):
+                    continue
+                edited_start = max(
+                    0.0, word.edited_start_sec - start_exact
+                )
+                edited_end = min(
+                    duration, word.edited_end_sec - start_exact
+                )
+                if edited_end < edited_start:
+                    edited_end = edited_start
+                words_out.append(
+                    word.model_copy(
+                        update={
+                            "edited_start_sec": round(edited_start, 6),
+                            "edited_end_sec": round(edited_end, 6),
+                        }
+                    )
+                )
+            if not words_out:
+                continue
+            sent_start = words_out[0].edited_start_sec
+            sent_end = words_out[-1].edited_end_sec
+        else:
+            text = sentence.text.strip()
+            if not text:
+                continue
+            win_start = max(sentence.edited_start_sec, start_exact)
+            win_end = min(sentence.edited_end_sec, end_sec)
+            if win_end <= win_start:
+                continue
+            tokens = text.split()
+            share = (win_end - win_start) / len(tokens)
+            words_out = [
+                EditedWord(
+                    word=token,
+                    edited_start_sec=round(
+                        win_start - start_exact + index * share, 6
+                    ),
+                    edited_end_sec=round(
+                        win_start - start_exact + (index + 1) * share,
+                        6,
+                    ),
+                    source_start_sec=round(
+                        win_start + index * share, 6
+                    ),
+                    source_end_sec=round(
+                        win_start + (index + 1) * share, 6
+                    ),
+                )
+                for index, token in enumerate(tokens)
+            ]
+            sent_start = words_out[0].edited_start_sec
+            sent_end = words_out[-1].edited_end_sec
+        sentences.append(
+            sentence.model_copy(
+                update={
+                    "edited_start_sec": sent_start,
+                    "edited_end_sec": sent_end,
+                    "words": words_out,
+                }
+            )
+        )
+    return transcript.model_copy(
+        update={
+            "width": int(target_width),
+            "height": int(target_height),
+            "edited_duration_sec": duration,
+            "sentences": sentences,
+        }
+    )
+
+
+def _static_rect(
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+) -> dict[str, Any]:
+    return {
+        "frame_offset": 0,
+        "x": int(x),
+        "y": int(y),
+        "width": int(width),
+        "height": int(height),
+        "opacity": 1.0,
+        "rotation": 0.0,
+    }
+
+
+def _keyframes_for_clip(
+    global_keyframes: list[dict[str, Any]],
+    clip: KdenliveClipItem,
+) -> list[dict[str, Any]]:
+    if not global_keyframes:
+        return []
+    clip_end = clip.timeline_in_frame + clip.duration_frames
+    prevailing = global_keyframes[0]
+    for keyframe in global_keyframes:
+        if int(keyframe["frame_offset"]) <= clip.timeline_in_frame:
+            prevailing = keyframe
+    points: list[dict[str, Any]] = [
+        {
+            **prevailing,
+            "frame_offset": 0,
+        }
+    ]
+    for keyframe in global_keyframes:
+        offset = int(keyframe["frame_offset"])
+        if clip.timeline_in_frame < offset < clip_end:
+            points.append(
+                {
+                    **keyframe,
+                    "frame_offset": offset - clip.timeline_in_frame,
+                }
+            )
+    return points
+
+
+def _cover_crop_spec(
+    *,
+    source_width: int,
+    source_height: int,
+    aspect: float,
+    center_x_frac: float = 0.5,
+    center_y_frac: float = 0.5,
+) -> KdenliveCropSpec:
+    if source_width <= 0 or source_height <= 0 or aspect <= 0:
+        return KdenliveCropSpec()
+    source_aspect = source_width / source_height
+    if source_aspect > aspect:
+        crop_w = max(1, int(round(source_height * aspect)))
+        crop_h = source_height
+    else:
+        crop_w = source_width
+        crop_h = max(1, int(round(source_width / aspect)))
+    center_x = center_x_frac * source_width
+    center_y = center_y_frac * source_height
+    left = max(
+        0,
+        min(
+            source_width - crop_w,
+            int(round(center_x - crop_w / 2.0)),
+        ),
+    )
+    top = max(
+        0,
+        min(
+            source_height - crop_h,
+            int(round(center_y - crop_h / 2.0)),
+        ),
+    )
+    return KdenliveCropSpec(
+        left=left,
+        right=source_width - left - crop_w,
+        top=top,
+        bottom=source_height - top - crop_h,
+    )
+
+
+def _prepare_bottom_image(
+    source: Path,
+    dest: Path,
+    *,
+    width: int,
+    height: int,
+) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dest.with_name(
+        f"{dest.stem}.tmp.{uuid4().hex}.png"
+    )
+    try:
+        with Image.open(source) as image:
+            image.load()
+            fitted = ImageOps.fit(
+                ImageOps.exif_transpose(image).convert("RGB"),
+                (int(width), int(height)),
+                method=Image.LANCZOS,
+            )
+            fitted.save(temporary, format="PNG")
+        temporary.replace(dest)
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError("invalid_bottom_media") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dest.resolve()
+
+
+def _sanitize_name(raw: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "-", raw).strip("-_")
+    return cleaned or "short_01"
+
+
+def create_short_project(
+    *,
+    output_dir: Path,
+    start_sec: float,
+    end_sec: float,
+    job_state_path: Path | None = None,
+    video_path: Path | None = None,
+    transcript_path: Path | None = None,
+    layout: ShortLayout = "full_face",
+    bottom_media_path: str = "",
+    bottom_media_start_sec: float = 0.0,
+    subtitle_ass_path: str = "",
+    track_face: bool = True,
+    split_ratio: float = 0.50,
+    short_name: str = "short_01",
+    target_width: int = 1080,
+    target_height: int = 1920,
+) -> ShortCreateResult:
+    """Create a 9:16 Short envelope project without generating MP4."""
+    if job_state_path is None and video_path is None:
+        raise ValueError("missing_short_input")
+    if end_sec <= start_sec or start_sec < 0:
+        raise ValueError("invalid_short_bounds")
+    if layout == "split_screen" and not (0.15 <= split_ratio <= 0.85):
+        raise ValueError("invalid_split_ratio")
+    output = Path(output_dir)
+    bottom_path: Path | None = None
+    if bottom_media_path:
+        bottom_path = Path(bottom_media_path).expanduser()
+        if not bottom_path.is_absolute():
+            bottom_path = Path.cwd() / bottom_path
+        if not bottom_path.is_file():
+            raise FileNotFoundError("short_bottom_media_missing")
+        bottom_path = bottom_path.resolve()
+    subtitle_path: Path | None = None
+    if subtitle_ass_path:
+        subtitle_path = Path(subtitle_ass_path).expanduser()
+        if not subtitle_path.is_absolute():
+            subtitle_path = Path.cwd() / subtitle_path
+        if not subtitle_path.is_file():
+            raise FileNotFoundError("subtitle_not_found")
+        subtitle_path = subtitle_path.resolve()
+
+    transcript: EditedTranscript
+    base: BaseTimeline
+    source_video: Path
+    original_job: JobState | None = None
+    if job_state_path is not None:
+        original_job_path = Path(job_state_path).expanduser()
+        original_job = read_json_model(original_job_path, JobState)
+        base = _load_base_timeline(original_job, original_job_path)
+        transcript = _load_transcript(
+            original_job,
+            original_job_path,
+            Path(transcript_path) if transcript_path else None,
+        )
+        source_video = _resolve_path(
+            original_job_path.parent,
+            original_job.source_video,
+        )
+    else:
+        video = Path(str(video_path)).expanduser().resolve()
+        base = base_timeline_from_video(video)
+        transcript, _resolved = resolve_transcript(
+            video,
+            transcript_path=(
+                Path(transcript_path) if transcript_path else None
+            ),
+            work_dir=output / "work",
+        )
+        source_video = video
+
+    edited_duration = float(base.edited_duration_sec)
+    if edited_duration <= 0:
+        edited_duration = float(transcript.edited_duration_sec)
+    if start_sec >= edited_duration:
+        raise ValueError("invalid_short_bounds")
+    end_sec = min(float(end_sec), edited_duration)
+    if end_sec <= start_sec:
+        raise ValueError("invalid_short_bounds")
+
+    original_profile = base.profile
+    source_asset = next(
+        (asset for asset in base.assets if asset.kind == "video"),
+        base.assets[0] if base.assets else None,
+    )
+    source_width = int(
+        source_asset.width if source_asset else original_profile.width
+    )
+    source_height = int(
+        source_asset.height if source_asset else original_profile.height
+    )
+    if source_width <= 0:
+        source_width = original_profile.width
+    if source_height <= 0:
+        source_height = original_profile.height
+
+    sliced_base = slice_base_timeline(
+        base,
+        float(start_sec),
+        float(end_sec),
+        target_width=int(target_width),
+        target_height=int(target_height),
+    )
+    start_frame = _frame_at(float(start_sec), original_profile)
+    start_exact = (
+        start_frame * original_profile.fps_den / original_profile.fps_num
+    )
+    sliced_transcript = slice_edited_transcript(
+        transcript,
+        float(start_sec),
+        float(end_sec),
+        target_width=int(target_width),
+        target_height=int(target_height),
+    )
+    short_duration = float(sliced_base.edited_duration_sec)
+    short_frames = max(
+        1,
+        _frame_at(short_duration, sliced_base.profile),
+    )
+
+    points: list[FaceTrackPoint] = []
+    if track_face:
+        raw_points = track_speaker_centers(
+            source_video,
+            float(start_sec),
+            float(end_sec),
+        )
+        points = [
+            point.model_copy(
+                update={
+                    "time_sec": max(
+                        0.0, float(point.time_sec) - start_exact
+                    )
+                }
+            )
+            for point in raw_points
+        ]
+
+    video_tracks = [
+        track for track in sliced_base.tracks if track.kind == "video"
+    ]
+    if layout == "full_face":
+        global_keyframes = build_smoothed_crop_keyframes(
+            points,
+            duration_sec=short_duration,
+            fps_num=sliced_base.profile.fps_num,
+            fps_den=sliced_base.profile.fps_den,
+            source_width=source_width,
+            source_height=source_height,
+            target_width=int(target_width),
+            target_height=int(target_height),
+        )
+        new_tracks: list[KdenliveTrackSpec] = []
+        for track in sliced_base.tracks:
+            if track.kind != "video":
+                new_tracks.append(track)
+                continue
+            clips = [
+                clip.model_copy(
+                    update={
+                        "transform_keyframes": [
+                            KdenliveTransformKeyframe.model_validate(kf)
+                            for kf in _keyframes_for_clip(
+                                global_keyframes,
+                                clip,
+                            )
+                        ]
+                    }
+                )
+                for clip in track.clips
+            ]
+            new_tracks.append(
+                track.model_copy(update={"clips": clips})
+            )
+        sliced_base = sliced_base.model_copy(
+            update={"tracks": new_tracks}
+        )
+    else:
+        top_h = int(round(int(target_height) * float(split_ratio)))
+        if top_h % 2:
+            top_h -= 1
+        top_h = max(2, min(int(target_height) - 2, top_h))
+        bottom_h = int(target_height) - top_h
+        if points:
+            center_x = float(statistics.median(p.cx for p in points))
+            center_y = float(statistics.median(p.cy for p in points))
+        else:
+            center_x = 0.5
+            center_y = 0.5
+        presenter_crop = _cover_crop_spec(
+            source_width=source_width,
+            source_height=source_height,
+            aspect=int(target_width) / top_h,
+            center_x_frac=center_x,
+            center_y_frac=center_y,
+        )
+        top_rect = _static_rect(0, 0, int(target_width), top_h)
+        bottom_rect = _static_rect(
+            0, top_h, int(target_width), bottom_h
+        )
+        new_tracks = []
+        for track in sliced_base.tracks:
+            if track.kind != "video":
+                new_tracks.append(track)
+                continue
+            clips = [
+                clip.model_copy(
+                    update={
+                        "crop": presenter_crop,
+                        "transform_keyframes": [
+                            KdenliveTransformKeyframe.model_validate(
+                                dict(top_rect)
+                            )
+                        ],
+                    }
+                )
+                for clip in track.clips
+            ]
+            new_tracks.append(
+                track.model_copy(update={"clips": clips})
+            )
+        sliced_base = sliced_base.model_copy(
+            update={"tracks": new_tracks}
+        )
+
+        clean_name = _sanitize_name(short_name)
+        if bottom_path is not None:
+            if bottom_path.suffix.lower() in _IMAGE_EXTENSIONS:
+                prepared_bottom = _prepare_bottom_image(
+                    bottom_path,
+                    output
+                    / clean_name
+                    / "assets"
+                    / f"{clean_name}_bottom.png",
+                    width=int(target_width),
+                    height=bottom_h,
+                )
+                bottom_asset = KdenliveAsset(
+                    asset_id=f"{clean_name}_bottom",
+                    path=str(prepared_bottom),
+                    kind="image",
+                    duration_frames=short_frames,
+                    width=int(target_width),
+                    height=bottom_h,
+                    fps_num=sliced_base.profile.fps_num,
+                    fps_den=sliced_base.profile.fps_den,
+                )
+                bottom_source_in = 0
+            elif bottom_path.suffix.lower() in _VIDEO_EXTENSIONS:
+                try:
+                    probe = probe_media(bottom_path)
+                except CoreMediaError as exc:
+                    raise ValueError("invalid_bottom_media") from exc
+                if not probe.has_video:
+                    raise ValueError("invalid_bottom_media")
+                bottom_frames = max(
+                    short_frames,
+                    probe.total_frames
+                    or _frame_at(
+                        float(probe.duration_sec),
+                        sliced_base.profile,
+                    ),
+                )
+                bottom_asset = KdenliveAsset(
+                    asset_id=f"{clean_name}_bottom",
+                    path=str(bottom_path),
+                    kind="video",
+                    duration_frames=max(1, bottom_frames),
+                    width=probe.width,
+                    height=probe.height,
+                    fps_num=probe.fps_num or sliced_base.profile.fps_num,
+                    fps_den=probe.fps_den or sliced_base.profile.fps_den,
+                    sample_rate=probe.sample_rate or 48000,
+                    channels=max(0, probe.channels),
+                    video_index=max(0, probe.video_stream_index),
+                    audio_index=(
+                        max(0, probe.audio_stream_index)
+                        if probe.has_audio
+                        else -1
+                    ),
+                )
+                bottom_source_in = _frame_at(
+                    max(0.0, float(bottom_media_start_sec)),
+                    sliced_base.profile,
+                )
+            else:
+                raise ValueError("invalid_bottom_media")
+            bottom_clip = KdenliveClipItem(
+                asset_id=bottom_asset.asset_id,
+                timeline_in_frame=0,
+                source_in_frame=bottom_source_in,
+                duration_frames=short_frames,
+                av_group_key=f"{clean_name}_bottom",
+                transform_keyframes=[
+                    KdenliveTransformKeyframe.model_validate(
+                        dict(bottom_rect)
+                    )
+                ],
+            )
+            sliced_base = sliced_base.model_copy(
+                update={
+                    "assets": [
+                        *sliced_base.assets,
+                        bottom_asset,
+                    ],
+                    "tracks": [
+                        *sliced_base.tracks,
+                        KdenliveTrackSpec(
+                            name="V2",
+                            kind="video",
+                            clips=[bottom_clip],
+                        ),
+                    ],
+                }
+            )
+        else:
+            first_clip = video_tracks[0].clips[0] if (
+                video_tracks and video_tracks[0].clips
+            ) else None
+            bottom_source_in = (
+                first_clip.source_in_frame if first_clip else start_frame
+            )
+            bottom_clip = KdenliveClipItem(
+                asset_id=(
+                    first_clip.asset_id
+                    if first_clip
+                    else (
+                        sliced_base.assets[0].asset_id
+                        if sliced_base.assets
+                        else "source"
+                    )
+                ),
+                timeline_in_frame=0,
+                source_in_frame=bottom_source_in,
+                duration_frames=short_frames,
+                av_group_key=f"{clean_name}_bottom",
+                crop=presenter_crop,
+                transform_keyframes=[
+                    KdenliveTransformKeyframe.model_validate(
+                        dict(bottom_rect)
+                    )
+                ],
+            )
+            sliced_base = sliced_base.model_copy(
+                update={
+                    "tracks": [
+                        *sliced_base.tracks,
+                        KdenliveTrackSpec(
+                            name="V2",
+                            kind="video",
+                            clips=[bottom_clip],
+                        ),
+                    ]
+                }
+            )
+
+    clean_name = _sanitize_name(short_name)
+    short_dir = output / clean_name
+    short_dir.mkdir(parents=True, exist_ok=True)
+    base_path = short_dir / f"{clean_name}_base_timeline.json"
+    transcript_out = short_dir / f"{clean_name}_edited_transcript.json"
+    job_path_out = short_dir / f"{clean_name}_job_state.json"
+    kdenlive_path = short_dir / f"{clean_name}.kdenlive"
+    write_json_atomic(base_path, sliced_base)
+    write_json_atomic(transcript_out, sliced_transcript)
+
+    manifests: dict[str, str] = {}
+    completed = ["shorts"]
+    if subtitle_path is not None:
+        captions_manifest = StageManifest(
+            stage="captions",
+            base_video=base.source_video,
+            assets=[
+                AssetEntry(
+                    asset_id="short_ass",
+                    stage="captions",
+                    kind="subtitle",
+                    path=str(subtitle_path),
+                    start_sec=0.0,
+                    end_sec=short_duration,
+                    duration_sec=short_duration,
+                    z_hint=40,
+                    provider="vf-shorts",
+                )
+            ],
+            kdenlive_path=str(kdenlive_path.resolve()),
+            created_at_utc=datetime.now(UTC).isoformat(),
+        )
+        captions_path = short_dir / "manifests" / "captions.json"
+        write_json_atomic(captions_path, captions_manifest)
+        manifests["captions"] = str(captions_path.resolve())
+        completed.append("captions")
+
+    job = JobState(
+        job_id=clean_name,
+        project_dir=str(short_dir.resolve()),
+        source_video=str(source_video.resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_out.resolve()),
+        completed_stages=completed,
+        manifests=manifests,
+    )
+    write_json_atomic(job_path_out, job)
+    compile_envelope_kdenlive(job_path_out, kdenlive_path)
+    return ShortCreateResult(
+        short_name=clean_name,
+        output_dir=str(short_dir.resolve()),
+        kdenlive_path=str(kdenlive_path.resolve()),
+        job_state_path=str(job_path_out.resolve()),
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_out.resolve()),
+        layout=layout,
+        start_sec=float(start_sec),
+        end_sec=float(end_sec),
+        duration_sec=short_duration,
+        width=int(target_width),
+        height=int(target_height),
+        face_points=len(points),
+        subtitle_ass_path=(
+            str(subtitle_path) if subtitle_path is not None else ""
+        ),
+    )
+
+
+def render_short_kdenlive(
+    kdenlive_path: Path,
+    output_mp4_path: Path | None = None,
+    *,
+    mode: Literal["preview", "final"] = "final",
+    use_nvenc: bool = True,
+    auto_suffix_if_locked: bool = True,
+) -> MeltRenderResult:
+    """Render a Short .kdenlive to MP4 explicitly through melt."""
+    project = Path(kdenlive_path)
+    output = (
+        Path(output_mp4_path)
+        if output_mp4_path is not None
+        else project.with_suffix(".mp4")
+    )
+    return render_kdenlive_mp4(
+        project,
+        output,
+        mode=mode,
+        use_nvenc=use_nvenc,
+        auto_suffix_if_locked=auto_suffix_if_locked,
+    )

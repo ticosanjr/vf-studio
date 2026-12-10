@@ -892,7 +892,7 @@ def test_dialogue_gain_and_audio_routing_a1_a2_a3(
     assert len(sfx_volume) == 1
     assert sfx_volume[0]["level"] == "-10.00"
     assert sfx_volume[0]["window"] == "75"
-    assert sfx_volume[0]["max_gain"] == "24dB"
+    assert sfx_volume[0]["max_gain"] == "20dB"
     assert sfx_volume[0]["channel_mask"] == "-1"
 
 
@@ -940,6 +940,254 @@ def test_dialogue_gain_only_manifest_clamped_and_legacy_meta(
         if props.get("mlt_service") == "volume"
     ]
     assert "18.00" in levels
+
+
+def _main_bin_resource_count(
+    root: ET.Element,
+    filename: str,
+) -> int:
+    producers = {}
+    for element in root:
+        element_id = element.get("id") or ""
+        if element_id:
+            producers[element_id] = element
+    main_bin = root.find("playlist[@id='main_bin']")
+    assert main_bin is not None
+    count = 0
+    for entry in main_bin.findall("entry"):
+        producer = producers.get(entry.get("producer") or "")
+        if producer is None:
+            continue
+        if _xml_property(producer, "resource").endswith(filename):
+            count += 1
+    return count
+
+
+def test_music_loop_segments_share_single_bin_asset(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    music_path = tmp_path / "loop_music.wav"
+    music_path.write_bytes(b"loop music")
+    segments = [
+        AssetEntry(
+            asset_id=f"music_seg{index}",
+            stage="audio",
+            kind="music",
+            path=str(music_path),
+            start_sec=float(index),
+            end_sec=float(index + 1),
+            duration_sec=1.0,
+            meta={"asset_duration_frames": 30},
+        )
+        for index in range(4)
+    ]
+    audio = _manifest(
+        stage="audio",
+        base_video=str(source),
+        assets=segments,
+    )
+    audio_path = _write_manifest(tmp_path, "audio.json", audio)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={"audio": str(audio_path)},
+    )
+    output = tmp_path / "loop_dedup.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    report = validate_kdenlive_file(output)
+    assert report["ok"] is True
+    assert report["audio_clips"] == 6
+    root = ET.parse(output).getroot()
+    assert _main_bin_resource_count(root, "loop_music.wav") == 1
+
+
+def test_dialogue_wav_replaces_a1_keeping_v1_cuts(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    dialogue_wav = tmp_path / "dialogue_a1_norm.wav"
+    dialogue_wav.write_bytes(b"normalized dialogue wav")
+    audio = _manifest(
+        stage="audio",
+        base_video=str(source),
+        assets=[],
+        meta={
+            "dialogue_wav_path": str(dialogue_wav),
+            "dialogue_gain_db": -9.0,
+        },
+    )
+    audio_path = _write_manifest(tmp_path, "audio.json", audio)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={"audio": str(audio_path)},
+    )
+    output = tmp_path / "dialogue_wav.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    report = validate_kdenlive_file(output)
+    assert report["ok"] is True
+    assert report["audio_clips"] == 1
+    assert report["video_clips"] == 2
+
+    root = ET.parse(output).getroot()
+    dialogue_playlist, _entry = _entry_for_resource(
+        root,
+        "dialogue_a1_norm.wav",
+    )
+    playlist_el = root.find(f"playlist[@id='{dialogue_playlist}']")
+    assert playlist_el is not None
+    assert len(playlist_el.findall("entry")) == 1
+    video_playlist, _v1_entry = _entry_for_resource(root, "source.mp4")
+    video_playlist_el = root.find(
+        f"playlist[@id='{video_playlist}']"
+    )
+    assert video_playlist_el is not None
+    assert len(video_playlist_el.findall("entry")) == 2
+    tractor = _tractor_for_playlist(root, dialogue_playlist)
+    levels = [
+        props.get("level")
+        for props in _filter_props(tractor)
+        if props.get("mlt_service") == "volume"
+    ]
+    assert "-9.00" not in levels
+
+
+def test_dialogue_wav_missing_fails_closed(tmp_path: Path) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    audio = _manifest(
+        stage="audio",
+        base_video=str(source),
+        assets=[],
+        meta={
+            "dialogue_wav_path": str(tmp_path / "missing_norm.wav"),
+        },
+    )
+    audio_path = _write_manifest(tmp_path, "audio.json", audio)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={"audio": str(audio_path)},
+    )
+    with pytest.raises(
+        FileNotFoundError,
+        match="dialogue_wav_missing",
+    ):
+        compile_envelope_kdenlive(
+            job_path,
+            tmp_path / "missing_dialogue.kdenlive",
+        )
+
+
+def test_crop_corners_propagation_and_z_hint_order(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    presenter = tmp_path / "presenter.mp4"
+    presenter.write_bytes(b"presenter")
+    early = tmp_path / "early_broll.mp4"
+    early.write_bytes(b"early broll")
+    broll = _manifest(
+        stage="broll",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="presenter",
+                stage="broll",
+                kind="video",
+                path=str(presenter),
+                start_sec=0.0,
+                end_sec=2.0,
+                duration_sec=2.0,
+                z_hint=30,
+            ),
+            AssetEntry(
+                asset_id="early",
+                stage="broll",
+                kind="video",
+                path=str(early),
+                start_sec=0.0,
+                end_sec=2.0,
+                duration_sec=2.0,
+                z_hint=10,
+                meta={
+                    "crop": {
+                        "left": 10,
+                        "right": 10,
+                        "top": 0,
+                        "bottom": 0,
+                    },
+                    "corners": {
+                        "tl_x": 0.1,
+                        "tl_y": 0.1,
+                        "tr_x": 0.9,
+                        "tr_y": 0.1,
+                        "br_x": 0.9,
+                        "br_y": 0.9,
+                        "bl_x": 0.1,
+                        "bl_y": 0.9,
+                        "feather": 0.25,
+                    },
+                    "transform_keyframes": [
+                        {
+                            "frame_offset": 0,
+                            "x": 0,
+                            "y": 0,
+                            "width": 1280,
+                            "height": 720,
+                        }
+                    ],
+                },
+            ),
+        ],
+    )
+    broll_path = _write_manifest(tmp_path, "broll.json", broll)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={"broll": str(broll_path)},
+    )
+    output = tmp_path / "crop_corners.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    report = validate_kdenlive_file(output)
+    assert report["ok"] is True
+    assert report["video_tracks"] == 3
+
+    root = ET.parse(output).getroot()
+    early_playlist, early_entry = _entry_for_resource(
+        root,
+        "early_broll.mp4",
+    )
+    presenter_playlist, _presenter_entry = _entry_for_resource(
+        root,
+        "presenter.mp4",
+    )
+    assert early_playlist != presenter_playlist
+    early_number = int(early_playlist.removeprefix("playlist"))
+    presenter_number = int(
+        presenter_playlist.removeprefix("playlist")
+    )
+    assert early_number < presenter_number
+
+    services = [
+        props.get("mlt_service")
+        for props in _filter_props(early_entry)
+    ]
+    assert "crop" in services
+    assert "frei0r.c0rners" in services
+    assert "qtblend" in services
+    assert services.index("crop") < services.index("qtblend")
+    assert services.index("frei0r.c0rners") < services.index("qtblend")
+    for props in _filter_props(early_entry):
+        assert "internal_added" not in props
 
 
 def test_public_envelope_api() -> None:

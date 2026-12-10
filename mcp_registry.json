@@ -16,7 +16,7 @@
     {
       "name": "vf-captions",
       "path": "vf-captions",
-      "extras": ["asr"],
+      "extras": ["asr", "align"],
       "health_entry": "vf-captions"
     },
     {
@@ -30,6 +30,18 @@
       "path": "vf-audio",
       "extras": [],
       "health_entry": "vf-audio"
+    },
+    {
+      "name": "vf-shorts",
+      "path": "vf-shorts",
+      "extras": [],
+      "health_entry": "vf-shorts"
+    },
+    {
+      "name": "vf-motion",
+      "path": "vf-motion",
+      "extras": ["matte"],
+      "health_entry": "vf-motion"
     }
   ],
   "mcps": [
@@ -43,7 +55,7 @@
     {
       "name": "vf-captions",
       "project": "vf-captions",
-      "extras": ["asr"],
+      "extras": ["asr", "align"],
       "entry": "vf-captions-mcp",
       "guide": "vf-captions/AGENTS.md"
     },
@@ -60,13 +72,70 @@
       "extras": [],
       "entry": "vf-audio-mcp",
       "guide": "vf-audio/AGENTS.md"
+    },
+    {
+      "name": "vf-shorts",
+      "project": "vf-shorts",
+      "extras": [],
+      "entry": "vf-shorts-mcp",
+      "guide": "vf-shorts/AGENTS.md"
+    },
+    {
+      "name": "vf-motion",
+      "project": "vf-motion",
+      "extras": ["matte"],
+      "entry": "vf-motion-mcp",
+      "guide": "vf-motion/AGENTS.md"
     }
   ],
+  "profiles": {
+    "all": [
+      "vf-cut",
+      "vf-captions",
+      "vf-broll",
+      "vf-audio",
+      "vf-shorts",
+      "vf-motion"
+    ],
+    "youtube": [
+      "vf-cut",
+      "vf-captions",
+      "vf-broll",
+      "vf-audio",
+      "vf-motion"
+    ],
+    "shorts": [
+      "vf-cut",
+      "vf-captions",
+      "vf-broll",
+      "vf-audio",
+      "vf-shorts"
+    ],
+    "minimal": [
+      "vf-cut",
+      "vf-captions"
+    ]
+  },
   "recipes": [
     {
       "name": "teste-completo",
       "source": "recipes/teste_completo.md",
       "description": "Executa teste completo de todos os MCPs instalados sobre o video na pasta raiz"
+    },
+    {
+      "name": "decupar",
+      "source": "recipes/decupar.md",
+      "description": "Decupa o video da pasta raiz em modo 2b sem gerar MP4"
+    },
+    {
+      "name": "youtube",
+      "source": "recipes/youtube.md",
+      "description": "Monta o video longo completo em um unico kdenlive cumulativo"
+    },
+    {
+      "name": "shorts",
+      "source": "recipes/shorts.md",
+      "description": "Cria 3 Shorts 9:16 distintos a partir do video longo"
     }
   ]
 }

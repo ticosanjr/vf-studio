@@ -192,6 +192,10 @@ def test_providers_status_keyless(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     assert status["wikimedia"]["requires_key"] is False
     assert status["local"]["requires_key"] is False
+    assert status["archive"] == {
+        "configured": True,
+        "requires_key": False,
+    }
     monkeypatch.setenv("FREESOUND_API_KEY", "secret")
     monkeypatch.setenv("JAMENDO_CLIENT_ID", "secret")
     configured = providers_status()
@@ -600,3 +604,169 @@ def test_prepare_audio_wav_converts_and_rejects_corrupt(
 
     with pytest.raises(FileNotFoundError, match="audio_asset_missing"):
         prepare_audio_wav(tmp_path / "missing.mp3", tmp_path / "x.wav")
+
+
+def test_wikimedia_user_agent_headers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    short_bytes = _tone_bytes(tmp_path, "ua.mp3", seconds=2.0)
+    seen_headers: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(dict(request.headers))
+        url = str(request.url)
+        if "commons.wikimedia.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": {
+                            "3": {
+                                "pageid": 3,
+                                "title": "File:Whoosh.ogg",
+                                "imageinfo": [
+                                    {
+                                        "url": "https://cdn.test/ua.mp3",
+                                        "mime": "audio/mpeg",
+                                        "duration": 2.0,
+                                        "descriptionurl": (
+                                            "https://commons.test/3"
+                                        ),
+                                        "extmetadata": {
+                                            "LicenseShortName": {
+                                                "value": "CC0"
+                                            }
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    }
+                },
+            )
+        return httpx.Response(200, content=short_bytes)
+
+    candidates, warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=1,
+        providers=["wikimedia"],
+        transport=httpx.MockTransport(handler),
+    )
+    assert warnings == []
+    assert len(candidates) == 1
+    assert seen_headers
+    for headers in seen_headers:
+        user_agent = headers.get("user-agent", "")
+        assert user_agent.startswith("VFStudio/2.0 (")
+        assert "github.com/ticosanjr/vf-studio" in user_agent
+        assert headers.get("api-user-agent") == user_agent
+
+
+def test_archive_keyless_provider(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    short_bytes = _tone_bytes(tmp_path, "ia.mp3", seconds=2.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "archive.org/advancedsearch.php" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "docs": [
+                            {
+                                "identifier": "whoosh_item",
+                                "title": "Soft Whoosh",
+                                "duration": "0:02",
+                            }
+                        ]
+                    },
+                },
+            )
+        if "archive.org/metadata/" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "metadata": {
+                        "title": "Soft Whoosh",
+                        "license": "publicdomain",
+                        "duration": "0:02",
+                    },
+                    "files": [
+                        {
+                            "name": "whoosh_item.ogg",
+                            "size": "2048",
+                        },
+                        {
+                            "name": "whoosh_item.mp3",
+                            "size": "4096",
+                        },
+                    ],
+                },
+            )
+        return httpx.Response(200, content=short_bytes)
+
+    candidates, warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=1,
+        providers=["archive"],
+        transport=httpx.MockTransport(handler),
+    )
+    assert warnings == []
+    assert len(candidates) == 1
+    assert candidates[0].provider == "archive"
+    assert candidates[0].license in {"CC0", "Public Domain"}
+    assert candidates[0].download_url.endswith("whoosh_item.mp3")
+    assert Path(candidates[0].local_path).is_file()
+
+
+def test_sfx_short_token_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    short_bytes = _tone_bytes(tmp_path, "fb.mp3", seconds=2.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            query = request.url.params.get("q", "")
+            if "cinematic" in query:
+                return httpx.Response(200, json={"results": []})
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ovfb",
+                            "title": "whoosh",
+                            "duration": 2,
+                            "license": "cc0",
+                            "url": "https://cdn.test/fb.mp3",
+                            "foreign_landing_url": "https://ov.test/fb",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=short_bytes)
+
+    candidates, warnings = search_audio(
+        "whoosh cinematic",
+        tmp_path / "out",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+    assert warnings == []
+    assert len(candidates) == 1
+    assert candidates[0].query == "whoosh cinematic"

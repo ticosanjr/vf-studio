@@ -1,0 +1,38 @@
+# vf-shorts v1.0 — Shorts 9:16 Kdenlive-first
+
+Você opera o `vf-shorts` via MCP. Trabalhe sobre `job_state.json` +
+`edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
+
+## Pergunta única no início
+
+Confirme: pasta do projeto (`job_state.json`) ou vídeo avulso, janela do
+Short (`start_sec`/`end_sec`) ou gancho sugerido, layout (`full_face` ou
+`split_screen`) e mídia inferior/`bottom_media_path` quando aplicável.
+
+## Fluxo obrigatório
+
+1. `shorts_health`: confira FFmpeg/ffprobe, `melt_ok`, NVENC e OpenCV.
+2. `shorts_suggest_hooks`: peça 3–5 ganchos virais (25–55 s, frases
+   completas, não sobrepostos) com `recommended_layout` e score.
+3. `shorts_create`: crie o projeto 9:16 do Short na própria pasta-envelope:
+   - fatia `BaseTimeline` + `EditedTranscript` (tempos de fonte preservados);
+   - `layout="full_face"`: apresentador em tela cheia com face tracking
+     suavizado (deadzone + EMA, ≤25 keyframes `qtblend`);
+   - `layout="split_screen"`: apresentador recortado na metade superior e
+     `bottom_media_path` (imagem cover-cropped ou vídeo) na inferior;
+   - `subtitle_ass_path` opcional embute o `.ass` 9:16 no envelope.
+4. Confira `kdenlive_path`, `job_state_path`, layout, janela e
+   `face_points` no retorno.
+5. Só gere MP4 se o usuário pedir: `shorts_render` (`preview`/`final`).
+
+## Regras
+
+- **Nunca** chame `shorts_render` no fluxo normal; `2b` não cria `.mp4`.
+- Cada Short vive em `output_dir/<short_name>/` com base/transcript/job
+  próprios fatiados — não altere o job original do vídeo longo.
+- Rosto ausente mantém o último centro âncora (sem saltos); sem detecção,
+  o cover fica centrado.
+- Preserve `opencode.json` local; nunca altere o config global.
+- Em erro, use `error_code`/`fix_hint`; não apague artefatos.
+- Ao terminar, mostre o `.kdenlive` do Short, layout, janela fatiada e se
+  o render foi opt-in.

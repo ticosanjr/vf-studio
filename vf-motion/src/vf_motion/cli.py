@@ -1,0 +1,166 @@
+"""Command line interface for vf-motion."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+from .mcp_server import (
+    motion_apply_impl,
+    motion_health_impl,
+    motion_render_graphic_impl,
+    motion_render_impl,
+    motion_templates_impl,
+)
+
+
+def _print(payload: dict[str, Any]) -> int:
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if payload.get("ok") else 1
+
+
+def _read_json(raw: str) -> Any:
+    if not raw:
+        return {}
+    path = Path(raw).expanduser()
+    if path.is_file():
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    return json.loads(raw)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="vf-motion")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("health")
+    subparsers.add_parser("templates")
+
+    graphic_parser = subparsers.add_parser("render-graphic")
+    graphic_parser.add_argument("--output-dir", required=True)
+    graphic_parser.add_argument("--template", required=True)
+    graphic_parser.add_argument("--params", default="{}")
+    graphic_parser.add_argument("--duration", type=float, default=3.5)
+    graphic_parser.add_argument("--width", type=int, default=1920)
+    graphic_parser.add_argument("--height", type=int, default=1080)
+    graphic_parser.add_argument("--fps", type=int, default=30)
+    graphic_parser.add_argument("--name", default="graphic_01")
+
+    apply_parser = subparsers.add_parser("apply")
+    apply_parser.add_argument("--output-dir", required=True)
+    apply_parser.add_argument(
+        "--items",
+        required=True,
+        help="JSON file or literal list of motion placements",
+    )
+    apply_parser.add_argument("--job-state", default="")
+    apply_parser.add_argument("--video", default="")
+    apply_parser.add_argument("--transcript", default="")
+    apply_parser.add_argument(
+        "--review",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        dest="generate_review_html",
+    )
+    apply_parser.add_argument("--project-name", default="")
+
+    render_parser = subparsers.add_parser("render")
+    render_parser.add_argument("kdenlive_path")
+    render_parser.add_argument("output_mp4", nargs="?", default="")
+    render_parser.add_argument(
+        "--mode",
+        choices=("preview", "final"),
+        default="final",
+    )
+    render_parser.add_argument("--cpu", action="store_true")
+    render_parser.add_argument(
+        "--no-auto-suffix",
+        action="store_true",
+    )
+
+    args = parser.parse_args(argv)
+    if args.command == "health":
+        return _print(motion_health_impl(""))
+    if args.command == "templates":
+        return _print(motion_templates_impl())
+    if args.command == "render-graphic":
+        try:
+            params = _read_json(args.params)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return _print(
+                {
+                    "ok": False,
+                    "error_code": "validation_error",
+                    "message": str(exc),
+                    "fix_hint": "Use um JSON de parâmetros válido.",
+                }
+            )
+        if not isinstance(params, dict):
+            return _print(
+                {
+                    "ok": False,
+                    "error_code": "validation_error",
+                    "message": "params must be a JSON object",
+                    "fix_hint": "Use um objeto JSON de parâmetros.",
+                }
+            )
+        return _print(
+            motion_render_graphic_impl(
+                output_dir=args.output_dir,
+                template=args.template,
+                params=params,
+                duration_sec=args.duration,
+                width=args.width,
+                height=args.height,
+                fps=args.fps,
+                name=args.name,
+            )
+        )
+    if args.command == "apply":
+        try:
+            items = _read_json(args.items)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return _print(
+                {
+                    "ok": False,
+                    "error_code": "validation_error",
+                    "message": str(exc),
+                    "fix_hint": "Use um arquivo JSON com uma lista.",
+                }
+            )
+        if not isinstance(items, list):
+            return _print(
+                {
+                    "ok": False,
+                    "error_code": "validation_error",
+                    "message": "items must be a JSON list",
+                    "fix_hint": "Use um arquivo JSON com uma lista.",
+                }
+            )
+        return _print(
+            motion_apply_impl(
+                output_dir=args.output_dir,
+                items=items,
+                job_state_path=args.job_state,
+                video_path=args.video,
+                transcript_path=args.transcript,
+                generate_review_html=args.generate_review_html,
+                project_name=args.project_name,
+            )
+        )
+    if args.command == "render":
+        return _print(
+            motion_render_impl(
+                kdenlive_path=args.kdenlive_path,
+                output_mp4_path=args.output_mp4,
+                mode=args.mode,
+                use_nvenc=not args.cpu,
+                auto_suffix_if_locked=not args.no_auto_suffix,
+            )
+        )
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

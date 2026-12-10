@@ -18,7 +18,9 @@ AudioProvider = Literal[
     "jamendo",
     "openverse",
     "wikimedia",
+    "archive",
 ]
+DialogueNormMode = Literal["auto", "track_gain", "normalized_wav"]
 
 
 class AudioCandidate(BaseModel):
@@ -120,4 +122,6 @@ class AudioApplyResult(BaseModel):
     approved_count: int = Field(default=0, ge=0)
     dialogue_gain_db: float | None = None
     measured_lufs: float | None = None
+    dialogue_mode_used: str = ""
+    dialogue_wav_path: str = ""
     warnings: list[str] = Field(default_factory=list)

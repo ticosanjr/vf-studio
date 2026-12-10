@@ -28,7 +28,7 @@ from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.review import build_review_html
 from vf_core.transcript import resolve_transcript
 
-from .dialogue import measure_dialogue_gain_db
+from .dialogue import build_normalized_dialogue_wav, measure_dialogue_gain_db
 from .ducking import (
     build_ducking_keyframes,
     build_looped_music_segments,
@@ -36,6 +36,7 @@ from .ducking import (
 )
 from .models import (
     AudioApplyResult,
+    DialogueNormMode,
     MusicPlacement,
     SfxPlacement,
 )
@@ -176,9 +177,17 @@ def _resolve_local(placement_path: str, output: Path) -> Path:
     return local.resolve()
 
 
-def _prepare_music_file(local: Path, dest: Path) -> tuple[Path, Any]:
+def _prepare_music_file(
+    local: Path,
+    dest: Path,
+    base_gain_db: float,
+) -> tuple[Path, Any]:
     try:
-        return prepare_audio_wav(local, dest, target_lufs=-16.0)
+        return prepare_audio_wav(
+            local,
+            dest,
+            target_lufs=-16.0 + float(base_gain_db),
+        )
     except ValueError:
         return prepare_audio_wav(local, dest)
 
@@ -193,6 +202,7 @@ def apply_audio_project(
     sfx: Sequence[SfxPlacement | dict[str, Any]] = (),
     normalize_dialogue: bool = True,
     dialogue_target_lufs: float = -16.0,
+    dialogue_mode: DialogueNormMode = "auto",
     dialogue_gain_db_override: float | None = None,
     generate_review_html: bool = True,
     project_name: str = "",
@@ -217,6 +227,7 @@ def apply_audio_project(
         and not parsed_sfx
         and not normalize_dialogue
         and dialogue_gain_db_override is None
+        and dialogue_mode != "normalized_wav"
     ):
         raise ValueError("empty_audio_plan")
     output = Path(output_dir)
@@ -268,6 +279,24 @@ def apply_audio_project(
     else:
         dialogue_gain_db = 0.0
 
+    use_normalized_wav = False
+    if dialogue_mode == "normalized_wav":
+        use_normalized_wav = True
+    elif (
+        dialogue_mode == "auto"
+        and dialogue_gain_db_override is None
+        and measured_lufs is not None
+    ):
+        projected = measured_lufs + dialogue_gain_db
+        if dialogue_target_lufs - projected > 1.5:
+            use_normalized_wav = True
+    if use_normalized_wav:
+        dialogue_mode_used = "normalized_wav"
+    elif normalize_dialogue or dialogue_gain_db_override is not None:
+        dialogue_mode_used = "track_gain"
+    else:
+        dialogue_mode_used = "off"
+
     for placement in parsed_sfx:
         if placement.at_sec >= edited_duration:
             raise ValueError("sfx_out_of_bounds")
@@ -278,6 +307,22 @@ def apply_audio_project(
     speech_intervals = build_speech_intervals(transcript)
     assets_dir = output / "assets" / "audio"
     assets_dir.mkdir(parents=True, exist_ok=True)
+
+    dialogue_wav_path_str = ""
+    if use_normalized_wav:
+        dialogue_dest = assets_dir / "dialogue_a1_norm.wav"
+        built = build_normalized_dialogue_wav(
+            base,
+            dialogue_dest,
+            target_lufs=dialogue_target_lufs,
+            true_peak_dbtp=-1.5,
+        )
+        dialogue_wav_path_str = str(dialogue_dest.resolve())
+        raw_measured = built.get("measured_lufs")
+        if raw_measured is not None:
+            measured_lufs = float(raw_measured)
+        dialogue_gain_db = 0.0
+
     entries: list[AssetEntry] = []
     review_items: list[ReviewItem] = []
     used_ids: set[str] = set()
@@ -287,6 +332,7 @@ def apply_audio_project(
         prepared, probe = _prepare_music_file(
             local,
             assets_dir / f"{uid}.wav",
+            placement.base_gain_db,
         )
         start_sec = float(placement.start_sec)
         end_sec = (
@@ -316,8 +362,10 @@ def apply_audio_project(
                 speech_intervals,
                 fps_num=profile.fps_num,
                 fps_den=profile.fps_den,
-                base_gain_db=placement.base_gain_db,
-                duck_gain_db=placement.duck_gain_db,
+                base_gain_db=0.0,
+                duck_gain_db=(
+                    placement.duck_gain_db - placement.base_gain_db
+                ),
             )
             entries.append(
                 AssetEntry(
@@ -443,6 +491,8 @@ def apply_audio_project(
             "dialogue_gain_db": dialogue_gain_db,
             "measured_lufs": measured_lufs,
             "target_lufs": dialogue_target_lufs,
+            "dialogue_mode": dialogue_mode_used,
+            "dialogue_wav_path": dialogue_wav_path_str,
         },
     )
     manifest_path = output / "manifests" / "audio.json"
@@ -478,6 +528,8 @@ def apply_audio_project(
         approved_count=approved_count,
         dialogue_gain_db=dialogue_gain_db,
         measured_lufs=measured_lufs,
+        dialogue_mode_used=dialogue_mode_used,
+        dialogue_wav_path=dialogue_wav_path_str,
     )
 
 

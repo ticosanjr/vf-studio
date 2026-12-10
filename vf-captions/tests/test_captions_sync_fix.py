@@ -10,7 +10,13 @@ from vf_core.contracts import (
 )
 from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
 
-from vf_captions.aligner import align_transcript_ranges
+from vf_captions.aligner import (
+    _aggregate_word_spans,
+    _ctc_tokens_for_words,
+    _normalize_word_for_ctc,
+    _viterbi_align_tokens,
+    align_transcript_ranges,
+)
 from vf_captions.ass_writer import render_ass
 from vf_captions.chunker import build_caption_chunks
 
@@ -268,7 +274,8 @@ def test_aligner_fake_model_shifts_last_word(
         ) -> list[tuple[float, float]]:
             calls["words"] = words
             calls["sample_rate"] = sample_rate
-            return [(0.0, 0.38), (0.38, 0.58)]
+            # spans are relative to the padded extraction window
+            return [(0.15, 0.53), (0.53, 0.73)]
 
     def loader(model_id: str, *, device: str) -> FakeAligner:
         calls["model_id"] = model_id
@@ -281,12 +288,12 @@ def test_aligner_fake_model_shifts_last_word(
         [(0.0, 2.0)],
         mode="ctc",
         model_loader=loader,
+        cache_dir=tmp_path / "aligner-cache",
     )
-    assert info == {
-        "applied": True,
-        "aligned_sentences": 1,
-        "reason": "ok",
-    }
+    assert info["applied"] is True
+    assert info["aligned_sentences"] == 1
+    assert info["reason"] == "ok"
+    assert info["device_used"] == "cpu"
     assert calls["words"] == ["um", "dois"]
     assert calls["sample_rate"] == 16000
     assert calls["device"] == "auto"
@@ -297,3 +304,125 @@ def test_aligner_fake_model_shifts_last_word(
         sentence.edited_start_sec - sentence.source_start_sec
     )
     assert offset == pytest.approx(0.0)
+
+
+def test_normalize_word_for_ctc_pt_numbers_and_accents() -> None:
+    assert _normalize_word_for_ctc("2026") == "dois zero dois seis"
+    assert _normalize_word_for_ctc("30%") == "trinta"
+    assert _normalize_word_for_ctc("ação público,") == "açãopúblico"
+    assert _normalize_word_for_ctc("...") == ""
+    assert _normalize_word_for_ctc("—") == ""
+
+
+def test_ctc_tokens_use_delimiter_between_words() -> None:
+    vocab = {"a": 1, "b": 2, "|": 9, "[pad]": 0}
+    token_ids, specs = _ctc_tokens_for_words(["ab", "ba"], vocab, 0)
+    assert token_ids == [1, 2, 9, 2, 1]
+    assert specs == [(0, 2), (3, 2)]
+
+
+def test_viterbi_vectorized_spans() -> None:
+    import numpy as np
+
+    log_probs = np.full((12, 4), -20.0)
+    log_probs[0:3, 0] = 5.0
+    log_probs[3:6, 1] = 5.0
+    log_probs[6, 0] = 5.0
+    log_probs[7:11, 2] = 5.0
+    log_probs[11, 0] = 5.0
+    spans = _viterbi_align_tokens(log_probs, [1, 2], 0)
+    assert spans == [(3, 6), (7, 11)]
+
+
+def test_aggregate_spans_interpolates_punctuation_word() -> None:
+    spans = _aggregate_word_spans(
+        [(0, 2), (4, 6)],
+        [(0, 1), (1, 0), (1, 1)],
+        8,
+    )
+    assert spans == [(0.0, 0.25), (0.25, 0.5), (0.5, 0.75)]
+
+
+def test_aligner_disk_cache_hit_and_corrupt_recovery(
+    tmp_path: Path,
+) -> None:
+    source = _make_mp4(tmp_path / "cache_source.mp4")
+
+    class CountingAligner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def align_words(
+            self,
+            audio: object,
+            sample_rate: int,
+            words: list[str],
+        ) -> list[tuple[float, float]]:
+            self.calls += 1
+            return [(0.15, 0.35), (0.35, 0.55)]
+
+    def make_transcript(text: str) -> EditedTranscript:
+        first, second = text.split()
+        return _transcript(
+            [(first, 0.5, 0.8), (second, 0.8, 1.1)],
+            sentence_start=0.5,
+            sentence_end=1.1,
+            duration=2.0,
+        )
+
+    aligner = CountingAligner()
+
+    def loader(model_id: str, *, device: str) -> CountingAligner:
+        return aligner
+
+    cache_dir = tmp_path / "cache"
+    transcript = make_transcript("cache exame")
+    first_aligned, first_info = align_transcript_ranges(
+        transcript,
+        source,
+        [(0.0, 2.0)],
+        mode="ctc",
+        model_loader=loader,
+        cache_dir=cache_dir,
+    )
+    second_aligned, second_info = align_transcript_ranges(
+        transcript,
+        source,
+        [(0.0, 2.0)],
+        mode="ctc",
+        model_loader=loader,
+        cache_dir=cache_dir,
+    )
+    assert first_info["applied"] is True
+    assert second_info["applied"] is True
+    assert aligner.calls == 1
+    assert (
+        second_aligned.sentences[0].words[-1].source_end_sec
+        == first_aligned.sentences[0].words[-1].source_end_sec
+    )
+
+    corrupt_dir = tmp_path / "corrupt-cache"
+    corrupt_dir.mkdir()
+    (corrupt_dir / "aligned_captions_cache.json").write_text(
+        "{not json",
+        encoding="utf-8",
+    )
+    recovered, info = align_transcript_ranges(
+        make_transcript("cache corrupto"),
+        source,
+        [(0.0, 2.0)],
+        mode="ctc",
+        model_loader=loader,
+        cache_dir=corrupt_dir,
+    )
+    assert info["applied"] is True
+    assert aligner.calls == 2
+    import json
+
+    cached = json.loads(
+        (corrupt_dir / "aligned_captions_cache.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert isinstance(cached, dict) and cached
+    assert recovered.sentences[0].words

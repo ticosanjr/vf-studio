@@ -94,6 +94,11 @@ def main(argv: list[str] | None = None) -> int:
         default=-16.0,
     )
     apply_parser.add_argument(
+        "--dialogue-mode",
+        choices=("auto", "track_gain", "normalized_wav"),
+        default="auto",
+    )
+    apply_parser.add_argument(
         "--gain-override",
         type=float,
         default=None,
@@ -174,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
                 sfx=sfx,
                 normalize_dialogue=args.normalize_dialogue,
                 dialogue_target_lufs=args.target_lufs,
+                dialogue_mode=args.dialogue_mode,
                 dialogue_gain_db_override=args.gain_override,
                 generate_review_html=args.generate_review_html,
                 project_name=args.project_name,

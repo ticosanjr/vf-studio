@@ -16,7 +16,10 @@ from vf_core.envelope import base_timeline_from_video
 from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
 
 from vf_audio.cues import suggest_audio_cues
-from vf_audio.dialogue import measure_dialogue_gain_db
+from vf_audio.dialogue import (
+    build_normalized_dialogue_wav,
+    measure_dialogue_gain_db,
+)
 from vf_audio.ducking import (
     build_ducking_keyframes,
     build_looped_music_segments,
@@ -170,14 +173,39 @@ def test_speech_intervals_merge_short_pauses() -> None:
     transcript = _transcript(
         [
             _sentence(0, 0.0, 2.0, "frase um aqui"),
-            _sentence(1, 2.8, 4.0, "frase dois aqui"),
+            _sentence(1, 2.3, 4.0, "frase dois aqui"),
             _sentence(2, 6.5, 8.0, "frase tres aqui"),
         ]
     )
+    # default merge_pause_sec=0.40: gap of 0.3 merges, gap of 2.5 stays
     assert build_speech_intervals(transcript) == [
         (0.0, 4.0),
         (6.5, 8.0),
     ]
+    # a 0.6 s pause is NOT merged at the default threshold, so ducking
+    # can recover to base level between the sentences
+    spaced = _transcript(
+        [
+            _sentence(0, 1.0, 2.0, "frase um aqui"),
+            _sentence(1, 2.6, 3.6, "frase dois aqui"),
+        ]
+    )
+    assert build_speech_intervals(spaced) == [
+        (1.0, 2.0),
+        (2.6, 3.6),
+    ]
+    keyframes = build_ducking_keyframes(
+        0.0,
+        6.0,
+        build_speech_intervals(spaced),
+        fps_num=30,
+        fps_den=1,
+        base_gain_db=0.0,
+        duck_gain_db=-12.0,
+    )
+    keyframe_dbs = [float(item["db"]) for item in keyframes]  # type: ignore[arg-type]
+    assert 0.0 in keyframe_dbs
+    assert -12.0 in keyframe_dbs
     empty = _transcript([])
     assert build_speech_intervals(empty) == []
 
@@ -202,9 +230,10 @@ def test_ducking_keyframes_ramp_and_strict_offsets() -> None:
         int(item["frame_offset"]): float(item["db"])  # type: ignore[arg-type]
         for item in keyframes
     }
-    assert by_offset[round(2.75 * 30)] == -18.0
+    # default ramps: down 0.18 s (2.82s) and up 0.45 s (6.45s)
+    assert by_offset[round(2.82 * 30)] == -18.0
     assert by_offset[90] == -30.0
-    assert by_offset[round(6.7 * 30)] == -18.0
+    assert by_offset[round(6.45 * 30)] == -18.0
     assert max(offsets) <= 299
 
 
@@ -330,3 +359,18 @@ def test_suggest_audio_cues_music_broll_and_gaps(tmp_path: Path) -> None:
 
     only_music = suggest_audio_cues(transcript, max_sfx=0)
     assert [cue.kind for cue in only_music] == ["music"]
+
+
+def test_build_normalized_dialogue_wav(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "quiet_norm.mp4", volume_db=-7)
+    dest = tmp_path / "dialogue_a1_norm.wav"
+    built = build_normalized_dialogue_wav(
+        base_timeline_from_video(video),
+        dest,
+    )
+    assert Path(built["path"]) == dest.resolve()
+    assert abs(built["duration_sec"] - 4.0) <= 0.25
+    assert built["sample_rate"] == 48000
+    assert built["channels"] == 2
+    assert built["measured_lufs"] is not None
+    assert abs(built["measured_lufs"] - (-16.0)) <= 2.5
