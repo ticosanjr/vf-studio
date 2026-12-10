@@ -162,6 +162,7 @@ def _mcp_command(root: Path, mcp: dict[str, Any]) -> list[str]:
 
 def _combined_agents(
     mcps: Sequence[dict[str, Any]],
+    recipes: Sequence[dict[str, Any]] | None = None,
 ) -> str:
     lines = [
         "# VF Studio — MCPs locais",
@@ -173,6 +174,18 @@ def _combined_agents(
         lines.append(
             f"- `{mcp['name']}` — guia em "
             f"`MCP_GUIDES/{mcp['name']}-AGENTS.md`"
+        )
+    for recipe in recipes or []:
+        name = str(recipe.get("name") or "")
+        if not name:
+            continue
+        lines.append(
+            f"- `{name}` — receita em `MCP_GUIDES/{name}.md`"
+        )
+        lines.append(
+            "Para rodar o teste completo de todos os MCPs instalados "
+            "sobre o vídeo da pasta raiz, execute "
+            f"`/{name}` ou siga `MCP_GUIDES/{name}.md`."
         )
     lines.extend(
         [
@@ -265,11 +278,45 @@ def register_mcps(
         destination = guides_dir / f"{mcp['name']}-AGENTS.md"
         shutil.copyfile(guide, destination)
         guides.append(str(destination.resolve()))
+
+    installed_recipes: list[dict[str, Any]] = []
+    raw_recipes = registry.get("recipes") or []
+    if isinstance(raw_recipes, list):
+        for recipe in raw_recipes:
+            if not isinstance(recipe, dict):
+                continue
+            name = str(recipe.get("name") or "").strip()
+            source_rel = str(recipe.get("source") or "").strip()
+            description = str(recipe.get("description") or "")
+            if not name or not source_rel:
+                continue
+            source = base / source_rel
+            if not source.is_file():
+                continue
+            guides_dir.mkdir(parents=True, exist_ok=True)
+            guide_dest = guides_dir / f"{name}.md"
+            shutil.copyfile(source, guide_dest)
+            commands_dir = target / ".opencode" / "commands"
+            commands_dir.mkdir(parents=True, exist_ok=True)
+            command_dest = commands_dir / f"{name}.md"
+            body = source.read_text(encoding="utf-8")
+            command_dest.write_text(
+                f"---\ndescription: {description}\n---\n\n{body}",
+                encoding="utf-8",
+            )
+            installed_recipes.append(
+                {
+                    "name": name,
+                    "guide": str(guide_dest.resolve()),
+                    "command": str(command_dest.resolve()),
+                }
+            )
+
     agents_path = target / "AGENTS.md"
     agents_created: str | None = None
     if available and not agents_path.exists():
         agents_path.write_text(
-            _combined_agents(available),
+            _combined_agents(available, installed_recipes),
             encoding="utf-8",
         )
         agents_created = str(agents_path.resolve())
@@ -282,6 +329,7 @@ def register_mcps(
         "mcps": [mcp["name"] for mcp in available],
         "agents_md": agents_created,
         "guides": guides,
+        "recipes": installed_recipes,
         "warnings": (
             []
             if available
@@ -306,6 +354,13 @@ def create_quick_test(
                     "Abra o OpenCode nesta pasta para testar todos os MCPs.",
                     "Guias: MCP_GUIDES/",
                     "Config: opencode.json",
+                    "",
+                    "Teste completo de todos os MCPs: coloque um vídeo",
+                    "(.mp4/.mkv/.mov) na raiz desta pasta e digite",
+                    "/teste-completo (ou peça \"faça um teste completo",
+                    "usando o vídeo na pasta raiz\").",
+                    "Guia: MCP_GUIDES/teste-completo.md",
+                    "Comando: .opencode/commands/teste-completo.md",
                     "",
                 ]
             ),

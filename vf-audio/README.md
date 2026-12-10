@@ -1,0 +1,74 @@
+# vf-audio v1.0
+
+Música e SFX free, ganho de diálogo `-16 LUFS`, ducking e compilação
+Kdenlive-first (`2b`, sem MP4 intermediário) para o VF Studio.
+
+## Instalação
+
+O fluxo oficial é o instalador unificado da raiz
+(`instalar_vf_studio.bat`), que instala `vf-core`, `vf-cut`, `vf-captions`,
+`vf-broll` e `vf-audio`, valida os pacotes e registra todos os MCPs.
+
+1. No Windows, execute `instalar_vf_studio.bat` na raiz do bundle.
+2. Para preparar outra pasta de edição:
+   ```bat
+   preparar_pasta_vf_studio.bat "C:\Edicao\MeuProjeto"
+   ```
+
+## Chaves opcionais
+
+- `FREESOUND_API_KEY` habilita o Freesound (usa `preview-hq-mp3`).
+- `JAMENDO_CLIENT_ID` habilita o Jamendo para música.
+- Sem chaves, a cascata usa `openverse` e `wikimedia` (keyless) e depois a
+  pasta local curada (`local_audio_dir`, com licença `local_curated`).
+- Nenhuma chave é gravada em `opencode.json` nem impressa em erros/logs.
+- Use `providers_status()` ou `audio_health` para ver o que está disponível.
+
+## Licenças
+
+- Padrão (`allow_attribution=False`): só `CC0`, `PDM`, `Public Domain` e
+  `local_curated`.
+- Com `allow_attribution=True`: também `CC-BY`/`CC-BY-SA`, com crédito/URL no
+  candidato (`attribution_required=True`) — preserve o crédito no relatório.
+- Licenças `NC`/`ND` ou desconhecidas são rejeitadas nas buscas online.
+
+## CLI
+
+```bash
+vf-audio health
+vf-audio suggest-cues --job-state ./work/job_state.json --max-sfx 4
+vf-audio search --query "corporate ambient" --output-dir ./audio \
+  --kind music --limit 3
+vf-audio search --query "whoosh" --output-dir ./audio \
+  --kind sfx --local-audio-dir ./media
+vf-audio apply --output-dir ./audio \
+  --job-state ./work/job_state.json \
+  --music ./music.json --sfx ./sfx.json
+vf-audio render ./audio/projeto_audio.kdenlive ./audio/preview.mp4 --mode preview
+```
+
+`apply` **não** gera MP4. `render` é sempre opt-in e usa `melt`.
+
+## MCP (5 tools)
+
+- `audio_health` — FFmpeg, melt, NVENC, provedores e versões.
+- `audio_suggest_cues` — cama musical + SFX a partir do timeline.
+- `audio_search` — cascata free/keyless/local + download validado.
+- `audio_apply` — ganho A1, ducking A2, SFX A3, manifesto e `.kdenlive`.
+- `audio_render` — render opt-in via `melt`.
+
+## Áudio
+
+- Diálogo (A1): medição 2b para `-16 LUFS` com teto de true peak, sem render.
+- Música (A2): loop + ducking determinístico sob intervalos de fala;
+  preparada em WAV PCM 48 kHz estéreo normalizada para `-16 LUFS`.
+- SFX (A3): sincronizados por `at_sec`, com ganho/fades próprios.
+- `review_audio.html` lista contexto, licença e provedor de cada item.
+
+## Desenvolvimento
+
+```bash
+uv sync --group dev
+uv run ruff check src tests
+uv run pytest -q
+```

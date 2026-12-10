@@ -24,6 +24,12 @@
       "path": "vf-broll",
       "extras": [],
       "health_entry": "vf-broll"
+    },
+    {
+      "name": "vf-audio",
+      "path": "vf-audio",
+      "extras": [],
+      "health_entry": "vf-audio"
     }
   ],
   "mcps": [
@@ -47,6 +53,20 @@
       "extras": [],
       "entry": "vf-broll-mcp",
       "guide": "vf-broll/AGENTS.md"
+    },
+    {
+      "name": "vf-audio",
+      "project": "vf-audio",
+      "extras": [],
+      "entry": "vf-audio-mcp",
+      "guide": "vf-audio/AGENTS.md"
+    }
+  ],
+  "recipes": [
+    {
+      "name": "teste-completo",
+      "source": "recipes/teste_completo.md",
+      "description": "Executa teste completo de todos os MCPs instalados sobre o video na pasta raiz"
     }
   ]
 }

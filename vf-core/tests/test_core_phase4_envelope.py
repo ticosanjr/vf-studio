@@ -139,12 +139,14 @@ def _manifest(
     stage: str,
     base_video: str,
     assets: list[AssetEntry],
+    meta: dict[str, object] | None = None,
 ) -> StageManifest:
     return StageManifest(
         stage=stage,
         base_video=base_video,
         assets=assets,
         created_at_utc="2026-12-10T00:00:00Z",
+        meta=dict(meta) if meta else {},
     )
 
 
@@ -683,6 +685,261 @@ def test_broll_z_hint_overlap_and_audio_stage(
     }
     assert "qtblend" in services
     assert "volume" in services
+
+
+def _xml_property(element: ET.Element, name: str) -> str:
+    prop = element.find(f"property[@name='{name}']")
+    return prop.text if prop is not None and prop.text is not None else ""
+
+
+def _filter_props(element: ET.Element) -> list[dict[str, str]]:
+    filters: list[dict[str, str]] = []
+    for item in element.findall("filter"):
+        props = {
+            prop.get("name") or "": prop.text or ""
+            for prop in item.findall("property")
+        }
+        props["_id"] = item.get("id") or ""
+        filters.append(props)
+    return filters
+
+
+def _entry_for_resource(
+    root: ET.Element,
+    filename: str,
+) -> tuple[str, ET.Element]:
+    producers = {
+        element.get("id") or "": element
+        for element in root
+        if element.get("id")
+    }
+    for playlist in root.findall("playlist"):
+        playlist_id = playlist.get("id") or ""
+        if playlist_id == "main_bin":
+            continue
+        for entry in playlist.findall("entry"):
+            producer = producers.get(entry.get("producer") or "")
+            if producer is None:
+                continue
+            resource = _xml_property(producer, "resource")
+            if resource.endswith(filename):
+                return playlist_id, entry
+    raise AssertionError(f"entry not found for {filename}")
+
+
+def _tractor_for_playlist(
+    root: ET.Element,
+    playlist_id: str,
+) -> ET.Element:
+    for tractor in root.findall("tractor"):
+        track_ids = {
+            track.get("producer") or ""
+            for track in tractor.findall("track")
+        }
+        if playlist_id in track_ids:
+            return tractor
+    raise AssertionError(f"tractor not found for {playlist_id}")
+
+
+def test_dialogue_gain_and_audio_routing_a1_a2_a3(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    ass = _ass_file(tmp_path)
+    music_path = tmp_path / "music.wav"
+    music_path.write_bytes(b"music")
+    sfx_path = tmp_path / "whoosh.wav"
+    sfx_path.write_bytes(b"sfx")
+    click_path = tmp_path / "click.wav"
+    click_path.write_bytes(b"click")
+    captions = _manifest(
+        stage="captions",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="captions_ass",
+                stage="captions",
+                kind="subtitle",
+                path=str(ass),
+                start_sec=1.0,
+                end_sec=3.0,
+                duration_sec=2.0,
+            )
+        ],
+    )
+    audio = _manifest(
+        stage="audio",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="music",
+                stage="audio",
+                kind="music",
+                path=str(music_path),
+                start_sec=0.5,
+                end_sec=2.5,
+                duration_sec=2.0,
+                meta={
+                    "gain_db": -2.0,
+                    "asset_duration_frames": 90,
+                    "fade_in_frames": 15,
+                    "fade_out_frames": 15,
+                    "volume_keyframes": [
+                        {"frame_offset": 0, "db": 0.0},
+                        {"frame_offset": 30, "db": -12.0},
+                    ],
+                },
+            ),
+            AssetEntry(
+                asset_id="whoosh",
+                stage="audio",
+                kind="sfx",
+                path=str(sfx_path),
+                start_sec=1.0,
+                end_sec=2.0,
+                duration_sec=1.0,
+                meta={
+                    "gain_db": -10.0,
+                    "asset_duration_frames": 60,
+                },
+            ),
+            AssetEntry(
+                asset_id="click",
+                stage="audio",
+                kind="audio",
+                path=str(click_path),
+                start_sec=2.5,
+                end_sec=3.0,
+                duration_sec=0.5,
+                meta={"gain_db": -6.0},
+            ),
+        ],
+        meta={"dialogue_gain_db": -9.0, "target_lufs": -16.0},
+    )
+    captions_path = _write_manifest(tmp_path, "captions.json", captions)
+    audio_path = _write_manifest(tmp_path, "audio.json", audio)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={
+            "captions": str(captions_path),
+            "audio": str(audio_path),
+        },
+    )
+    output = tmp_path / "with_audio.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    report = validate_kdenlive_file(output)
+    assert report["ok"] is True
+    assert report["audio_tracks"] == 3
+    assert report["video_tracks"] == 1
+    assert report["audio_clips"] == 5
+    assert report["subtitle_file"] == ass.resolve().as_posix()
+
+    root = ET.parse(output).getroot()
+    _a1_playlist, a1_entry = _entry_for_resource(root, "source.mp4")
+    a1_tractor = _tractor_for_playlist(
+        root,
+        _a1_playlist,
+    )
+    assert _xml_property(a1_tractor, "kdenlive:audio_track") == "1"
+    a1_gain_filters = [
+        props
+        for props in _filter_props(a1_tractor)
+        if props.get("mlt_service") == "volume"
+        and props.get("level") == "-9.00"
+    ]
+    assert len(a1_gain_filters) == 1
+    assert a1_gain_filters[0].get("disable") == "0"
+    assert a1_gain_filters[0].get("window") == "75"
+    assert a1_entry is not None
+
+    music_playlist, music_entry = _entry_for_resource(
+        root,
+        "music.wav",
+    )
+    sfx_playlist, sfx_entry = _entry_for_resource(
+        root,
+        "whoosh.wav",
+    )
+    click_playlist, _click_entry = _entry_for_resource(
+        root,
+        "click.wav",
+    )
+    assert music_playlist != sfx_playlist
+    assert click_playlist == sfx_playlist
+
+    music_volume = [
+        props
+        for props in _filter_props(music_entry)
+        if props.get("mlt_service") == "volume"
+        and props.get("kdenlive_id") == "volume"
+    ]
+    assert len(music_volume) == 1
+    music_levels = [
+        float(part.rsplit("=", 1)[1])
+        for part in music_volume[0]["level"].split(";")
+    ]
+    assert music_levels == [-2.0, -14.0]
+
+    sfx_volume = [
+        props
+        for props in _filter_props(sfx_entry)
+        if props.get("mlt_service") == "volume"
+        and props.get("kdenlive_id") == "volume"
+    ]
+    assert len(sfx_volume) == 1
+    assert sfx_volume[0]["level"] == "-10.00"
+    assert sfx_volume[0]["window"] == "75"
+    assert sfx_volume[0]["max_gain"] == "24dB"
+    assert sfx_volume[0]["channel_mask"] == "-1"
+
+
+def test_dialogue_gain_only_manifest_clamped_and_legacy_meta(
+    tmp_path: Path,
+) -> None:
+    legacy = StageManifest.model_validate(
+        {
+            "stage": "audio",
+            "base_video": "/tmp/source.mp4",
+            "assets": [],
+            "created_at_utc": "2026-12-10T00:00:00Z",
+        }
+    )
+    assert legacy.meta == {}
+
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    audio = _manifest(
+        stage="audio",
+        base_video=str(source),
+        assets=[],
+        meta={"dialogue_gain_db": 30.0},
+    )
+    audio_path = _write_manifest(tmp_path, "audio.json", audio)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={"audio": str(audio_path)},
+    )
+    output = tmp_path / "dialogue_only.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    report = validate_kdenlive_file(output)
+    assert report["ok"] is True
+    assert report["audio_tracks"] == 1
+    assert report["audio_clips"] == 2
+
+    root = ET.parse(output).getroot()
+    a1_playlist, _entry = _entry_for_resource(root, "source.mp4")
+    a1_tractor = _tractor_for_playlist(root, a1_playlist)
+    levels = [
+        props.get("level")
+        for props in _filter_props(a1_tractor)
+        if props.get("mlt_service") == "volume"
+    ]
+    assert "18.00" in levels
 
 
 def test_public_envelope_api() -> None:

@@ -1,0 +1,196 @@
+"""Command line interface for vf-audio."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+from .mcp_server import (
+    audio_apply_impl,
+    audio_health_impl,
+    audio_render_impl,
+    audio_search_impl,
+    audio_suggest_cues_impl,
+)
+
+
+def _print(payload: dict[str, Any]) -> int:
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if payload.get("ok") else 1
+
+
+def _read_items(raw: str) -> list[dict[str, Any]]:
+    if not raw:
+        return []
+    path = Path(raw).expanduser()
+    if path.is_file():
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    else:
+        payload = json.loads(raw)
+    if not isinstance(payload, list):
+        raise ValueError("items must be a JSON list")
+    return payload
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="vf-audio")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("health")
+
+    cues_parser = subparsers.add_parser("suggest-cues")
+    cues_parser.add_argument("--job-state", default="")
+    cues_parser.add_argument("--video", default="")
+    cues_parser.add_argument("--transcript", default="")
+    cues_parser.add_argument("--max-sfx", type=int, default=10)
+    cues_parser.add_argument("--min-gap", type=float, default=6.0)
+
+    search_parser = subparsers.add_parser("search")
+    search_parser.add_argument("--query", required=True)
+    search_parser.add_argument("--output-dir", required=True)
+    search_parser.add_argument(
+        "--kind",
+        choices=("music", "sfx"),
+        default="music",
+    )
+    search_parser.add_argument("--limit", type=int, default=5)
+    search_parser.add_argument("--local-audio-dir", default="")
+    search_parser.add_argument(
+        "--prefer-local",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+    search_parser.add_argument(
+        "--allow-attribution",
+        action="store_true",
+    )
+    search_parser.add_argument("--providers", default="")
+
+    apply_parser = subparsers.add_parser("apply")
+    apply_parser.add_argument("--output-dir", required=True)
+    apply_parser.add_argument(
+        "--music",
+        default="",
+        help="JSON file or literal list of music placements",
+    )
+    apply_parser.add_argument(
+        "--sfx",
+        default="",
+        help="JSON file or literal list of SFX placements",
+    )
+    apply_parser.add_argument("--job-state", default="")
+    apply_parser.add_argument("--video", default="")
+    apply_parser.add_argument("--transcript", default="")
+    apply_parser.add_argument(
+        "--normalize-dialogue",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+    apply_parser.add_argument(
+        "--target-lufs",
+        type=float,
+        default=-16.0,
+    )
+    apply_parser.add_argument(
+        "--gain-override",
+        type=float,
+        default=None,
+    )
+    apply_parser.add_argument(
+        "--review",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        dest="generate_review_html",
+    )
+    apply_parser.add_argument("--project-name", default="")
+
+    render_parser = subparsers.add_parser("render")
+    render_parser.add_argument("kdenlive_path")
+    render_parser.add_argument("output_mp4", nargs="?", default="")
+    render_parser.add_argument(
+        "--mode",
+        choices=("preview", "final"),
+        default="final",
+    )
+    render_parser.add_argument("--cpu", action="store_true")
+    render_parser.add_argument(
+        "--no-auto-suffix",
+        action="store_true",
+    )
+
+    args = parser.parse_args(argv)
+    if args.command == "health":
+        return _print(audio_health_impl(""))
+    if args.command == "suggest-cues":
+        return _print(
+            audio_suggest_cues_impl(
+                job_state_path=args.job_state,
+                video_path=args.video,
+                transcript_path=args.transcript,
+                max_sfx=args.max_sfx,
+                min_sfx_gap_sec=args.min_gap,
+            )
+        )
+    if args.command == "search":
+        providers = [
+            item.strip()
+            for item in args.providers.split(",")
+            if item.strip()
+        ]
+        return _print(
+            audio_search_impl(
+                query=args.query,
+                output_dir=args.output_dir,
+                kind=args.kind,
+                limit=args.limit,
+                local_audio_dir=args.local_audio_dir,
+                prefer_local=args.prefer_local,
+                allow_attribution=args.allow_attribution,
+                providers=providers or None,
+            )
+        )
+    if args.command == "apply":
+        try:
+            music = _read_items(args.music)
+            sfx = _read_items(args.sfx)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return _print(
+                {
+                    "ok": False,
+                    "error_code": "validation_error",
+                    "message": str(exc),
+                    "fix_hint": "Use um arquivo JSON com uma lista.",
+                }
+            )
+        return _print(
+            audio_apply_impl(
+                output_dir=args.output_dir,
+                job_state_path=args.job_state,
+                video_path=args.video,
+                transcript_path=args.transcript,
+                music=music,
+                sfx=sfx,
+                normalize_dialogue=args.normalize_dialogue,
+                dialogue_target_lufs=args.target_lufs,
+                dialogue_gain_db_override=args.gain_override,
+                generate_review_html=args.generate_review_html,
+                project_name=args.project_name,
+            )
+        )
+    if args.command == "render":
+        return _print(
+            audio_render_impl(
+                kdenlive_path=args.kdenlive_path,
+                output_mp4_path=args.output_mp4,
+                mode=args.mode,
+                use_nvenc=not args.cpu,
+                auto_suffix_if_locked=not args.no_auto_suffix,
+            )
+        )
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

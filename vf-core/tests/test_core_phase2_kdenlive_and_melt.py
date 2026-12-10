@@ -8,7 +8,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
+from vf_core.audio import measure_loudness
 from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
 from vf_core.kdenlive import (
     KdenliveAsset,
@@ -750,3 +752,221 @@ def test_render_real_melt_with_image_and_subtitles(
         > 20
     )
     assert float(changed.mean()) > 0.002
+
+
+def _spec_with_audio_clip(
+    spec: KdenliveProjectSpec,
+    *,
+    clip_gain_db: float,
+    clear_keyframes: bool = False,
+) -> KdenliveProjectSpec:
+    audio_track = spec.tracks[1]
+    clip = audio_track.clips[0]
+    update: dict[str, object] = {"gain_db": clip_gain_db}
+    if clear_keyframes:
+        update["volume_keyframes"] = []
+    new_clip = clip.model_copy(update=update)
+    new_track = audio_track.model_copy(update={"clips": [new_clip]})
+    tracks = list(spec.tracks)
+    tracks[1] = new_track
+    return spec.model_copy(update={"tracks": tracks})
+
+
+def test_clip_gain_db_sums_into_volume_keyframes(
+    tmp_path: Path,
+) -> None:
+    spec, _ass = _rich_spec(tmp_path)
+    output = tmp_path / "clip_gain_keyframes.kdenlive"
+    compile_kdenlive_project(
+        _spec_with_audio_clip(spec, clip_gain_db=-6.0),
+        output,
+    )
+    root = ET.parse(output).getroot()
+    playlist0 = root.find("playlist[@id='playlist0']")
+    assert playlist0 is not None
+    entry = playlist0.find("entry")
+    assert entry is not None
+    volume_filters = [
+        item
+        for item in entry.findall("filter")
+        if _property(item, "mlt_service") == "volume"
+        and _property(item, "kdenlive_id") == "volume"
+    ]
+    assert len(volume_filters) == 1
+    assert _property(volume_filters[0], "level") == (
+        "00:00:30.000=-6;00:00:31.000=-12"
+    )
+
+    tractor1 = root.find("tractor[@id='tractor1']")
+    assert tractor1 is not None
+    tractor_volume = [
+        item
+        for item in tractor1.findall("filter")
+        if _property(item, "mlt_service") == "volume"
+        and _property(item, "level") == "-6.00"
+    ]
+    assert tractor_volume == []
+
+
+def test_clip_gain_db_without_keyframes_emits_constant_volume(
+    tmp_path: Path,
+) -> None:
+    spec, _ass = _rich_spec(tmp_path)
+    output = tmp_path / "clip_gain_constant.kdenlive"
+    compile_kdenlive_project(
+        _spec_with_audio_clip(
+            spec,
+            clip_gain_db=-3.5,
+            clear_keyframes=True,
+        ),
+        output,
+    )
+    root = ET.parse(output).getroot()
+    playlist0 = root.find("playlist[@id='playlist0']")
+    assert playlist0 is not None
+    entry = playlist0.find("entry")
+    assert entry is not None
+    volume_filters = [
+        item
+        for item in entry.findall("filter")
+        if _property(item, "mlt_service") == "volume"
+        and _property(item, "kdenlive_id") == "volume"
+    ]
+    assert len(volume_filters) == 1
+    volume_filter = volume_filters[0]
+    assert _property(volume_filter, "level") == "-3.50"
+    assert _property(volume_filter, "window") == "75"
+    assert _property(volume_filter, "max_gain") == "24dB"
+    assert _property(volume_filter, "channel_mask") == "-1"
+
+
+def test_gain_db_bounds_are_validated() -> None:
+    with pytest.raises(ValidationError):
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=0,
+            source_in_frame=0,
+            duration_frames=30,
+            gain_db=25.0,
+        )
+    with pytest.raises(ValidationError):
+        KdenliveTrackSpec(
+            name="A1",
+            kind="audio",
+            gain_db=-61.0,
+        )
+
+
+def _gain_render_spec(
+    base: Path,
+    *,
+    track_gain_db: float,
+) -> KdenliveProjectSpec:
+    return KdenliveProjectSpec(
+        profile=_profile(1280, 720, 30),
+        assets=[
+            KdenliveAsset(
+                asset_id="base",
+                path=str(base),
+                kind="video",
+                duration_frames=120,
+                width=1280,
+                height=720,
+                fps_num=30,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(
+                name="A1",
+                kind="audio",
+                gain_db=track_gain_db,
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="base",
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=120,
+                    )
+                ],
+            ),
+            KdenliveTrackSpec(
+                name="V1",
+                kind="video",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="base",
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=120,
+                    )
+                ],
+            ),
+        ],
+    )
+
+
+def test_track_gain_db_attenuates_rendered_audio(
+    tmp_path: Path,
+) -> None:
+    if find_melt() is None:
+        pytest.skip(
+            "melt executable not found; set VF_MELT_PATH or install "
+            "Kdenlive to run the track gain render test"
+        )
+    base = _make_real_mp4(tmp_path / "gain_base.mp4")
+
+    loud_project = tmp_path / "gain_0db.kdenlive"
+    compile_kdenlive_project(
+        _gain_render_spec(base, track_gain_db=0.0),
+        loud_project,
+    )
+    loud_root = ET.parse(loud_project).getroot()
+    loud_tractor = loud_root.find("tractor[@id='tractor1']")
+    assert loud_tractor is not None
+    assert [
+        item
+        for item in loud_tractor.findall("filter")
+        if _property(item, "level") == "-12.00"
+    ] == []
+
+    quiet_project = tmp_path / "gain_m12db.kdenlive"
+    compile_kdenlive_project(
+        _gain_render_spec(base, track_gain_db=-12.0),
+        quiet_project,
+    )
+    quiet_root = ET.parse(quiet_project).getroot()
+    quiet_tractor = quiet_root.find("tractor[@id='tractor1']")
+    assert quiet_tractor is not None
+    gain_filters = [
+        item
+        for item in quiet_tractor.findall("filter")
+        if _property(item, "mlt_service") == "volume"
+        and _property(item, "level") == "-12.00"
+    ]
+    assert len(gain_filters) == 1
+    assert _property(gain_filters[0], "disable") == "0"
+    assert _property(gain_filters[0], "window") == "75"
+    assert _property(gain_filters[0], "max_gain") == "24dB"
+    assert _property(gain_filters[0], "channel_mask") == "-1"
+
+    loud_render = render_kdenlive_mp4(
+        loud_project,
+        tmp_path / "gain_0db.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    quiet_render = render_kdenlive_mp4(
+        quiet_project,
+        tmp_path / "gain_m12db.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    loud_lufs, _loud_tp = measure_loudness(
+        Path(loud_render.output_path)
+    )
+    quiet_lufs, _quiet_tp = measure_loudness(
+        Path(quiet_render.output_path)
+    )
+    delta_db = quiet_lufs - loud_lufs
+    assert -14.0 <= delta_db <= -10.0

@@ -1,0 +1,505 @@
+"""Kdenlive-first audio pipeline: dialogue gain, ducking and SFX."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import ValidationError
+from vf_core.contracts import (
+    AssetEntry,
+    EditedTranscript,
+    JobState,
+    ReviewItem,
+    StageManifest,
+    read_json_model,
+    write_json_atomic,
+)
+from vf_core.envelope import (
+    BaseTimeline,
+    base_timeline_from_video,
+    compile_envelope_kdenlive,
+    upsert_stage_manifest,
+)
+from vf_core.kdenlive import KdenliveProfile
+from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
+from vf_core.review import build_review_html
+from vf_core.transcript import resolve_transcript
+
+from .dialogue import measure_dialogue_gain_db
+from .ducking import (
+    build_ducking_keyframes,
+    build_looped_music_segments,
+    build_speech_intervals,
+)
+from .models import (
+    AudioApplyResult,
+    MusicPlacement,
+    SfxPlacement,
+)
+from .providers import prepare_audio_wav
+
+
+def _resolve_path(base: Path, raw: str) -> Path:
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() else base / path
+
+
+def _frames(seconds: float, profile: KdenliveProfile) -> int:
+    return max(
+        0,
+        int(round(seconds * profile.fps_num / profile.fps_den)),
+    )
+
+
+def _asset_frames(duration_sec: float, profile: KdenliveProfile) -> int:
+    return max(1, _frames(duration_sec, profile))
+
+
+def _unique_id(raw: str, used: set[str]) -> str:
+    candidate = raw
+    index = 2
+    while candidate in used:
+        candidate = f"{raw}_{index}"
+        index += 1
+    used.add(candidate)
+    return candidate
+
+
+def _segment_id(asset_id: str, index: int, total: int) -> str:
+    if total == 1:
+        return asset_id
+    return f"{asset_id}_s{index + 1}"[:64]
+
+
+def _prepare_job_copy(job_path: Path, output_dir: Path) -> Path:
+    if job_path.parent.resolve() == output_dir.resolve():
+        return job_path
+    job = read_json_model(job_path, JobState)
+    update: dict[str, str] = {}
+    for field in (
+        "source_video",
+        "base_video",
+        "base_timeline_path",
+        "edited_transcript_path",
+    ):
+        value = getattr(job, field)
+        if value:
+            update[field] = str(
+                _resolve_path(job_path.parent, value).resolve()
+            )
+    copied = job.model_copy(update=update)
+    target = output_dir / job_path.name
+    write_json_atomic(target, copied)
+    return target
+
+
+def _load_transcript(
+    job: JobState,
+    job_path: Path,
+    transcript_path: Path | None,
+) -> EditedTranscript:
+    raw = (
+        str(transcript_path)
+        if transcript_path is not None
+        else job.edited_transcript_path
+    )
+    if not raw:
+        raise FileNotFoundError("transcript_not_found")
+    path = _resolve_path(job_path.parent, raw)
+    if not path.is_file():
+        raise FileNotFoundError("transcript_not_found")
+    try:
+        return read_json_model(path, EditedTranscript)
+    except (ValidationError, ValueError) as exc:
+        raise ValueError("invalid_transcript_schema") from exc
+
+
+def _load_base_timeline(job: JobState, job_path: Path) -> BaseTimeline:
+    if job.base_timeline_path:
+        return read_json_model(
+            _resolve_path(job_path.parent, job.base_timeline_path),
+            BaseTimeline,
+        )
+    source = _resolve_path(
+        job_path.parent,
+        job.base_video or job.source_video,
+    )
+    return base_timeline_from_video(source)
+
+
+def _standalone_job(
+    output_dir: Path,
+    video_path: Path,
+    transcript_path: Path | None,
+) -> tuple[JobState, Path, EditedTranscript]:
+    base = base_timeline_from_video(video_path)
+    base_path = output_dir / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    transcript, resolved = resolve_transcript(
+        video_path,
+        transcript_path=transcript_path,
+        work_dir=output_dir / "work",
+    )
+    job = JobState(
+        job_id=output_dir.name or "audio",
+        project_dir=str(output_dir),
+        source_video=str(video_path.expanduser().resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(resolved),
+        completed_stages=[],
+        manifests={},
+    )
+    job_path = output_dir / "job_state.json"
+    write_json_atomic(job_path, job)
+    return job, job_path, transcript
+
+
+def _project_stem(job: JobState, project_name: str) -> str:
+    if project_name:
+        name = project_name
+        if name.endswith(".kdenlive"):
+            name = name[: -len(".kdenlive")]
+        return name
+    return f"{Path(job.source_video).stem}_audio"
+
+
+def _resolve_local(placement_path: str, output: Path) -> Path:
+    local = Path(placement_path).expanduser()
+    if not local.is_absolute():
+        local = output / local
+    if not local.is_file():
+        raise FileNotFoundError("audio_asset_missing")
+    return local.resolve()
+
+
+def _prepare_music_file(local: Path, dest: Path) -> tuple[Path, Any]:
+    try:
+        return prepare_audio_wav(local, dest, target_lufs=-16.0)
+    except ValueError:
+        return prepare_audio_wav(local, dest)
+
+
+def apply_audio_project(
+    *,
+    output_dir: Path,
+    job_state_path: Path | None = None,
+    video_path: Path | None = None,
+    transcript_path: Path | None = None,
+    music: Sequence[MusicPlacement | dict[str, Any]] = (),
+    sfx: Sequence[SfxPlacement | dict[str, Any]] = (),
+    normalize_dialogue: bool = True,
+    dialogue_target_lufs: float = -16.0,
+    dialogue_gain_db_override: float | None = None,
+    generate_review_html: bool = True,
+    project_name: str = "",
+) -> AudioApplyResult:
+    """Apply dialogue gain, ducked music and SFX to a Kdenlive envelope."""
+    if job_state_path is None and video_path is None:
+        raise ValueError("missing_audio_input")
+    parsed_music = [
+        item
+        if isinstance(item, MusicPlacement)
+        else MusicPlacement.model_validate(item)
+        for item in music
+    ]
+    parsed_sfx = [
+        item
+        if isinstance(item, SfxPlacement)
+        else SfxPlacement.model_validate(item)
+        for item in sfx
+    ]
+    if (
+        not parsed_music
+        and not parsed_sfx
+        and not normalize_dialogue
+        and dialogue_gain_db_override is None
+    ):
+        raise ValueError("empty_audio_plan")
+    output = Path(output_dir)
+    resolved_music = [
+        (placement, _resolve_local(placement.local_path, output))
+        for placement in parsed_music
+    ]
+    resolved_sfx = [
+        (placement, _resolve_local(placement.local_path, output))
+        for placement in parsed_sfx
+    ]
+    output.mkdir(parents=True, exist_ok=True)
+
+    transcript: EditedTranscript
+    if job_state_path is not None:
+        job_path = _prepare_job_copy(Path(job_state_path), output)
+        job = read_json_model(job_path, JobState)
+        transcript = _load_transcript(
+            job,
+            job_path,
+            Path(transcript_path) if transcript_path else None,
+        )
+    else:
+        video = Path(str(video_path)).expanduser().resolve()
+        job, job_path, transcript = _standalone_job(
+            output,
+            video,
+            Path(transcript_path) if transcript_path else None,
+        )
+    base = _load_base_timeline(job, job_path)
+    profile = base.profile
+    edited_duration = float(transcript.edited_duration_sec)
+    if edited_duration <= 0:
+        edited_duration = float(base.edited_duration_sec)
+
+    measured_lufs: float | None = None
+    if dialogue_gain_db_override is not None:
+        dialogue_gain_db = float(dialogue_gain_db_override)
+    elif normalize_dialogue:
+        info = measure_dialogue_gain_db(
+            base,
+            target_lufs=dialogue_target_lufs,
+        )
+        dialogue_gain_db = float(info.get("dialogue_gain_db") or 0.0)
+        raw_measured = info.get("measured_lufs")
+        measured_lufs = (
+            float(raw_measured) if raw_measured is not None else None
+        )
+    else:
+        dialogue_gain_db = 0.0
+
+    for placement in parsed_sfx:
+        if placement.at_sec >= edited_duration:
+            raise ValueError("sfx_out_of_bounds")
+    for placement in parsed_music:
+        if placement.start_sec >= edited_duration:
+            raise ValueError("music_out_of_bounds")
+
+    speech_intervals = build_speech_intervals(transcript)
+    assets_dir = output / "assets" / "audio"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    entries: list[AssetEntry] = []
+    review_items: list[ReviewItem] = []
+    used_ids: set[str] = set()
+
+    for placement, local in resolved_music:
+        uid = _unique_id(placement.asset_id, used_ids)
+        prepared, probe = _prepare_music_file(
+            local,
+            assets_dir / f"{uid}.wav",
+        )
+        start_sec = float(placement.start_sec)
+        end_sec = (
+            float(placement.end_sec)
+            if placement.end_sec != 0.0
+            else edited_duration
+        )
+        end_sec = min(end_sec, edited_duration)
+        segments = build_looped_music_segments(
+            start_sec,
+            end_sec,
+            float(probe.duration_sec),
+            loop=placement.loop,
+            loop_fade_sec=0.40,
+        )
+        for index, segment in enumerate(segments):
+            seg_start, seg_end, seg_fade_in, seg_fade_out = segment
+            is_first = index == 0
+            is_last = index == len(segments) - 1
+            fade_in_sec = placement.fade_in_sec if is_first else seg_fade_in
+            fade_out_sec = (
+                placement.fade_out_sec if is_last else seg_fade_out
+            )
+            keyframes = build_ducking_keyframes(
+                seg_start,
+                seg_end - seg_start,
+                speech_intervals,
+                fps_num=profile.fps_num,
+                fps_den=profile.fps_den,
+                base_gain_db=placement.base_gain_db,
+                duck_gain_db=placement.duck_gain_db,
+            )
+            entries.append(
+                AssetEntry(
+                    asset_id=_segment_id(uid, index, len(segments)),
+                    stage="audio",
+                    kind="music",
+                    path=str(prepared),
+                    start_sec=seg_start,
+                    end_sec=seg_end,
+                    duration_sec=seg_end - seg_start,
+                    provider=placement.provider,
+                    license=placement.license,
+                    source_url=placement.source_url,
+                    approved=placement.approved,
+                    meta={
+                        "source_in_frame": 0,
+                        "asset_duration_frames": _asset_frames(
+                            float(probe.duration_sec),
+                            profile,
+                        ),
+                        "sample_rate": probe.sample_rate,
+                        "channels": probe.channels,
+                        "fade_in_frames": _frames(fade_in_sec, profile),
+                        "fade_out_frames": _frames(
+                            fade_out_sec,
+                            profile,
+                        ),
+                        "volume_keyframes": keyframes,
+                    },
+                )
+            )
+        review_items.append(
+            ReviewItem(
+                asset_id=uid,
+                kind="audio",
+                local_path=str(prepared),
+                start_sec=start_sec,
+                end_sec=end_sec,
+                spoken_context="",
+                title=placement.title or uid,
+                note=(
+                    f"music base={placement.base_gain_db} "
+                    f"duck={placement.duck_gain_db} loop={placement.loop}"
+                ),
+                license=placement.license,
+                provider=placement.provider,
+            )
+        )
+
+    for placement, local in resolved_sfx:
+        uid = _unique_id(placement.asset_id, used_ids)
+        prepared, probe = prepare_audio_wav(
+            local,
+            assets_dir / f"{uid}.wav",
+        )
+        room = edited_duration - placement.at_sec
+        duration_sec = max(
+            0.05,
+            min(
+                placement.max_duration_sec,
+                float(probe.duration_sec),
+                room,
+            ),
+        )
+        end_sec = placement.at_sec + duration_sec
+        entries.append(
+            AssetEntry(
+                asset_id=uid,
+                stage="audio",
+                kind="sfx",
+                path=str(prepared),
+                start_sec=float(placement.at_sec),
+                end_sec=end_sec,
+                duration_sec=duration_sec,
+                provider=placement.provider,
+                license=placement.license,
+                source_url=placement.source_url,
+                approved=placement.approved,
+                meta={
+                    "source_in_frame": 0,
+                    "asset_duration_frames": _asset_frames(
+                        float(probe.duration_sec),
+                        profile,
+                    ),
+                    "sample_rate": probe.sample_rate,
+                    "channels": probe.channels,
+                    "gain_db": placement.gain_db,
+                    "fade_in_frames": _frames(
+                        placement.fade_in_sec,
+                        profile,
+                    ),
+                    "fade_out_frames": _frames(
+                        placement.fade_out_sec,
+                        profile,
+                    ),
+                },
+            )
+        )
+        review_items.append(
+            ReviewItem(
+                asset_id=uid,
+                kind="audio",
+                local_path=str(prepared),
+                start_sec=float(placement.at_sec),
+                end_sec=end_sec,
+                spoken_context=placement.reason,
+                title=placement.title or uid,
+                note=f"sfx gain={placement.gain_db}",
+                license=placement.license,
+                provider=placement.provider,
+            )
+        )
+
+    stem = _project_stem(job, project_name)
+    kdenlive_path = output / f"{stem}.kdenlive"
+    manifest = StageManifest(
+        stage="audio",
+        base_video=job.base_video or job.source_video,
+        assets=entries,
+        kdenlive_path=str(kdenlive_path.resolve()),
+        created_at_utc=datetime.now(UTC).isoformat(),
+        meta={
+            "dialogue_gain_db": dialogue_gain_db,
+            "measured_lufs": measured_lufs,
+            "target_lufs": dialogue_target_lufs,
+        },
+    )
+    manifest_path = output / "manifests" / "audio.json"
+    upsert_stage_manifest(
+        job_path,
+        manifest,
+        manifest_path,
+        kdenlive_path=kdenlive_path,
+    )
+    compile_envelope_kdenlive(job_path, kdenlive_path)
+
+    review_path: Path | None = None
+    if generate_review_html and review_items:
+        review_path = build_review_html(
+            output,
+            review_items,
+            output_name="review_audio.html",
+            title="vf-audio — Revisão de Áudio",
+        )
+    approved_count = sum(
+        1 for placement in parsed_music if placement.approved
+    ) + sum(1 for placement in parsed_sfx if placement.approved)
+    return AudioApplyResult(
+        output_dir=str(output.resolve()),
+        kdenlive_path=str(kdenlive_path.resolve()),
+        manifest_path=str(manifest_path.resolve()),
+        review_html_path=(
+            str(review_path.resolve()) if review_path is not None else ""
+        ),
+        job_state_path=str(job_path.resolve()),
+        music_count=len(parsed_music),
+        sfx_count=len(parsed_sfx),
+        approved_count=approved_count,
+        dialogue_gain_db=dialogue_gain_db,
+        measured_lufs=measured_lufs,
+    )
+
+
+def render_audio_kdenlive(
+    kdenlive_path: Path,
+    output_mp4_path: Path | None = None,
+    *,
+    mode: Literal["preview", "final"] = "final",
+    use_nvenc: bool = True,
+    auto_suffix_if_locked: bool = True,
+) -> MeltRenderResult:
+    """Render an audio .kdenlive to MP4 explicitly through melt."""
+    project = Path(kdenlive_path)
+    output = (
+        Path(output_mp4_path)
+        if output_mp4_path is not None
+        else project.with_suffix(".mp4")
+    )
+    return render_kdenlive_mp4(
+        project,
+        output,
+        mode=mode,
+        use_nvenc=use_nvenc,
+        auto_suffix_if_locked=auto_suffix_if_locked,
+    )

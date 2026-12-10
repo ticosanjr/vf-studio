@@ -25,6 +25,7 @@ def _fake_workspace(tmp_path: Path) -> Path:
         ("vf-cut", "vf-cut/AGENTS.md"),
         ("vf-captions", "vf-captions/AGENTS.md"),
         ("vf-broll", "vf-broll/AGENTS.md"),
+        ("vf-audio", "vf-audio/AGENTS.md"),
     ):
         project = root / name
         project.mkdir()
@@ -34,6 +35,13 @@ def _fake_workspace(tmp_path: Path) -> Path:
             f"# {name} guide\n",
             encoding="utf-8",
         )
+    recipe_path = root / "recipes" / "teste_completo.md"
+    recipe_path.parent.mkdir(parents=True, exist_ok=True)
+    recipe_path.write_text(
+        "# teste completo\n\n"
+        "vf-cut vf-captions vf-broll vf-audio\n",
+        encoding="utf-8",
+    )
     return root
 
 
@@ -47,10 +55,11 @@ def test_registry_has_all_packages_and_mcps() -> None:
         "vf-cut",
         "vf-captions",
         "vf-broll",
+        "vf-audio",
     }
     assert {
         mcp["name"] for mcp in registry["mcps"]
-    } == {"vf-cut", "vf-captions", "vf-broll"}
+    } == {"vf-cut", "vf-captions", "vf-broll", "vf-audio"}
     extras = {
         package["name"]: package["extras"]
         for package in registry["packages"]
@@ -59,6 +68,17 @@ def test_registry_has_all_packages_and_mcps() -> None:
     assert extras["vf-cut"] == ["align"]
     assert extras["vf-captions"] == ["asr"]
     assert extras["vf-broll"] == []
+    assert extras["vf-audio"] == []
+    assert registry["recipes"] == [
+        {
+            "name": "teste-completo",
+            "source": "recipes/teste_completo.md",
+            "description": (
+                "Executa teste completo de todos os MCPs instalados "
+                "sobre o video na pasta raiz"
+            ),
+        }
+    ]
 
 
 def test_sync_and_health_commands_cover_all_packages() -> None:
@@ -82,15 +102,20 @@ def test_sync_and_health_commands_cover_all_packages() -> None:
         for command in commands
         if command[1] == "run" and command[-1] == "health"
     ]
-    assert len(sync_commands) == 4
-    assert len(health_commands) == 4
+    assert len(sync_commands) == 5
+    assert len(health_commands) == 5
     assert sync_commands[0][-1] == "asr"
     assert "align" in sync_commands[1]
     assert sync_commands[2][-1] == "asr"
     assert "--extra" not in sync_commands[3]
-    assert {"vf-core", "vf-cut", "vf-captions", "vf-broll"} == {
-        command[-2] for command in health_commands
-    }
+    assert "--extra" not in sync_commands[4]
+    assert {
+        "vf-core",
+        "vf-cut",
+        "vf-captions",
+        "vf-broll",
+        "vf-audio",
+    } == {command[-2] for command in health_commands}
 
 
 def test_register_mcps_preserves_vf_cut_and_builds_guides(
@@ -123,7 +148,11 @@ def test_register_mcps_preserves_vf_cut_and_builds_guides(
         "vf-cut",
         "vf-captions",
         "vf-broll",
+        "vf-audio",
     }
+    assert [recipe["name"] for recipe in summary["recipes"]] == [
+        "teste-completo"
+    ]
     payload = json.loads(
         (target / "opencode.json").read_text(encoding="utf-8-sig")
     )
@@ -138,8 +167,16 @@ def test_register_mcps_preserves_vf_cut_and_builds_guides(
     assert broll["enabled"] is True
     assert str(workspace / "vf-broll") in broll["command"]
     assert broll["environment"]["PYTHONUTF8"] == "1"
+    audio = payload["mcp"]["vf-audio"]
+    assert audio["type"] == "local"
+    assert audio["enabled"] is True
+    assert str(workspace / "vf-audio") in audio["command"]
+    assert audio["environment"]["PYTHONUTF8"] == "1"
     assert entry["environment"]["PYTHONUTF8"] == "1"
     assert (target / "AGENTS.md").is_file()
+    agents_text = (target / "AGENTS.md").read_text(encoding="utf-8")
+    assert "/teste-completo" in agents_text
+    assert "MCP_GUIDES/teste-completo.md" in agents_text
     assert (target / "MCP_GUIDES" / "vf-cut-AGENTS.md").is_file()
     assert (
         target / "MCP_GUIDES" / "vf-captions-AGENTS.md"
@@ -147,6 +184,19 @@ def test_register_mcps_preserves_vf_cut_and_builds_guides(
     assert (
         target / "MCP_GUIDES" / "vf-broll-AGENTS.md"
     ).is_file()
+    assert (
+        target / "MCP_GUIDES" / "vf-audio-AGENTS.md"
+    ).is_file()
+    recipe_guide = target / "MCP_GUIDES" / "teste-completo.md"
+    assert recipe_guide.is_file()
+    assert "vf-audio" in recipe_guide.read_text(encoding="utf-8")
+    recipe_command = (
+        target / ".opencode" / "commands" / "teste-completo.md"
+    )
+    assert recipe_command.is_file()
+    command_text = recipe_command.read_text(encoding="utf-8")
+    assert command_text.startswith("---\ndescription: ")
+    assert "teste completo de todos os MCPs instalados" in command_text
     assert not (target / "opencode.json").read_bytes().startswith(
         b"\xef\xbb\xbf"
     )
@@ -176,6 +226,22 @@ def test_quick_test_and_dry_run_install(
         workspace / "TesteRapido" / "opencode.json"
     ).is_file()
     assert (workspace / "TesteRapido" / "LEIA-ME.txt").is_file()
+    assert "/teste-completo" in (
+        workspace / "TesteRapido" / "LEIA-ME.txt"
+    ).read_text(encoding="utf-8")
+    assert (
+        workspace
+        / "TesteRapido"
+        / "MCP_GUIDES"
+        / "teste-completo.md"
+    ).is_file()
+    assert (
+        workspace
+        / "TesteRapido"
+        / ".opencode"
+        / "commands"
+        / "teste-completo.md"
+    ).is_file()
 
     commands: list[list[str]] = []
 
@@ -193,8 +259,8 @@ def test_quick_test_and_dry_run_install(
         quick_test=False,
     )
     assert result["ok"] is True
-    assert len(result["synced"]) == 4
-    assert len(result["health"]) == 4
+    assert len(result["synced"]) == 5
+    assert len(result["health"]) == 5
 
 
 def test_register_mcps_refuses_global_config(
@@ -235,6 +301,8 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-cut-mcp.exe",
         "taskkill /f /im vf-captions-mcp.exe",
         "taskkill /f /im vf-broll-mcp.exe",
+        "taskkill /f /im vf-audio-mcp.exe",
+        "vf-studio v1.5.0",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -258,6 +326,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         ("vf-cut", "v4.4.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-captions", "v1.0.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-broll", "v1.0.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-audio", "v1.0.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
     ):
         install_wrapper = (
             REPO_ROOT / package / f"instalar_{package.replace('-', '_')}.bat"
@@ -273,3 +342,55 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
+    assert "vf-studio v1.5.0" in preparer
+
+
+def test_register_recipes_preserve_custom_agents_and_commands(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    workspace = _fake_workspace(tmp_path)
+    target = tmp_path / "project"
+    target.mkdir()
+    custom_agents = "# meu guia customizado\n"
+    (target / "AGENTS.md").write_text(custom_agents, encoding="utf-8")
+    other_command = target / ".opencode" / "commands" / "meu-comando.md"
+    other_command.parent.mkdir(parents=True)
+    other_command.write_text("# comando do usuário\n", encoding="utf-8")
+
+    summary = vf_studio_setup.register_mcps(
+        target,
+        root=workspace,
+        create=True,
+    )
+    assert summary["ok"] is True
+    assert summary["agents_md"] is None
+    assert (target / "AGENTS.md").read_text(encoding="utf-8") == (
+        custom_agents
+    )
+    assert other_command.read_text(encoding="utf-8") == (
+        "# comando do usuário\n"
+    )
+    assert (
+        target / "MCP_GUIDES" / "teste-completo.md"
+    ).is_file()
+    assert (
+        target / ".opencode" / "commands" / "teste-completo.md"
+    ).is_file()
+
+
+def test_recipe_covers_every_registered_mcp() -> None:
+    registry = vf_studio_setup.load_registry(REPO_ROOT)
+    recipe_text = (
+        REPO_ROOT / "recipes" / "teste_completo.md"
+    ).read_text(encoding="utf-8")
+    for mcp in registry["mcps"]:
+        assert mcp["name"] in recipe_text
+        prefix = mcp["name"].removeprefix("vf-")
+        assert f"{prefix}_health" in recipe_text
+    assert "/teste-completo" in recipe_text
+    assert "teste_completo_out" in recipe_text

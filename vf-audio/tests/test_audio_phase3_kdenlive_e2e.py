@@ -1,0 +1,594 @@
+from __future__ import annotations
+
+import math
+import subprocess
+import xml.etree.ElementTree as ET
+from datetime import UTC, datetime
+from pathlib import Path
+
+import numpy as np
+import pytest
+from vf_core.contracts import (
+    AssetEntry,
+    EditedSentence,
+    EditedTranscript,
+    EditedWord,
+    JobState,
+    StageManifest,
+    read_json_model,
+    write_json_atomic,
+)
+from vf_core.envelope import BaseTimeline
+from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+from vf_core.kdenlive import (
+    KdenliveAsset,
+    KdenliveClipItem,
+    KdenliveProfile,
+    KdenliveTrackSpec,
+    validate_kdenlive_file,
+)
+from vf_core.melt import find_melt
+
+from vf_audio.pipeline import apply_audio_project, render_audio_kdenlive
+
+WIDTH = 1280
+HEIGHT = 720
+FPS = 30
+
+
+def _make_video(
+    path: Path,
+    *,
+    seconds: float = 6.0,
+    speech: bool = True,
+) -> Path:
+    ffmpeg = find_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if speech:
+        audio_input = [
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate=48000:duration={seconds}",
+        ]
+        audio_filter = [
+            "-af",
+            "volume=-7dB,volume=enable='between(t,2,4)':eval=frame",
+        ]
+    else:
+        audio_input = [
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=channel_layout=mono:sample_rate=48000",
+        ]
+        audio_filter = []
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=blue:s={WIDTH}x{HEIGHT}:d={seconds}:r={FPS}",
+            *audio_input,
+            *audio_filter,
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="audio_e2e_video",
+    )
+    return path
+
+
+def _make_tone_wav(
+    path: Path,
+    *,
+    seconds: float,
+    freq: int,
+) -> Path:
+    ffmpeg = find_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={freq}:sample_rate=44100:duration={seconds}",
+            "-ac",
+            "1",
+            "-ar",
+            "44100",
+            "-c:a",
+            "pcm_s16le",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="audio_e2e_tone",
+    )
+    return path
+
+
+def _transcript(video: Path) -> EditedTranscript:
+    words = [
+        EditedWord(
+            word="fala",
+            edited_start_sec=2.0,
+            edited_end_sec=3.0,
+            source_start_sec=2.0,
+            source_end_sec=3.0,
+        ),
+        EditedWord(
+            word="simulada",
+            edited_start_sec=3.0,
+            edited_end_sec=4.0,
+            source_start_sec=3.0,
+            source_end_sec=4.0,
+        ),
+    ]
+    return EditedTranscript(
+        source_video=str(video.resolve()),
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=6.0,
+        sentences=[
+            EditedSentence(
+                id=0,
+                edited_start_sec=2.0,
+                edited_end_sec=4.0,
+                source_start_sec=2.0,
+                source_end_sec=4.0,
+                text="fala simulada",
+                words=words,
+            )
+        ],
+    )
+
+
+def _write_ass(path: Path) -> Path:
+    path.write_text(
+        "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                f"PlayResX: {WIDTH}",
+                f"PlayResY: {HEIGHT}",
+                "",
+                "[Kdenlive Extradata]",
+                "MaxLayer: 0",
+                "DefaultStyles: Test",
+                "",
+                "[V4+ Styles]",
+                (
+                    "Format: Name, Fontname, Fontsize, PrimaryColour, "
+                    "SecondaryColour, OutlineColour, BackColour, Bold, "
+                    "Italic, Underline, StrikeOut, ScaleX, ScaleY, "
+                    "Spacing, Angle, BorderStyle, Outline, Shadow, "
+                    "Alignment, MarginL, MarginR, MarginV, Encoding"
+                ),
+                (
+                    "Style: Test,Arial,52,&H00FFFFFF,&H00FFFFFF,"
+                    "&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,"
+                    "3,1,2,40,40,40,1"
+                ),
+                "",
+                "[Events]",
+                (
+                    "Format: Layer, Start, End, Style, Name, MarginL, "
+                    "MarginR, MarginV, Effect, Text"
+                ),
+                (
+                    "Dialogue: 0,0:00:02.00,0:00:04.00,Test,,0,0,0,,"
+                    "FALA SIMULADA"
+                ),
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _job(
+    tmp_path: Path,
+    video: Path,
+    *,
+    with_layers: bool,
+) -> tuple[Path, Path]:
+    work = tmp_path / "job"
+    work.mkdir(parents=True, exist_ok=True)
+    frames = 180
+    clip = KdenliveClipItem(
+        asset_id="source",
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=frames,
+        av_group_key="cut-1",
+    )
+    base = BaseTimeline(
+        source_video=str(video.resolve()),
+        edited_duration_sec=6.0,
+        profile=KdenliveProfile(
+            width=WIDTH,
+            height=HEIGHT,
+            fps_num=FPS,
+            fps_den=1,
+        ),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(video.resolve()),
+                kind="video",
+                duration_frames=frames,
+                width=WIDTH,
+                height=HEIGHT,
+                fps_num=FPS,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=[clip]),
+            KdenliveTrackSpec(name="V1", kind="video", clips=[clip]),
+        ],
+    )
+    base_path = work / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    transcript_path = work / "edited_transcript.json"
+    write_json_atomic(transcript_path, _transcript(video))
+    manifests: dict[str, str] = {}
+    completed = ["cut"]
+    if with_layers:
+        ass_path = _write_ass(work / "captions.ass")
+        captions = StageManifest(
+            stage="captions",
+            base_video=str(video.resolve()),
+            assets=[
+                AssetEntry(
+                    asset_id="captions_ass",
+                    stage="captions",
+                    kind="subtitle",
+                    path=str(ass_path.resolve()),
+                    start_sec=2.0,
+                    end_sec=4.0,
+                    duration_sec=2.0,
+                    z_hint=40,
+                )
+            ],
+            created_at_utc=datetime.now(UTC).isoformat(),
+        )
+        captions_path = work / "manifests" / "captions.json"
+        write_json_atomic(captions_path, captions)
+        broll_file = work / "broll_dummy.mp4"
+        broll_file.write_bytes(b"dummy broll")
+        broll = StageManifest(
+            stage="broll",
+            base_video=str(video.resolve()),
+            assets=[
+                AssetEntry(
+                    asset_id="broll_one",
+                    stage="broll",
+                    kind="video",
+                    path=str(broll_file.resolve()),
+                    start_sec=0.5,
+                    end_sec=2.0,
+                    duration_sec=1.5,
+                    meta={"asset_duration_frames": 90},
+                )
+            ],
+            created_at_utc=datetime.now(UTC).isoformat(),
+        )
+        broll_path = work / "manifests" / "broll.json"
+        write_json_atomic(broll_path, broll)
+        manifests = {
+            "captions": str(captions_path.resolve()),
+            "broll": str(broll_path.resolve()),
+        }
+        completed.extend(["captions", "broll"])
+    job = JobState(
+        job_id="audio-job",
+        project_dir=str(work),
+        source_video=str(video.resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_path.resolve()),
+        completed_stages=completed,
+        manifests=manifests,
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+    return job_path, ass_path if with_layers else work / "captions.ass"
+
+
+def _xml_property(element: ET.Element, name: str) -> str:
+    prop = element.find(f"property[@name='{name}']")
+    return prop.text if prop is not None and prop.text is not None else ""
+
+
+def _extract_audio(path: Path) -> np.ndarray:
+    ffmpeg = find_ffmpeg()
+    completed = subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-i",
+            str(path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-f",
+            "f32le",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=120,
+    )
+    return np.frombuffer(completed.stdout, dtype=np.float32).copy()
+
+
+def _rms_db_between(
+    samples: np.ndarray,
+    start_sec: float,
+    end_sec: float,
+) -> float:
+    start = int(start_sec * 48000)
+    end = int(end_sec * 48000)
+    window = samples[start:end]
+    rms = float(np.sqrt(np.mean(np.square(window))))
+    return 20.0 * math.log10(max(rms, 1e-12))
+
+
+@pytest.mark.integration
+def test_apply_audio_cumulative_envelope_no_mp4(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    music_wav = _make_tone_wav(
+        tmp_path / "music.wav",
+        seconds=3.0,
+        freq=220,
+    )
+    sfx_wav = _make_tone_wav(
+        tmp_path / "whoosh.wav",
+        seconds=0.5,
+        freq=880,
+    )
+    job_path, ass_path = _job(tmp_path, video, with_layers=True)
+    output = tmp_path / "audio out"
+    result = apply_audio_project(
+        output_dir=output,
+        job_state_path=job_path,
+        music=[
+            {
+                "asset_id": "music_bed",
+                "local_path": str(music_wav),
+                "loop": True,
+                "base_gain_db": -18.0,
+                "duck_gain_db": -30.0,
+                "fade_in_sec": 0.2,
+                "fade_out_sec": 0.2,
+                "title": "Cama musical",
+            }
+        ],
+        sfx=[
+            {
+                "asset_id": "whoosh_sfx",
+                "local_path": str(sfx_wav),
+                "at_sec": 1.5,
+                "gain_db": -10.0,
+                "reason": "whoosh soft",
+            }
+        ],
+        normalize_dialogue=True,
+    )
+    assert not list(output.rglob("*.mp4"))
+    assert result.music_count == 1
+    assert result.sfx_count == 1
+    assert result.approved_count == 2
+    assert result.dialogue_gain_db is not None
+    assert result.dialogue_gain_db > 0.0
+    assert result.measured_lufs is not None
+    assert Path(result.review_html_path).is_file()
+    review = Path(result.review_html_path).read_text(encoding="utf-8")
+    assert "Cama musical" in review
+    assert "whoosh soft" in review
+
+    job = read_json_model(Path(result.job_state_path), JobState)
+    assert job.completed_stages == ["cut", "captions", "broll", "audio"]
+    assert set(job.manifests) == {"captions", "broll", "audio"}
+    for stage in ("captions", "broll"):
+        manifest = read_json_model(
+            Path(job.manifests[stage]),
+            StageManifest,
+        )
+        assert manifest.stage == stage
+
+    manifest = read_json_model(
+        Path(result.manifest_path),
+        StageManifest,
+    )
+    assert manifest.stage == "audio"
+    assert manifest.meta["dialogue_gain_db"] > 0.0
+    assert manifest.meta["target_lufs"] == -16.0
+    music_entries = [
+        asset for asset in manifest.assets if asset.kind == "music"
+    ]
+    sfx_entries = [
+        asset for asset in manifest.assets if asset.kind == "sfx"
+    ]
+    assert len(music_entries) == 2
+    assert len(sfx_entries) == 1
+    for entry in music_entries:
+        assert Path(entry.path).is_file()
+        assert entry.meta["volume_keyframes"]
+        assert entry.meta["asset_duration_frames"] == 90
+    assert sfx_entries[0].meta["gain_db"] == -10.0
+    prepared = list((output / "assets" / "audio").glob("*.wav"))
+    assert len(prepared) == 2
+
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    assert report["audio_tracks"] == 3
+    assert report["video_tracks"] == 2
+    assert report["subtitle_file"] == ass_path.resolve().as_posix()
+
+    root = ET.parse(result.kdenlive_path).getroot()
+    gain_levels = {
+        _xml_property(item, "level")
+        for item in root.findall(".//tractor/filter")
+        if _xml_property(item, "mlt_service") == "volume"
+    }
+    assert f"{result.dialogue_gain_db:.2f}" in gain_levels
+
+    original = read_json_model(job_path, JobState)
+    assert original.completed_stages == ["cut", "captions", "broll"]
+
+
+@pytest.mark.integration
+def test_ducking_rms_real_melt(tmp_path: Path) -> None:
+    if find_melt() is None:
+        pytest.skip(
+            "melt executable not found; set VF_MELT_PATH or install "
+            "Kdenlive to run the ducking render test"
+        )
+    video = _make_video(tmp_path / "silent.mp4", speech=False)
+    music_wav = _make_tone_wav(
+        tmp_path / "music.wav",
+        seconds=6.0,
+        freq=220,
+    )
+    job_path, _ass = _job(tmp_path, video, with_layers=False)
+    output = tmp_path / "duck out"
+    result = apply_audio_project(
+        output_dir=output,
+        job_state_path=job_path,
+        music=[
+            {
+                "asset_id": "music_bed",
+                "local_path": str(music_wav),
+                "loop": True,
+                "base_gain_db": -18.0,
+                "duck_gain_db": -30.0,
+                "fade_in_sec": 0.05,
+                "fade_out_sec": 0.05,
+            }
+        ],
+        normalize_dialogue=False,
+        generate_review_html=False,
+    )
+    assert not list(output.rglob("*.mp4"))
+    rendered = render_audio_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "ducked.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    samples = _extract_audio(Path(rendered.output_path))
+    outside_db = _rms_db_between(samples, 0.3, 1.3)
+    inside_db = _rms_db_between(samples, 2.5, 3.5)
+    assert inside_db - outside_db <= -6.0
+
+
+def test_apply_audio_validation_errors(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    tone = _make_tone_wav(tmp_path / "tone.wav", seconds=3.0, freq=220)
+    job_path, _ass = _job(tmp_path, video, with_layers=False)
+
+    with pytest.raises(ValueError, match="missing_audio_input"):
+        apply_audio_project(
+            output_dir=tmp_path / "missing-input",
+            music=[
+                {
+                    "asset_id": "music_bed",
+                    "local_path": str(tone),
+                }
+            ],
+        )
+    with pytest.raises(ValueError, match="empty_audio_plan"):
+        apply_audio_project(
+            output_dir=tmp_path / "empty",
+            job_state_path=job_path,
+            normalize_dialogue=False,
+        )
+    missing_output = tmp_path / "missing-asset"
+    with pytest.raises(FileNotFoundError, match="audio_asset_missing"):
+        apply_audio_project(
+            output_dir=missing_output,
+            job_state_path=job_path,
+            music=[
+                {
+                    "asset_id": "music_bed",
+                    "local_path": str(tmp_path / "missing.wav"),
+                }
+            ],
+        )
+    assert not missing_output.exists()
+    with pytest.raises(ValueError, match="sfx_out_of_bounds"):
+        apply_audio_project(
+            output_dir=tmp_path / "sfx-out",
+            job_state_path=job_path,
+            sfx=[
+                {
+                    "asset_id": "whoosh_sfx",
+                    "local_path": str(tone),
+                    "at_sec": 6.0,
+                }
+            ],
+            normalize_dialogue=False,
+        )
+
+
+def test_apply_audio_unapproved_music_and_long_track(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", speech=False)
+    long_tone = _make_tone_wav(
+        tmp_path / "long.wav",
+        seconds=8.0,
+        freq=220,
+    )
+    job_path, _ass = _job(tmp_path, video, with_layers=False)
+    rejected = apply_audio_project(
+        output_dir=tmp_path / "rejected out",
+        job_state_path=job_path,
+        music=[
+            {
+                "asset_id": "music_bed",
+                "local_path": str(long_tone),
+                "approved": False,
+                "title": "Musica rejeitada",
+            }
+        ],
+        normalize_dialogue=False,
+    )
+    manifest = read_json_model(
+        Path(rejected.manifest_path),
+        StageManifest,
+    )
+    assert manifest.assets
+    assert all(not asset.approved for asset in manifest.assets)
+    assert len(manifest.assets) == 1
+    assert manifest.assets[0].end_sec == 6.0
+    report = validate_kdenlive_file(Path(rejected.kdenlive_path))
+    assert report["ok"] is True
+    assert report["audio_tracks"] == 1
+    review = Path(rejected.review_html_path).read_text(encoding="utf-8")
+    assert "Musica rejeitada" in review

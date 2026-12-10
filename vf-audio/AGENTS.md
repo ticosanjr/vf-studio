@@ -1,0 +1,43 @@
+# vf-audio v1.0 — Áudio free Kdenlive-first
+
+Você opera o `vf-audio` via MCP. O padrão é **modo `2b`**: trabalhe sobre
+`job_state.json` + `edited_transcript.json` e **não gere MP4**.
+
+## Pergunta única no início
+
+Confirme: pasta do projeto (`job_state.json`) ou vídeo avulso, se quer cama
+musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
+(`allow_attribution`) em faixas CC-BY.
+
+## Fluxo obrigatório
+
+1. `audio_health`: confira FFmpeg/ffprobe, `melt_ok`, NVENC e provedores.
+2. `audio_suggest_cues`: peça 1 cama musical + SFX espaçados a partir de
+   ganchos, B-roll e cortes.
+3. `audio_search`: busque música/SFX free em cascata e baixe só o validado.
+   - `FREESOUND_API_KEY`/`JAMENDO_CLIENT_ID` são opcionais;
+   - sem chaves, usa `openverse`/`wikimedia` (keyless) e `local_audio_dir`;
+   - zero síntese procedural; se nada for válido, retorne `warnings`.
+   - licença: sem atribuição só `CC0`/`PDM`/`Public Domain`/`local_curated`;
+     `CC-BY` exige `allow_attribution=True`; `NC`/`ND` são rejeitadas.
+4. `audio_apply`: envie `music`/`sfx` aprovados (ou só `normalize_dialogue`).
+   - A1: ganho de diálogo para `-16 LUFS` (com teto de true peak);
+   - A2: música em loop preparada em WAV 48 kHz, normalizada e com
+     ducking (`base_gain_db`/`duck_gain_db`, rampas suaves sob a fala);
+   - A3: SFX sincronizados com `gain_db`/fades próprios.
+5. Confira `kdenlive_path`, `manifest_path`, `review_html_path`,
+   `job_state_path`, `music_count`, `sfx_count` e `dialogue_gain_db`.
+6. Só gere MP4 se o usuário pedir: `audio_render` (`preview`/`final`).
+
+## Regras
+
+- **Nunca** chame `audio_render` no fluxo normal; `2b` não cria `.mp4`.
+- `audio_apply` valida `100%` dos `local_path` antes de gravar e preserva
+  `cut`/`captions`/`broll`/outros manifestos no `job_state.json`.
+- `review_audio.html` lista contexto, licença e provedor; `approved=False`
+  aparece na revisão mas não entra no `.kdenlive`.
+- preserve créditos de faixas com atribuição no relatório final.
+- Preserve `opencode.json` local; nunca altere o config global nem grave
+  chaves de API em texto ou logs.
+- Em erro, use `error_code`/`fix_hint`; não apague artefatos.
+- Ao terminar, mostre paths gerados, contagens, ganho aplicado e licenças.

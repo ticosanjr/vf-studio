@@ -1,0 +1,696 @@
+"""Free music/SFX provider cascade with keyless fallbacks and WAV prep."""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import httpx
+from vf_core.audio import normalize_loudness_2pass
+from vf_core.ffmpeg import (
+    CoreMediaError,
+    MediaProbe,
+    find_ffmpeg,
+    probe_media,
+    run_ffmpeg_safe,
+)
+
+from .models import AudioCandidate, AudioKind, AudioProvider
+
+USER_AGENT = "vf-audio/1.0"
+HTTP_TIMEOUT_SEC = 20.0
+MAX_SFX_DURATION_SEC = 15.0
+MIN_MUSIC_DURATION_SEC = 10.0
+AUDIO_EXTENSIONS = {".mp3", ".ogg", ".wav", ".flac", ".m4a"}
+OPENVERSE_AUDIO_API = "https://api.openverse.org/v1/audio/"
+WIKIMEDIA_API = "https://commons.wikimedia.org/w/api.php"
+
+
+def providers_status() -> dict[str, Any]:
+    """Report optional API keys and keyless/local provider availability."""
+    return {
+        "freesound": {
+            "configured": bool(os.environ.get("FREESOUND_API_KEY")),
+            "requires_key": True,
+        },
+        "jamendo": {
+            "configured": bool(os.environ.get("JAMENDO_CLIENT_ID")),
+            "requires_key": True,
+        },
+        "openverse": {
+            "configured": True,
+            "requires_key": False,
+        },
+        "wikimedia": {
+            "configured": True,
+            "requires_key": False,
+        },
+        "local": {
+            "configured": True,
+            "requires_key": False,
+        },
+    }
+
+
+def _classify_license(
+    raw: object,
+    *,
+    allow_attribution: bool,
+) -> tuple[str, bool, bool] | None:
+    text = " ".join(str(raw or "").upper().split())
+    if not text:
+        return None
+    if text == "LOCAL_CURATED":
+        return ("local_curated", True, False)
+    if (
+        "/ZERO/" in text
+        or "PUBLICDOMAIN" in text
+        or "PUBLIC DOMAIN" in text
+    ):
+        label = "Public Domain" if "PUBLIC DOMAIN" in text else "CC0"
+        return (label, True, False)
+    if "NC" in text or "ND" in text:
+        return None
+    slug_match = re.search(r"/LICENSES/([A-Z0-9-]+)", text)
+    if slug_match:
+        slug = slug_match.group(1)
+        if slug in {"BY", "BY-SA"}:
+            if allow_attribution:
+                return (f"CC-{slug}", True, True)
+            return None
+    if (
+        text in {"CC0", "PDM"}
+        or text.startswith("PUBLIC DOMAIN")
+        or "CC0" in text
+        or "CREATIVE COMMONS 0" in text
+        or "CREATIVE COMMONS ZERO" in text
+        or "CC PDM" in text
+    ):
+        label = "Public Domain" if "PUBLIC DOMAIN" in text else "CC0"
+        return (label, True, False)
+    if (
+        "CC-BY-SA" in text
+        or "CC BY-SA" in text
+        or text == "BY-SA"
+    ):
+        if allow_attribution:
+            return ("CC-BY-SA", True, True)
+        return None
+    if (
+        "CC-BY" in text
+        or "CC BY" in text
+        or text == "BY"
+    ):
+        if allow_attribution:
+            return ("CC-BY", True, True)
+        return None
+    return None
+
+
+def _duration_acceptable(kind: AudioKind, duration_sec: float) -> bool:
+    if kind == "music":
+        return duration_sec >= MIN_MUSIC_DURATION_SEC
+    if duration_sec <= 0:
+        return True
+    return duration_sec <= MAX_SFX_DURATION_SEC
+
+
+def _online_candidate(
+    *,
+    candidate_id: str,
+    kind: AudioKind,
+    provider: AudioProvider,
+    title: str,
+    raw_license: object,
+    source_url: str,
+    download_url: str,
+    duration_sec: float,
+    sample_rate: int,
+    channels: int,
+    query: str,
+    allow_attribution: bool,
+) -> AudioCandidate | None:
+    classified = _classify_license(
+        raw_license,
+        allow_attribution=allow_attribution,
+    )
+    if classified is None:
+        return None
+    if not _duration_acceptable(kind, duration_sec):
+        return None
+    license_label, license_safe, attribution = classified
+    return AudioCandidate(
+        candidate_id=candidate_id,
+        kind=kind,
+        provider=provider,
+        title=title,
+        license=license_label,
+        license_safe=license_safe,
+        attribution_required=attribution,
+        source_url=source_url,
+        download_url=download_url,
+        duration_sec=max(0.0, duration_sec),
+        sample_rate=max(0, sample_rate),
+        channels=max(0, channels),
+        query=query,
+    )
+
+
+def _build_client(
+    transport: httpx.BaseTransport | None = None,
+) -> httpx.Client:
+    return httpx.Client(
+        headers={"User-Agent": USER_AGENT},
+        timeout=HTTP_TIMEOUT_SEC,
+        follow_redirects=True,
+        transport=transport,
+    )
+
+
+def _get_json(
+    client: httpx.Client,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+) -> Any:
+    response = client.get(url, params=params)
+    response.raise_for_status()
+    return response.json()
+
+
+def _safe_stem(value: str) -> str:
+    stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", value).strip("-_")
+    return (stem or "audio")[:60]
+
+
+def _freesound_candidates(
+    client: httpx.Client,
+    query: str,
+    kind: AudioKind,
+    limit: int,
+    *,
+    allow_attribution: bool,
+) -> list[AudioCandidate]:
+    key = os.environ.get("FREESOUND_API_KEY", "")
+    if not key:
+        return []
+    payload = _get_json(
+        client,
+        "https://freesound.org/apiv2/search/text/",
+        params={
+            "query": query,
+            "token": key,
+            "page_size": max(1, limit),
+            "fields": "id,name,duration,license,previews,url,username",
+        },
+    )
+    candidates: list[AudioCandidate] = []
+    for item in (payload.get("results") or [])[:limit]:
+        previews = item.get("previews") or {}
+        download_url = previews.get("preview-hq-mp3")
+        if not download_url:
+            continue
+        candidate = _online_candidate(
+            candidate_id=f"freesound-{item.get('id')}",
+            kind=kind,
+            provider="freesound",
+            title=str(item.get("name") or query),
+            raw_license=item.get("license"),
+            source_url=str(item.get("url") or ""),
+            download_url=str(download_url),
+            duration_sec=float(item.get("duration") or 0.0),
+            sample_rate=0,
+            channels=0,
+            query=query,
+            allow_attribution=allow_attribution,
+        )
+        if candidate is not None:
+            candidates.append(candidate)
+    return candidates
+
+
+def _jamendo_candidates(
+    client: httpx.Client,
+    query: str,
+    kind: AudioKind,
+    limit: int,
+    *,
+    allow_attribution: bool,
+) -> list[AudioCandidate]:
+    client_id = os.environ.get("JAMENDO_CLIENT_ID", "")
+    if not client_id:
+        return []
+    payload = _get_json(
+        client,
+        "https://api.jamendo.com/v3.0/tracks/",
+        params={
+            "client_id": client_id,
+            "format": "json",
+            "limit": max(1, limit),
+            "search": query,
+            "audioformat": "mp32",
+        },
+    )
+    candidates: list[AudioCandidate] = []
+    for item in (payload.get("results") or [])[:limit]:
+        allowed = item.get("audiodownload_allowed")
+        if allowed in {True, "true", "1"} and item.get("audiodownload"):
+            download_url = str(item["audiodownload"])
+        else:
+            download_url = str(item.get("audio") or "")
+        if not download_url:
+            continue
+        raw_license = (
+            item.get("license")
+            or item.get("license_ccurl")
+            or item.get("license_cc_url")
+            or ""
+        )
+        candidate = _online_candidate(
+            candidate_id=f"jamendo-{item.get('id')}",
+            kind=kind,
+            provider="jamendo",
+            title=str(item.get("name") or query),
+            raw_license=raw_license,
+            source_url=str(item.get("shareurl") or item.get("url") or ""),
+            download_url=download_url,
+            duration_sec=float(item.get("duration") or 0.0),
+            sample_rate=0,
+            channels=0,
+            query=query,
+            allow_attribution=allow_attribution,
+        )
+        if candidate is not None:
+            candidates.append(candidate)
+    return candidates
+
+
+def _openverse_candidates(
+    client: httpx.Client,
+    query: str,
+    kind: AudioKind,
+    limit: int,
+    *,
+    allow_attribution: bool,
+) -> list[AudioCandidate]:
+    payload = _get_json(
+        client,
+        OPENVERSE_AUDIO_API,
+        params={"q": query, "page_size": max(1, limit)},
+    )
+    candidates: list[AudioCandidate] = []
+    for item in (payload.get("results") or [])[:limit]:
+        download_url = item.get("url")
+        if not download_url:
+            continue
+        candidate = _online_candidate(
+            candidate_id=f"openverse-{item.get('id')}",
+            kind=kind,
+            provider="openverse",
+            title=str(item.get("title") or query),
+            raw_license=item.get("license"),
+            source_url=str(item.get("foreign_landing_url") or ""),
+            download_url=str(download_url),
+            duration_sec=float(item.get("duration") or 0.0),
+            sample_rate=int(item.get("sample_rate") or 0),
+            channels=int(item.get("channels") or 0),
+            query=query,
+            allow_attribution=allow_attribution,
+        )
+        if candidate is not None:
+            candidates.append(candidate)
+    return candidates
+
+
+def _wikimedia_candidates(
+    client: httpx.Client,
+    query: str,
+    kind: AudioKind,
+    limit: int,
+    *,
+    allow_attribution: bool,
+) -> list[AudioCandidate]:
+    payload = _get_json(
+        client,
+        WIKIMEDIA_API,
+        params={
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrnamespace": 6,
+            "gsrsearch": f"{query} filetype:audio",
+            "gsrlimit": max(1, limit),
+            "prop": "imageinfo",
+            "iiprop": "url|size|mime|extmetadata",
+            "iilimit": 1,
+        },
+    )
+    pages = (payload.get("query") or {}).get("pages") or {}
+    candidates: list[AudioCandidate] = []
+    for page in pages.values():
+        infos = page.get("imageinfo") or []
+        if not infos:
+            continue
+        info = infos[0]
+        mime = str(info.get("mime") or "")
+        download_url = info.get("url")
+        if not mime.startswith("audio/") or not download_url:
+            continue
+        metadata = info.get("extmetadata") or {}
+        raw_license = (
+            metadata.get("LicenseShortName") or {}
+        ).get("value")
+        candidate = _online_candidate(
+            candidate_id=f"wikimedia-{page.get('pageid')}",
+            kind=kind,
+            provider="wikimedia",
+            title=str(page.get("title") or query),
+            raw_license=raw_license,
+            source_url=str(info.get("descriptionurl") or ""),
+            download_url=str(download_url),
+            duration_sec=float(info.get("duration") or 0.0),
+            sample_rate=0,
+            channels=0,
+            query=query,
+            allow_attribution=allow_attribution,
+        )
+        if candidate is not None:
+            candidates.append(candidate)
+    return candidates
+
+
+def _local_candidates(
+    query: str,
+    kind: AudioKind,
+    limit: int,
+    local_audio_dir: Path | str | None,
+) -> list[AudioCandidate]:
+    if not local_audio_dir:
+        return []
+    root = Path(local_audio_dir).expanduser()
+    if not root.is_dir():
+        return []
+    collected: list[AudioCandidate] = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in AUDIO_EXTENSIONS:
+            continue
+        parent_name = path.parent.name.casefold()
+        if parent_name in {"music", "sfx"} and parent_name != kind:
+            continue
+        try:
+            probe = probe_media(path)
+        except CoreMediaError:
+            continue
+        if not probe.has_audio or probe.duration_sec <= 0:
+            continue
+        if not _duration_acceptable(kind, probe.duration_sec):
+            continue
+        collected.append(
+            AudioCandidate(
+                candidate_id=_safe_stem(f"local-{path.stem}"),
+                kind=kind,
+                provider="local",
+                title=path.stem,
+                license="local_curated",
+                license_safe=True,
+                attribution_required=False,
+                source_url=str(path.resolve()),
+                download_url=str(path.resolve()),
+                local_path=str(path.resolve()),
+                duration_sec=probe.duration_sec,
+                sample_rate=probe.sample_rate,
+                channels=probe.channels,
+                query=query,
+            )
+        )
+    tokens = [
+        token.casefold()
+        for token in re.findall(r"[A-Za-zÀ-ÿ0-9]+", query)
+        if len(token) >= 2 or token.isdigit()
+    ]
+    matching = [
+        candidate
+        for candidate in collected
+        if any(
+            token in Path(candidate.local_path).stem.casefold()
+            for token in tokens
+        )
+    ]
+    pool = matching if matching else collected
+    return pool[:limit]
+
+
+def _convert_to_wav(source: Path, dest: Path) -> None:
+    ffmpeg = find_ffmpeg()
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-i",
+            str(source),
+            "-vn",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-c:a",
+            "pcm_s16le",
+            str(dest),
+        ],
+        timeout=180.0,
+        stage="vf_audio_prepare_wav",
+    )
+
+
+def prepare_audio_wav(
+    source_path: Path,
+    dest_wav_path: Path,
+    *,
+    target_lufs: float | None = None,
+) -> tuple[Path, MediaProbe]:
+    """Convert valid audio to atomic PCM16 48 kHz stereo WAV."""
+    source = Path(source_path).expanduser()
+    if not source.is_file():
+        raise FileNotFoundError("audio_asset_missing")
+    dest = Path(dest_wav_path).expanduser()
+    if dest.suffix.lower() != ".wav":
+        dest = dest.with_suffix(".wav")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dest.with_name(
+        f"{dest.stem}.tmp.{uuid4().hex}.wav"
+    )
+    try:
+        if target_lufs is not None:
+            intermediate = dest.with_name(
+                f"{dest.stem}.norm.{uuid4().hex}.wav"
+            )
+            try:
+                normalize_loudness_2pass(
+                    source,
+                    intermediate,
+                    target_lufs=float(target_lufs),
+                    true_peak_dbtp=-1.5,
+                    sample_rate=48000,
+                )
+                _convert_to_wav(intermediate, temporary)
+            finally:
+                intermediate.unlink(missing_ok=True)
+        else:
+            _convert_to_wav(source, temporary)
+        probe = probe_media(temporary)
+        if not probe.has_audio or probe.duration_sec <= 0:
+            raise ValueError("invalid_audio_asset")
+        temporary.replace(dest)
+        return dest.resolve(), probe_media(dest)
+    except CoreMediaError as exc:
+        raise ValueError("invalid_audio_asset") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _audio_suffix(url: str) -> str:
+    suffix = Path(url.split("?", 1)[0]).suffix.lower()
+    return suffix if suffix in AUDIO_EXTENSIONS else ".mp3"
+
+
+def _download_prepared(
+    candidate: AudioCandidate,
+    output_dir: Path,
+    client: httpx.Client,
+) -> AudioCandidate:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stem = _safe_stem(candidate.candidate_id)
+    dest = output_dir / f"{stem}.wav"
+    raw_temp = output_dir / (
+        f".{stem}.tmp.{uuid4().hex}{_audio_suffix(candidate.download_url)}"
+    )
+    try:
+        response = client.get(candidate.download_url)
+        response.raise_for_status()
+        raw_temp.write_bytes(response.content)
+        _prepared, probe = prepare_audio_wav(raw_temp, dest)
+        if (
+            candidate.kind == "music"
+            and probe.duration_sec < MIN_MUSIC_DURATION_SEC
+        ):
+            raise ValueError("asset_below_min_duration")
+        if (
+            candidate.kind == "sfx"
+            and probe.duration_sec > MAX_SFX_DURATION_SEC
+        ):
+            raise ValueError("asset_above_max_duration")
+        return candidate.model_copy(
+            update={
+                "local_path": str(dest.resolve()),
+                "duration_sec": probe.duration_sec,
+                "sample_rate": probe.sample_rate,
+                "channels": probe.channels,
+            }
+        )
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+    finally:
+        raw_temp.unlink(missing_ok=True)
+
+
+def _provider_order(
+    kind: AudioKind,
+    providers: Sequence[str] | None,
+    *,
+    prefer_local: bool,
+) -> list[str]:
+    if kind == "sfx":
+        default = ["local", "freesound", "openverse", "wikimedia"]
+        if not prefer_local:
+            default = ["freesound", "openverse", "wikimedia", "local"]
+    else:
+        default = [
+            "jamendo",
+            "freesound",
+            "openverse",
+            "wikimedia",
+            "local",
+        ]
+        if prefer_local:
+            default = ["local", *default]
+    if providers is None:
+        return default
+    ordered: list[str] = []
+    for name in providers:
+        if name in default and name not in ordered:
+            ordered.append(name)
+    return ordered
+
+
+def search_audio(
+    query: str,
+    output_dir: Path,
+    *,
+    kind: AudioKind = "music",
+    limit: int = 5,
+    local_audio_dir: Path | str | None = None,
+    prefer_local: bool = True,
+    allow_attribution: bool = False,
+    providers: Sequence[str] | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> tuple[list[AudioCandidate], list[str]]:
+    """Cascade free providers, download valid audio and return warnings."""
+    query = query.strip()
+    if not query:
+        raise ValueError("missing_audio_query")
+    if kind not in {"music", "sfx"}:
+        raise ValueError("invalid_kind")
+    if limit <= 0:
+        return [], []
+    order = _provider_order(
+        kind,
+        providers,
+        prefer_local=prefer_local,
+    )
+    output = Path(output_dir)
+    results: list[AudioCandidate] = []
+    warnings: list[str] = []
+    with _build_client(transport) as client:
+        for provider in order:
+            if len(results) >= limit:
+                break
+            remaining = limit - len(results)
+            try:
+                if provider == "local":
+                    candidates = _local_candidates(
+                        query,
+                        kind,
+                        remaining,
+                        local_audio_dir,
+                    )
+                elif provider == "freesound":
+                    candidates = _freesound_candidates(
+                        client,
+                        query,
+                        kind,
+                        remaining,
+                        allow_attribution=allow_attribution,
+                    )
+                elif provider == "jamendo":
+                    candidates = _jamendo_candidates(
+                        client,
+                        query,
+                        kind,
+                        remaining,
+                        allow_attribution=allow_attribution,
+                    )
+                elif provider == "openverse":
+                    candidates = _openverse_candidates(
+                        client,
+                        query,
+                        kind,
+                        remaining,
+                        allow_attribution=allow_attribution,
+                    )
+                else:
+                    candidates = _wikimedia_candidates(
+                        client,
+                        query,
+                        kind,
+                        remaining,
+                        allow_attribution=allow_attribution,
+                    )
+            except (
+                httpx.HTTPError,
+                AttributeError,
+                KeyError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                warnings.append(
+                    f"{provider}: {type(exc).__name__}: {exc}"
+                )
+                continue
+            for candidate in candidates:
+                if len(results) >= limit:
+                    break
+                if provider == "local":
+                    results.append(candidate)
+                    continue
+                try:
+                    validated = _download_prepared(
+                        candidate,
+                        output,
+                        client,
+                    )
+                except (
+                    httpx.HTTPError,
+                    OSError,
+                    ValueError,
+                ) as exc:
+                    warnings.append(
+                        f"{provider}: {type(exc).__name__}: {exc}"
+                    )
+                    continue
+                results.append(validated)
+    return results, warnings

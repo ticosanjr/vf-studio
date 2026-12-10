@@ -1,0 +1,332 @@
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import pytest
+from vf_core.contracts import (
+    AssetEntry,
+    EditedSentence,
+    EditedTranscript,
+    EditedWord,
+    StageManifest,
+)
+from vf_core.envelope import base_timeline_from_video
+from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+
+from vf_audio.cues import suggest_audio_cues
+from vf_audio.dialogue import measure_dialogue_gain_db
+from vf_audio.ducking import (
+    build_ducking_keyframes,
+    build_looped_music_segments,
+    build_speech_intervals,
+)
+
+
+def _make_video(
+    path: Path,
+    *,
+    seconds: float = 4.0,
+    volume_db: int,
+    silent: bool = False,
+) -> Path:
+    ffmpeg = find_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if silent:
+        audio_filter = "anullsrc=channel_layout=mono:sample_rate=48000"
+        audio_input = [
+            "-f",
+            "lavfi",
+            "-i",
+            audio_filter,
+        ]
+        extra_audio_args: list[str] = []
+    else:
+        audio_input = [
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate=48000:duration={seconds}",
+        ]
+        extra_audio_args = ["-af", f"volume={volume_db}dB"]
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=blue:s=320x180:d={seconds}:r=30",
+            *audio_input,
+            *extra_audio_args,
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="audio_dialogue_test_video",
+    )
+    return path
+
+
+def _sentence(
+    sentence_id: int,
+    start: float,
+    end: float,
+    text: str,
+) -> EditedSentence:
+    tokens = text.split() or ["palavra"]
+    share = (end - start) / len(tokens)
+    words = [
+        EditedWord(
+            word=token,
+            edited_start_sec=start + index * share,
+            edited_end_sec=start + (index + 1) * share,
+            source_start_sec=start + index * share,
+            source_end_sec=start + (index + 1) * share,
+        )
+        for index, token in enumerate(tokens)
+    ]
+    return EditedSentence(
+        id=sentence_id,
+        edited_start_sec=start,
+        edited_end_sec=end,
+        source_start_sec=start,
+        source_end_sec=end,
+        text=text,
+        words=words,
+    )
+
+
+def _transcript(
+    sentences: list[EditedSentence],
+    *,
+    duration: float = 60.0,
+) -> EditedTranscript:
+    return EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=640,
+        height=360,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=duration,
+        sentences=sentences,
+    )
+
+
+def test_dialogue_gain_quiet_video_boosts_toward_target(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "quiet.mp4", volume_db=-7)
+    result = measure_dialogue_gain_db(base_timeline_from_video(video))
+    assert result["skipped"] is False
+    assert -31.0 <= result["measured_lufs"] <= -25.0
+    assert result["dialogue_gain_db"] > 5.0
+    projected = result["measured_lufs"] + result["dialogue_gain_db"]
+    assert abs(projected - (-16.0)) <= 3.0
+    assert result["true_peak_dbtp"] + result["dialogue_gain_db"] <= -1.4
+
+
+def test_dialogue_gain_loud_video_attenuates(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "loud.mp4", volume_db=12)
+    result = measure_dialogue_gain_db(base_timeline_from_video(video))
+    assert result["skipped"] is False
+    assert result["measured_lufs"] >= -14.0
+    assert result["dialogue_gain_db"] < 0.0
+
+
+def test_dialogue_gain_silence_and_no_audio_are_skipped(
+    tmp_path: Path,
+) -> None:
+    silence = _make_video(
+        tmp_path / "silence.mp4",
+        seconds=2.0,
+        volume_db=0,
+        silent=True,
+    )
+    result = measure_dialogue_gain_db(base_timeline_from_video(silence))
+    assert result == {
+        "measured_lufs": None,
+        "true_peak_dbtp": None,
+        "dialogue_gain_db": 0.0,
+        "skipped": True,
+    }
+    for value in result.values():
+        if isinstance(value, float):
+            assert math.isfinite(value)
+
+
+def test_speech_intervals_merge_short_pauses() -> None:
+    transcript = _transcript(
+        [
+            _sentence(0, 0.0, 2.0, "frase um aqui"),
+            _sentence(1, 2.8, 4.0, "frase dois aqui"),
+            _sentence(2, 6.5, 8.0, "frase tres aqui"),
+        ]
+    )
+    assert build_speech_intervals(transcript) == [
+        (0.0, 4.0),
+        (6.5, 8.0),
+    ]
+    empty = _transcript([])
+    assert build_speech_intervals(empty) == []
+
+
+def _offsets(keyframes: list[dict[str, object]]) -> list[int]:
+    return [int(item["frame_offset"]) for item in keyframes]
+
+
+def test_ducking_keyframes_ramp_and_strict_offsets() -> None:
+    keyframes = build_ducking_keyframes(
+        0.0,
+        10.0,
+        [(3.0, 6.0)],
+        fps_num=30,
+        fps_den=1,
+    )
+    offsets = _offsets(keyframes)
+    assert offsets == sorted(set(offsets))
+    assert offsets[0] == 0
+    assert keyframes[0]["db"] == -18.0
+    by_offset = {
+        int(item["frame_offset"]): float(item["db"])  # type: ignore[arg-type]
+        for item in keyframes
+    }
+    assert by_offset[round(2.75 * 30)] == -18.0
+    assert by_offset[90] == -30.0
+    assert by_offset[round(6.7 * 30)] == -18.0
+    assert max(offsets) <= 299
+
+
+def test_ducking_keyframes_speech_at_start_and_clamp() -> None:
+    at_start = build_ducking_keyframes(
+        0.0,
+        10.0,
+        [(0.0, 3.0)],
+        fps_num=30,
+        fps_den=1,
+    )
+    assert at_start[0] == {"frame_offset": 0, "db": -30.0}
+
+    early = build_ducking_keyframes(
+        0.0,
+        10.0,
+        [(0.05, 2.0)],
+        fps_num=30,
+        fps_den=1,
+    )
+    offsets = _offsets(early)
+    assert offsets[0] == 0
+    assert offsets == sorted(set(offsets))
+    assert early[0]["db"] == -30.0
+
+    silent = build_ducking_keyframes(
+        0.0,
+        10.0,
+        [],
+        fps_num=30,
+        fps_den=1,
+    )
+    assert silent == [{"frame_offset": 0, "db": -18.0}]
+
+
+def test_looped_music_segments_cover_without_overlap() -> None:
+    segments = build_looped_music_segments(0.0, 120.0, 45.0)
+    assert len(segments) == 3
+    assert segments[0][:2] == (0.0, 45.0)
+    assert segments[1][:2] == (45.0, 90.0)
+    assert segments[2][:2] == (90.0, 120.0)
+    for start, end, _fade_in, _fade_out in segments:
+        assert end - start <= 45.0
+    for previous, following in zip(segments, segments[1:], strict=False):
+        assert previous[1] == following[0]
+
+    single = build_looped_music_segments(5.0, 25.0, 45.0)
+    assert single == [(5.0, 25.0, 0.0, 0.0)]
+
+    no_loop = build_looped_music_segments(
+        0.0,
+        120.0,
+        45.0,
+        loop=False,
+    )
+    assert no_loop == [(0.0, 45.0, 0.0, 0.0)]
+
+    with pytest.raises(ValueError, match="audio_track_too_short"):
+        build_looped_music_segments(0.0, 10.0, 0.2)
+
+
+def test_suggest_audio_cues_music_broll_and_gaps(tmp_path: Path) -> None:
+    transcript = _transcript(
+        [
+            _sentence(0, 2.0, 5.0, "são 3 erros graves"),
+            _sentence(1, 12.0, 15.0, "Atenção: segredo importante!"),
+            _sentence(2, 30.0, 33.0, "linha calma do roteiro"),
+            _sentence(3, 44.0, 47.0, "mais 42 resultados finais"),
+        ],
+        duration=60.0,
+    )
+    broll_manifest = StageManifest(
+        stage="broll",
+        base_video="/tmp/source.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="broll_one",
+                stage="broll",
+                kind="video",
+                path="/tmp/broll.mp4",
+                start_sec=20.0,
+                end_sec=24.0,
+                duration_sec=4.0,
+            )
+        ],
+        created_at_utc="2026-12-10T00:00:00Z",
+    )
+    plan_path = tmp_path / "captions_plan.json"
+    plan_path.write_text(
+        json.dumps(
+            {
+                "selected_moments": [
+                    {"start_sec": 38.0, "is_hook": True}
+                ],
+                "chunks": [{"start_sec": 38.0}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    cues = suggest_audio_cues(
+        transcript,
+        broll_manifest=broll_manifest,
+        captions_plan_path=plan_path,
+        max_sfx=5,
+        min_sfx_gap_sec=6.0,
+    )
+    music = [cue for cue in cues if cue.kind == "music"]
+    sfx = [cue for cue in cues if cue.kind == "sfx"]
+    assert len(music) == 1
+    assert music[0].start_sec == 0.0
+    assert music[0].end_sec == 60.0
+    assert "corporate ambient tech" in music[0].suggested_queries
+    assert 1 <= len(sfx) <= 5
+    assert any(
+        cue.start_sec == 20.0 and "whoosh soft" in cue.suggested_queries
+        for cue in sfx
+    )
+    assert any(
+        "pop click subtle" in cue.suggested_queries for cue in sfx
+    )
+    for previous, following in zip(sfx, sfx[1:], strict=False):
+        assert following.start_sec - previous.start_sec >= 6.0
+
+    only_music = suggest_audio_cues(transcript, max_sfx=0)
+    assert [cue.kind for cue in only_music] == ["music"]

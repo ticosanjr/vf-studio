@@ -404,8 +404,8 @@ def test_wrappers_agents_and_readme_contract() -> None:
         unified_install.lower()
     )
     assert "vf-broll" in unified_install.lower()
-    assert "v1.4.0" in unified_install
-    assert "v1.4.0" in unified_prepare
+    assert "v1.5.0" in unified_install
+    assert "v1.5.0" in unified_prepare
     assert "chcp 65001" in unified_install.lower()
     assert 'set "pythonutf8=1"' in unified_install.lower()
     assert 'set "pythonioencoding=utf-8"' in unified_install.lower()

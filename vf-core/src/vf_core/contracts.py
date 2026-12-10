@@ -105,6 +105,7 @@ class StageManifest(BaseModel):
     kdenlive_path: str = ""
     preview_path: str = ""
     created_at_utc: str = Field(min_length=1)
+    meta: dict[str, Any] = Field(default_factory=dict)
 
 
 class JobState(BaseModel):

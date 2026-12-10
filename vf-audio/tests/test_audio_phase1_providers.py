@@ -1,0 +1,602 @@
+from __future__ import annotations
+
+import ast
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+from pydantic import ValidationError
+from vf_core.audio import measure_loudness
+from vf_core.ffmpeg import find_ffmpeg, probe_media, run_ffmpeg_safe
+
+import vf_audio
+from vf_audio.models import (
+    AudioCandidate,
+    AudioCueSuggestion,
+    MusicPlacement,
+    SfxPlacement,
+)
+from vf_audio.providers import (
+    prepare_audio_wav,
+    providers_status,
+    search_audio,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+_ALLOWED_THIRD_PARTY = {"fastmcp", "httpx", "numpy", "pydantic", "vf_core"}
+
+
+def _make_tone(
+    path: Path,
+    *,
+    seconds: float,
+    freq: int = 440,
+    sample_rate: int = 22050,
+    channels: int = 1,
+) -> Path:
+    ffmpeg = find_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            (
+                f"sine=frequency={freq}:sample_rate={sample_rate}:"
+                f"duration={seconds}"
+            ),
+            "-ac",
+            str(channels),
+            "-ar",
+            str(sample_rate),
+            "-c:a",
+            "libmp3lame" if path.suffix == ".mp3" else "pcm_s16le",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="audio_test_tone",
+    )
+    return path
+
+
+def _tone_bytes(
+    tmp_path: Path,
+    name: str,
+    *,
+    seconds: float,
+    freq: int = 440,
+) -> bytes:
+    return _make_tone(
+        tmp_path / name,
+        seconds=seconds,
+        freq=freq,
+    ).read_bytes()
+
+
+def _clear_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FREESOUND_API_KEY", raising=False)
+    monkeypatch.delenv("JAMENDO_CLIENT_ID", raising=False)
+
+
+def test_audio_isolated_and_no_procedural_synthesis() -> None:
+    source_dir = Path(vf_audio.__file__).parent
+    combined = ""
+    for path in sorted(source_dir.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        combined += text + "\n"
+        tree = ast.parse(text)
+        for node in ast.walk(tree):
+            modules: list[str] = []
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and node.level == 0
+            ):
+                modules = [node.module]
+            for module in modules:
+                top = module.split(".", 1)[0]
+                assert top not in {"vf_cut", "vf_captions", "vf_broll"}
+                assert (
+                    top in sys.stdlib_module_names
+                    or top in _ALLOWED_THIRD_PARTY
+                ), f"{path}:{module}"
+    folded = combined.casefold()
+    for token in (
+        "sine=",
+        "lavfi",
+        "aevalsrc",
+        "anoisesrc",
+        "sawtooth",
+        "numpy.random",
+    ):
+        assert token not in folded
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'vf-audio = "vf_audio.cli:main"' in pyproject
+    assert 'vf-audio-mcp = "vf_audio.mcp_server:main"' in pyproject
+
+
+def test_audio_models_validation() -> None:
+    music = MusicPlacement(
+        asset_id="music_1",
+        local_path="/tmp/music.wav",
+    )
+    assert music.base_gain_db == -18.0
+    assert music.duck_gain_db == -30.0
+    assert music.end_sec == 0.0
+    with pytest.raises(ValidationError, match="duck_gain_db"):
+        MusicPlacement(
+            asset_id="music_1",
+            local_path="/tmp/music.wav",
+            base_gain_db=-24.0,
+            duck_gain_db=-18.0,
+        )
+    with pytest.raises(ValidationError, match="placement_invalid_bounds"):
+        MusicPlacement(
+            asset_id="music_1",
+            local_path="/tmp/music.wav",
+            start_sec=5.0,
+            end_sec=5.0,
+        )
+    sfx = SfxPlacement(
+        asset_id="sfx_1",
+        local_path="/tmp/sfx.wav",
+        at_sec=1.5,
+    )
+    assert sfx.max_duration_sec == 2.5
+    assert sfx.gain_db == -10.0
+    with pytest.raises(ValidationError):
+        SfxPlacement(
+            asset_id="sfx_1",
+            local_path="/tmp/sfx.wav",
+            at_sec=1.5,
+            max_duration_sec=20.0,
+        )
+    with pytest.raises(ValidationError):
+        AudioCandidate(
+            candidate_id="x",
+            kind="music",
+            provider="local",
+        )
+    cue = AudioCueSuggestion(
+        start_sec=0.0,
+        end_sec=3.0,
+        kind="sfx",
+        suggested_queries=["whoosh soft"],
+    )
+    assert cue.kind == "sfx"
+    with pytest.raises(ValidationError, match="cue_invalid_bounds"):
+        AudioCueSuggestion(
+            start_sec=3.0,
+            end_sec=3.0,
+            kind="sfx",
+            suggested_queries=["whoosh soft"],
+        )
+
+
+def test_providers_status_keyless(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_keys(monkeypatch)
+    status = providers_status()
+    assert status["freesound"] == {
+        "configured": False,
+        "requires_key": True,
+    }
+    assert status["jamendo"]["configured"] is False
+    assert status["openverse"] == {
+        "configured": True,
+        "requires_key": False,
+    }
+    assert status["wikimedia"]["requires_key"] is False
+    assert status["local"]["requires_key"] is False
+    monkeypatch.setenv("FREESOUND_API_KEY", "secret")
+    monkeypatch.setenv("JAMENDO_CLIENT_ID", "secret")
+    configured = providers_status()
+    assert configured["freesound"]["configured"] is True
+    assert configured["jamendo"]["configured"] is True
+
+
+def test_keyless_openverse_then_wikimedia_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    short_bytes = _tone_bytes(tmp_path, "short.mp3", seconds=2.0)
+
+    def openverse_ok(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov1",
+                            "title": "whoosh",
+                            "duration": 2,
+                            "license": "cc0",
+                            "url": "https://cdn.test/short.mp3",
+                            "foreign_landing_url": "https://ov.test/1",
+                        },
+                        {
+                            "id": "ov2",
+                            "title": "nc whoosh",
+                            "duration": 2,
+                            "license": "by-nc",
+                            "url": "https://cdn.test/short.mp3",
+                            "foreign_landing_url": "https://ov.test/2",
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, content=short_bytes)
+
+    candidates, warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=1,
+        transport=httpx.MockTransport(openverse_ok),
+    )
+    assert warnings == []
+    assert len(candidates) == 1
+    assert candidates[0].provider == "openverse"
+    assert candidates[0].license == "CC0"
+    assert candidates[0].license_safe is True
+    assert candidates[0].local_path.endswith(".wav")
+    probe = probe_media(candidates[0].local_path)
+    assert probe.sample_rate == 48000
+    assert probe.channels == 2
+
+    def failing_then_wikimedia(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(500, json={"error": "boom"})
+        if "commons.wikimedia.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": {
+                            "7": {
+                                "pageid": 7,
+                                "title": "File:Whoosh.ogg",
+                                "imageinfo": [
+                                    {
+                                        "url": "https://cdn.test/short.mp3",
+                                        "mime": "audio/mpeg",
+                                        "duration": 2.0,
+                                        "descriptionurl": (
+                                            "https://commons.test/7"
+                                        ),
+                                        "extmetadata": {
+                                            "LicenseShortName": {
+                                                "value": "CC0"
+                                            }
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    }
+                },
+            )
+        return httpx.Response(200, content=short_bytes)
+
+    candidates, warnings = search_audio(
+        "whoosh",
+        tmp_path / "out2",
+        kind="sfx",
+        limit=1,
+        providers=["openverse", "wikimedia"],
+        transport=httpx.MockTransport(failing_then_wikimedia),
+    )
+    assert len(candidates) == 1
+    assert candidates[0].provider == "wikimedia"
+    assert any("openverse" in item and "500" in item for item in warnings)
+
+
+def test_freesound_preview_hq_and_nc_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FREESOUND_API_KEY", "token")
+    monkeypatch.delenv("JAMENDO_CLIENT_ID", raising=False)
+    short_bytes = _tone_bytes(tmp_path, "fs.mp3", seconds=2.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "freesound.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": 11,
+                            "name": "nc sound",
+                            "duration": 2.0,
+                            "license": "Attribution Noncommercial",
+                            "url": "https://fs.test/11",
+                            "previews": {
+                                "preview-hq-mp3": (
+                                    "https://cdn.test/nc.mp3"
+                                )
+                            },
+                        },
+                        {
+                            "id": 12,
+                            "name": "free whoosh",
+                            "duration": 2.0,
+                            "license": "Creative Commons 0",
+                            "url": "https://fs.test/12",
+                            "previews": {
+                                "preview": "https://cdn.test/preview.mp3",
+                                "preview-hq-mp3": (
+                                    "https://cdn.test/preview-hq.mp3"
+                                ),
+                            },
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, content=short_bytes)
+
+    candidates, warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=5,
+        providers=["freesound"],
+        transport=httpx.MockTransport(handler),
+    )
+    assert warnings == []
+    assert len(candidates) == 1
+    assert candidates[0].candidate_id == "freesound-12"
+    assert candidates[0].download_url.endswith("preview-hq.mp3")
+    assert candidates[0].license == "CC0"
+
+
+def test_freesound_429_falls_back_to_openverse(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FREESOUND_API_KEY", "token")
+    monkeypatch.delenv("JAMENDO_CLIENT_ID", raising=False)
+    short_bytes = _tone_bytes(tmp_path, "fb.mp3", seconds=2.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "freesound.org" in url:
+            return httpx.Response(429, json={"detail": "slow down"})
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov9",
+                            "title": "whoosh",
+                            "duration": 2,
+                            "license": "cc0",
+                            "url": "https://cdn.test/short.mp3",
+                            "foreign_landing_url": "https://ov.test/9",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=short_bytes)
+
+    candidates, warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=1,
+        providers=["freesound", "openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+    assert len(candidates) == 1
+    assert candidates[0].provider == "openverse"
+    assert any("freesound" in item and "429" in item for item in warnings)
+
+
+def test_jamendo_attribution_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("FREESOUND_API_KEY", raising=False)
+    monkeypatch.setenv("JAMENDO_CLIENT_ID", "client")
+    long_bytes = _tone_bytes(tmp_path, "long.mp3", seconds=11.0, freq=220)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.jamendo.com" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": 99,
+                            "name": "corporate bed",
+                            "duration": 180,
+                            "license_ccurl": (
+                                "https://creativecommons.org/licenses/by/3.0/"
+                            ),
+                            "shareurl": "https://jamendo.test/99",
+                            "audiodownload_allowed": False,
+                            "audiodownload": "",
+                            "audio": "https://cdn.test/long.mp3",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=long_bytes)
+
+    denied, _denied_warnings = search_audio(
+        "corporate",
+        tmp_path / "denied",
+        kind="music",
+        limit=1,
+        providers=["jamendo"],
+        transport=httpx.MockTransport(handler),
+    )
+    assert denied == []
+
+    allowed, warnings = search_audio(
+        "corporate",
+        tmp_path / "allowed",
+        kind="music",
+        limit=1,
+        providers=["jamendo"],
+        allow_attribution=True,
+        transport=httpx.MockTransport(handler),
+    )
+    assert warnings == []
+    assert len(allowed) == 1
+    assert allowed[0].provider == "jamendo"
+    assert allowed[0].license == "CC-BY"
+    assert allowed[0].attribution_required is True
+    assert allowed[0].source_url == "https://jamendo.test/99"
+    assert allowed[0].local_path.endswith(".wav")
+
+
+def test_local_audio_dir_kind_and_duration(
+    tmp_path: Path,
+) -> None:
+    media = tmp_path / "media"
+    music = _make_tone(
+        media / "music" / "corporate ambient.wav",
+        seconds=11.0,
+        freq=220,
+    )
+    _make_tone(
+        media / "music" / "short bed.wav",
+        seconds=2.0,
+        freq=330,
+    )
+    sfx = _make_tone(
+        media / "sfx" / "whoosh soft.mp3",
+        seconds=1.0,
+        freq=880,
+    )
+    music_candidates, music_warnings = search_audio(
+        "corporate",
+        tmp_path / "music-out",
+        kind="music",
+        limit=5,
+        local_audio_dir=media,
+        providers=["local"],
+    )
+    assert music_warnings == []
+    assert [item.local_path for item in music_candidates] == [
+        str(music.resolve())
+    ]
+    assert music_candidates[0].license == "local_curated"
+    assert music_candidates[0].license_safe is True
+    assert music_candidates[0].duration_sec >= 10.0
+
+    sfx_candidates, sfx_warnings = search_audio(
+        "whoosh",
+        tmp_path / "sfx-out",
+        kind="sfx",
+        limit=5,
+        local_audio_dir=media,
+        providers=["local"],
+    )
+    assert sfx_warnings == []
+    assert [item.local_path for item in sfx_candidates] == [
+        str(sfx.resolve())
+    ]
+    assert sfx_candidates[0].kind == "sfx"
+
+
+def test_corrupt_download_discarded_without_leftovers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "bad1",
+                            "title": "corrupt",
+                            "duration": 2,
+                            "license": "cc0",
+                            "url": "https://cdn.test/bad.mp3",
+                            "foreign_landing_url": "https://ov.test/bad",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            content=b"<html>not audio</html>",
+            headers={"content-type": "text/html"},
+        )
+
+    output = tmp_path / "out"
+    candidates, warnings = search_audio(
+        "corrupt",
+        output,
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+    assert candidates == []
+    assert any("openverse" in item for item in warnings)
+    leftovers = [
+        path
+        for path in output.rglob("*")
+        if path.is_file()
+    ]
+    assert leftovers == []
+
+
+def test_prepare_audio_wav_converts_and_rejects_corrupt(
+    tmp_path: Path,
+) -> None:
+    source = _make_tone(
+        tmp_path / "source.mp3",
+        seconds=2.0,
+        freq=440,
+        sample_rate=22050,
+        channels=1,
+    )
+    dest = tmp_path / "prepared.wav"
+    prepared, probe = prepare_audio_wav(source, dest)
+    assert prepared == dest.resolve()
+    assert probe.sample_rate == 48000
+    assert probe.channels == 2
+    assert probe.has_audio is True
+    assert 1.8 <= probe.duration_sec <= 2.2
+
+    normalized_dest = tmp_path / "normalized.wav"
+    _path, normalized_probe = prepare_audio_wav(
+        source,
+        normalized_dest,
+        target_lufs=-16.0,
+    )
+    assert normalized_probe.sample_rate == 48000
+    assert normalized_probe.channels == 2
+    measured_lufs, _tp = measure_loudness(normalized_dest)
+    assert abs(measured_lufs - (-16.0)) <= 2.5
+
+    corrupt = tmp_path / "corrupt.mp3"
+    corrupt.write_bytes(b"not an mp3 at all")
+    bad_dest = tmp_path / "bad.wav"
+    with pytest.raises(ValueError, match="invalid_audio_asset"):
+        prepare_audio_wav(corrupt, bad_dest)
+    assert not bad_dest.exists()
+    assert not list(tmp_path.glob("*.tmp.*"))
+
+    with pytest.raises(FileNotFoundError, match="audio_asset_missing"):
+        prepare_audio_wav(tmp_path / "missing.mp3", tmp_path / "x.wav")

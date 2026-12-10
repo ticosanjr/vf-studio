@@ -144,6 +144,7 @@ class KdenliveClipItem(BaseModel):
     volume_keyframes: list[KdenliveVolumeKeyframe] = Field(
         default_factory=list
     )
+    gain_db: float = Field(default=0.0, ge=-60.0, le=24.0)
 
 
 class KdenliveTrackSpec(BaseModel):
@@ -154,6 +155,7 @@ class KdenliveTrackSpec(BaseModel):
     clips: list[KdenliveClipItem] = Field(default_factory=list)
     mute: bool = False
     hide: bool = False
+    gain_db: float = Field(default=0.0, ge=-60.0, le=24.0)
 
 
 class KdenliveProjectSpec(BaseModel):
@@ -509,18 +511,25 @@ def _append_volume_filter(
     *,
     filter_id: int,
 ) -> None:
-    if not clip.volume_keyframes:
+    if not clip.volume_keyframes and abs(clip.gain_db) < 0.05:
         return
     source_in, source_out = _source_range(clip, profile)
-    level_parts: list[str] = []
-    for keyframe in clip.volume_keyframes:
-        timecode = frames_to_mlt_timecode(
-            source_in + keyframe.frame_offset,
-            profile.fps_num,
-            profile.fps_den,
-        )
-        level_parts.append(f"{timecode}={keyframe.db:.6g}")
-    levels = ";".join(level_parts)
+    if clip.volume_keyframes:
+        level_parts: list[str] = []
+        for keyframe in clip.volume_keyframes:
+            adjusted_db = max(
+                -60.0,
+                min(24.0, keyframe.db + clip.gain_db),
+            )
+            timecode = frames_to_mlt_timecode(
+                source_in + keyframe.frame_offset,
+                profile.fps_num,
+                profile.fps_den,
+            )
+            level_parts.append(f"{timecode}={adjusted_db:.6g}")
+        levels = ";".join(level_parts)
+    else:
+        levels = f"{clip.gain_db:.2f}"
     volume_filter = ET.SubElement(
         entry,
         "filter",
@@ -541,6 +550,10 @@ def _append_volume_filter(
     _property(volume_filter, "mlt_service", "volume")
     _property(volume_filter, "kdenlive_id", "volume")
     _property(volume_filter, "internal_added", 237)
+    if not clip.volume_keyframes:
+        _property(volume_filter, "window", "75")
+        _property(volume_filter, "max_gain", "24dB")
+        _property(volume_filter, "channel_mask", "-1")
     _property(volume_filter, "level", levels)
 
 
@@ -571,7 +584,7 @@ def _append_clip_filters(
                 filter_id=filter_ids[0],
                 fade_in=False,
             )
-        if clip.volume_keyframes:
+        if clip.volume_keyframes or abs(clip.gain_db) >= 0.05:
             filter_ids[0] += 1
             _append_volume_filter(
                 entry,
@@ -682,6 +695,7 @@ def _append_track_tractor(
     kind: Literal["audio", "video"],
     mute: bool,
     hide: bool,
+    gain_db: float = 0.0,
     seq_out: str,
     filter_ids: list[int],
 ) -> None:
@@ -740,6 +754,22 @@ def _append_track_tractor(
             _property(audio_filter, prop_name, prop_value)
         _property(audio_filter, "internal_added", 237)
         _property(audio_filter, "disable", 1)
+    if abs(gain_db) < 0.05:
+        return
+    filter_ids[0] += 1
+    gain_filter = ET.SubElement(
+        tractor,
+        "filter",
+        id=f"filter{filter_ids[0]}",
+    )
+    _property(gain_filter, "mlt_service", "volume")
+    _property(gain_filter, "kdenlive_id", "volume")
+    _property(gain_filter, "window", "75")
+    _property(gain_filter, "max_gain", "24dB")
+    _property(gain_filter, "channel_mask", "-1")
+    _property(gain_filter, "level", f"{gain_db:.2f}")
+    _property(gain_filter, "internal_added", 237)
+    _property(gain_filter, "disable", 0)
 
 
 def _av_groups(
@@ -966,6 +996,7 @@ def _append_tracks(
             kind=track.kind,
             mute=track.mute,
             hide=track.hide,
+            gain_db=track.gain_db,
             seq_out=seq_out,
             filter_ids=filter_ids,
         )

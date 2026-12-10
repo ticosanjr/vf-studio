@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Literal
 
@@ -178,6 +179,21 @@ def _meta_int(meta: dict[str, Any], key: str, default: int = 0) -> int:
         return default
 
 
+def _meta_float(
+    meta: dict[str, Any],
+    key: str,
+    default: float = 0.0,
+) -> float:
+    raw = meta.get(key, default)
+    if isinstance(raw, bool):
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) else default
+
+
 def _transform_keyframes(
     meta: dict[str, Any],
 ) -> list[KdenliveTransformKeyframe]:
@@ -259,6 +275,10 @@ def _clip_from_entry(
             fade_in_frames=max(0, _meta_int(meta, "fade_in_frames", 0)),
             fade_out_frames=max(0, _meta_int(meta, "fade_out_frames", 0)),
             volume_keyframes=_volume_keyframes(meta),
+            gain_db=max(
+                -60.0,
+                min(24.0, _meta_float(meta, "gain_db", 0.0)),
+            ),
         )
     return KdenliveClipItem(
         asset_id=asset_id,
@@ -393,7 +413,9 @@ def compile_envelope_kdenlive(
     existing_names = {track.name for track in tracks}
     subtitle_ass_path = ""
     video_entries: list[tuple[str, AssetEntry]] = []
-    audio_entries: list[tuple[str, AssetEntry]] = []
+    music_entries: list[tuple[str, AssetEntry]] = []
+    sfx_entries: list[tuple[str, AssetEntry]] = []
+    dialogue_gain_db: float | None = None
 
     for stage, raw_manifest in job.manifests.items():
         manifest_path = _resolve_from_job(job_path, raw_manifest)
@@ -423,13 +445,34 @@ def compile_envelope_kdenlive(
                 if _asset_kind(entry) in {"video", "image"}:
                     video_entries.append((stage, entry))
         elif stage == "audio":
+            raw_gain = manifest.meta.get("dialogue_gain_db")
+            if not isinstance(raw_gain, bool):
+                try:
+                    gain_value = float(raw_gain)  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    gain_value = 0.0
+                if math.isfinite(gain_value) and abs(gain_value) >= 0.05:
+                    dialogue_gain_db = max(
+                        -12.0,
+                        min(18.0, gain_value),
+                    )
             for entry in approved:
-                if _asset_kind(entry) == "audio":
-                    audio_entries.append((stage, entry))
+                if entry.kind == "music":
+                    music_entries.append((stage, entry))
+                elif entry.kind in {"sfx", "audio"}:
+                    sfx_entries.append((stage, entry))
+
+    if dialogue_gain_db is not None:
+        for index, track in enumerate(tracks):
+            if track.kind == "audio":
+                tracks[index] = track.model_copy(
+                    update={"gain_db": dialogue_gain_db}
+                )
+                break
 
     assets_out: list[KdenliveAsset] = []
-    audio_tracks = _allocate_tracks(
-        audio_entries,
+    music_tracks = _allocate_tracks(
+        music_entries,
         kind="audio",
         prefix="A",
         profile=base.profile,
@@ -437,7 +480,21 @@ def compile_envelope_kdenlive(
         existing_names=existing_names,
         assets_out=assets_out,
     )
-    tracks.extend(audio_tracks)
+    tracks.extend(music_tracks)
+    assets.extend(assets_out)
+    assets_out = []
+    if sfx_entries and not music_entries and "A2" not in existing_names:
+        existing_names.add("A2")
+    sfx_tracks = _allocate_tracks(
+        sfx_entries,
+        kind="audio",
+        prefix="A",
+        profile=base.profile,
+        used_asset_ids=used_asset_ids,
+        existing_names=existing_names,
+        assets_out=assets_out,
+    )
+    tracks.extend(sfx_tracks)
     assets.extend(assets_out)
     assets_out = []
     video_tracks = _allocate_tracks(
