@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
-from uuid import uuid4
+
+from vf_core.workspace import write_text_atomic
 
 from . import __version__
 from .models import CaptionChunk, CaptionWordTiming
@@ -283,16 +283,7 @@ def render_srt(chunks: Sequence[CaptionChunk]) -> str:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(
-        f".{target.name}.{uuid4().hex}.tmp"
-    )
-    try:
-        temporary.write_text(text, encoding="utf-8")
-        os.replace(temporary, target)
-    finally:
-        temporary.unlink(missing_ok=True)
+    write_text_atomic(Path(path), text)
 
 
 def write_captions_files(

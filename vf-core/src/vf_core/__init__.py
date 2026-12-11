@@ -1,5 +1,7 @@
 """vf-core: shared media, transcript and review primitives."""
 
+__version__ = "1.4.0"
+
 from .env import (
     configure_clean_cli,
     load_workspace_env,
@@ -17,7 +19,7 @@ from .envelope import (
     strip_final_suffix,
     upsert_stage_manifest,
 )
-from .ffmpeg import probe_webm_has_alpha
+from .ffmpeg import kill_process_tree, probe_webm_has_alpha
 from .kdenlive import (
     KdenliveCornersSpec,
     KdenliveCropSpec,
@@ -28,6 +30,7 @@ from .melt import render_kdenlive_mp4
 from .progress import TaskProgress, compute_task_timeout
 from .qa_sheet import generate_qa_contact_sheet
 from .review import build_review_html, build_transcript_check_html
+from .setup_local import mcp_setup_cli, register_mcp_package
 from .themes import (
     BrandTheme,
     hex_to_ass_color,
@@ -40,12 +43,15 @@ from .workspace import (
     SearchCache,
     build_project_dashboard_html,
     clean_project_cache,
+    write_text_atomic,
 )
-
-__version__ = "1.4.0"
 
 __all__ = [
     "__version__",
+    "write_text_atomic",
+    "register_mcp_package",
+    "mcp_setup_cli",
+    "kill_process_tree",
     "upsert_env_key",
     "resolve_workspace_env_path",
     "mask_secret",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import warnings
@@ -46,6 +47,7 @@ from vf_core.qa_sheet import (
 )
 from vf_core.review import build_review_html
 from vf_core.validator import (
+    _catalog_lookup,
     _collect_attributions,
     _credits_markdown,
     _load_catalogs,
@@ -1068,3 +1070,176 @@ def test_qa_sheet_directed_samples_from_job(tmp_path: Path) -> None:
         encoding="utf-8"
     )
     assert "broll:directed_broll" in report_html
+
+
+def test_validator_catalog_lookup_normcase(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        os.path, "normcase", lambda value: str(value).lower()
+    )
+    (tmp_path / "broll_catalog.json").write_text(
+        json.dumps(
+            {
+                "cand-1": {
+                    "local_path": "/tmp/Shared.MP4",
+                    "creator": "Ada Lovelace",
+                    "license": "CC-BY",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    catalogs = _load_catalogs([tmp_path])
+    hit = _catalog_lookup("/tmp/shared.mp4", catalogs, [tmp_path])
+    assert hit is not None
+    assert hit["creator"] == "Ada Lovelace"
+
+
+def test_validator_single_xml_parse(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import xml.etree.ElementTree as ET
+
+    kdenlive, job_path, _out_dir = _project(tmp_path)
+    original_parse = ET.parse
+    calls = {"count": 0}
+
+    def counting_parse(*args, **kwargs):
+        calls["count"] += 1
+        return original_parse(*args, **kwargs)
+
+    monkeypatch.setattr(ET, "parse", counting_parse)
+    result = validate_final_project(kdenlive, job_path)
+    assert result["ok"] is True, result["errors"]
+    assert calls["count"] == 1
+
+
+def test_probe_webm_has_alpha_single_ffprobe_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vf_core.ffmpeg as ffmpeg_module
+
+    ffmpeg = find_ffmpeg()
+    alpha_webm = tmp_path / "alpha1pass.webm"
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:d=1:r=10",
+            "-vf",
+            "format=yuva420p,geq=r='255':g='0':b='0':a='128'",
+            "-c:v",
+            "libvpx-vp9",
+            "-pix_fmt",
+            "yuva420p",
+            "-auto-alt-ref",
+            "0",
+            "-b:v",
+            "0",
+            "-crf",
+            "30",
+            str(alpha_webm),
+        ],
+        timeout=120.0,
+        stage="core_alpha_onepass",
+    )
+    original = ffmpeg_module.run_ffmpeg_safe
+    calls = {"ffprobe": 0}
+
+    def counting_run(argv, **kwargs):
+        if "ffprobe" in Path(str(argv[0])).name:
+            calls["ffprobe"] += 1
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(
+        ffmpeg_module, "run_ffmpeg_safe", counting_run
+    )
+    assert probe_webm_has_alpha(alpha_webm) is True
+    assert calls["ffprobe"] == 1
+
+
+def test_qa_sheet_parallel_order_and_timeout(tmp_path: Path) -> None:
+    if find_melt() is None:
+        pytest.skip("melt not found")
+    ffmpeg = find_ffmpeg()
+    video = tmp_path / "parallel.mp4"
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=320x180:d=2:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(video),
+        ],
+        timeout=120.0,
+        stage="core_qa_parallel_video",
+    )
+    asset = KdenliveAsset(
+        asset_id="base",
+        path=str(video),
+        kind="video",
+        duration_frames=60,
+        width=320,
+        height=180,
+        fps_num=30,
+        fps_den=1,
+    )
+    clip = KdenliveClipItem(
+        asset_id="base",
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=60,
+    )
+    spec = KdenliveProjectSpec(
+        profile=_profile(),
+        assets=[asset],
+        tracks=[
+            KdenliveTrackSpec(name="V1", kind="video", clips=[clip]),
+            KdenliveTrackSpec(name="A1", kind="audio", clips=[clip]),
+        ],
+    )
+    project = tmp_path / "parallel.kdenlive"
+    from vf_core.kdenlive import compile_kdenlive_project
+
+    compile_kdenlive_project(spec, project)
+
+    result = generate_qa_contact_sheet(
+        project,
+        tmp_path / "parallel out",
+        timestamps_sec=[0.2, 0.8, 1.4, 1.9],
+        timeout_sec=0.0,
+    )
+    assert result["ok"] is True, result
+    assert result["frames"] == sorted(result["frames"])
+    assert result["frame_count"] == 4
+
+    timed_out = generate_qa_contact_sheet(
+        project,
+        tmp_path / "timeout out",
+        timestamps_sec=[0.2, 0.8, 1.4, 1.9],
+        timeout_sec=0.001,
+    )
+    assert timed_out["ok"] is False
+    assert timed_out["error_code"] == "qa_sheet_timeout"

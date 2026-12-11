@@ -7,7 +7,11 @@ import json
 import math
 import os
 import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ET
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -15,15 +19,45 @@ from PIL import Image, ImageDraw
 
 from .ffmpeg import CoreMediaError, find_ffmpeg, run_ffmpeg_safe
 from .kdenlive import validate_kdenlive_file
-from .melt import _profile_fps, _run_melt, find_melt
+from .melt import _run_melt, find_melt
 
 
-def _project_total_frames(project: Path) -> int:
+def _parse_project_timing(
+    project: Path,
+) -> tuple[Any, int, int, int]:
+    """Single XML parse returning (root, fps_num, fps_den, total_frames)."""
     try:
-        report = validate_kdenlive_file(project)
+        root = ET.parse(project).getroot()
+    except (ET.ParseError, OSError) as exc:
+        raise CoreMediaError(
+            f"could not read Kdenlive profile: {exc}",
+            code="invalid_kdenlive_file",
+        ) from exc
+    profile = root.find("profile")
+    if profile is None:
+        raise CoreMediaError(
+            "Kdenlive profile missing",
+            code="invalid_kdenlive_file",
+        )
+    try:
+        fps_num = int(profile.get("frame_rate_num", "25"))
+        fps_den = int(profile.get("frame_rate_den", "1"))
+    except ValueError as exc:
+        raise CoreMediaError(
+            "invalid Kdenlive frame rate",
+            code="invalid_kdenlive_file",
+        ) from exc
+    if fps_num <= 0 or fps_den <= 0:
+        raise CoreMediaError(
+            "invalid Kdenlive frame rate",
+            code="invalid_kdenlive_file",
+        )
+    try:
+        report = validate_kdenlive_file(project, parsed_root=root)
+        total_frames = int(report.get("total_frames") or 0)
     except (OSError, ValueError):
-        return 0
-    return int(report.get("total_frames") or 0)
+        total_frames = 0
+    return root, fps_num, fps_den, total_frames
 
 
 def _sample_frame_indices(
@@ -282,7 +316,9 @@ def generate_qa_contact_sheet(
             "message": f"project not found: {project}",
         }
     try:
-        fps_num, fps_den = _profile_fps(project)
+        _root, fps_num, fps_den, total_frames = _parse_project_timing(
+            project
+        )
     except CoreMediaError as exc:
         return {
             "ok": False,
@@ -290,7 +326,6 @@ def generate_qa_contact_sheet(
             "message": str(exc),
         }
     fps = fps_num / fps_den if fps_den else 30.0
-    total_frames = _project_total_frames(project)
     labelled: list[tuple[int, str]]
     if timestamps_sec is not None:
         frame_indices = [
@@ -340,50 +375,136 @@ def generate_qa_contact_sheet(
     )
     output.mkdir(parents=True, exist_ok=True)
     extracted: list[tuple[int, Path, str]] = []
-    try:
-        with tempfile.TemporaryDirectory(
-            prefix="vf_core_qa_frames_"
-        ) as raw:
-            frames_dir = Path(raw)
-            for position, (frame, label) in enumerate(labelled):
-                dest_png = frames_dir / f"frame{position:03d}.png"
-                ok = _extract_frame_png(
+    deadline = time.monotonic() + budget_sec
+    cancel_event = threading.Event()
+
+    def _extract_one(
+        position: int,
+        frame: int,
+        label: str,
+        frames_dir: Path,
+    ) -> tuple[int, Path, str, str, BaseException | None]:
+        if cancel_event.is_set() or time.monotonic() > deadline:
+            cancel_event.set()
+            return position, frame, label, "timeout", None
+        dest_png = frames_dir / f"frame{position:03d}.png"
+        try:
+            ok = _extract_frame_png(
+                melt,
+                project,
+                frame,
+                dest_png,
+                timeout_sec=per_frame_timeout,
+            )
+            if not ok:
+                ok = _fallback_frame_via_mkv(
                     melt,
                     project,
                     frame,
                     dest_png,
                     timeout_sec=per_frame_timeout,
+                    fps=fps,
                 )
-                if not ok:
-                    ok = _fallback_frame_via_mkv(
-                        melt,
-                        project,
-                        frame,
-                        dest_png,
-                        timeout_sec=per_frame_timeout,
-                        fps=fps,
+        except CoreMediaError as exc:
+            cancel_event.set()
+            kind = "timeout" if exc.code == "melt_timeout" else "error"
+            return position, frame, label, kind, exc
+        if not ok:
+            cancel_event.set()
+            return position, frame, label, "failed", None
+        try:
+            with Image.open(dest_png) as image:
+                image.load()
+                retained = frames_dir / f"keep{position:03d}.png"
+                image.convert("RGB").save(retained, format="PNG")
+        except OSError:
+            cancel_event.set()
+            return position, frame, label, "invalid", None
+        return position, frame, label, "ok", retained  # type: ignore[return-value]
+
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix="vf_core_qa_frames_"
+        ) as raw:
+            frames_dir = Path(raw)
+            workers = max(1, min(3, len(labelled)))
+            results: dict[int, tuple[int, Path, str, str, Any]] = {}
+            if workers == 1:
+                for position, (frame, label) in enumerate(labelled):
+                    outcome = _extract_one(
+                        position, frame, label, frames_dir
                     )
-                if not ok:
+                    results[position] = outcome
+                    if outcome[3] != "ok":
+                        break
+            else:
+                with ThreadPoolExecutor(
+                    max_workers=workers
+                ) as executor:
+                    futures = {
+                        executor.submit(
+                            _extract_one,
+                            position,
+                            frame,
+                            label,
+                            frames_dir,
+                        ): position
+                        for position, (frame, label) in enumerate(
+                            labelled
+                        )
+                    }
+                    for future in as_completed(futures):
+                        outcome = future.result()
+                        results[outcome[0]] = outcome
+                        if outcome[3] != "ok":
+                            cancel_event.set()
+            for position in range(len(labelled)):
+                outcome = results.get(position)
+                if outcome is None:
+                    if cancel_event.is_set() or (
+                        time.monotonic() > deadline
+                    ):
+                        return {
+                            "ok": False,
+                            "error_code": "qa_sheet_timeout",
+                            "message": "qa sheet extraction timed out",
+                        }
+                    continue
+                _pos, frame, label, kind, payload = outcome
+                if kind == "timeout":
+                    message = (
+                        str(payload)
+                        if isinstance(payload, BaseException)
+                        else "qa sheet extraction timed out"
+                    )
+                    return {
+                        "ok": False,
+                        "error_code": "qa_sheet_timeout",
+                        "message": message,
+                    }
+                if kind == "error" and isinstance(
+                    payload, CoreMediaError
+                ):
+                    return {
+                        "ok": False,
+                        "error_code": payload.code,
+                        "message": str(payload),
+                    }
+                if kind == "failed":
                     return {
                         "ok": False,
                         "error_code": "qa_sheet_frame_failed",
                         "message": f"frame {frame} extraction failed",
                         "frame": frame,
                     }
-                extracted.append((frame, dest_png, label))
-                try:
-                    with Image.open(dest_png) as image:
-                        image.load()
-                        retained = frames_dir / f"keep{position:03d}.png"
-                        image.convert("RGB").save(retained, format="PNG")
-                    extracted[-1] = (frame, retained, label)
-                except OSError:
+                if kind == "invalid":
                     return {
                         "ok": False,
                         "error_code": "qa_sheet_frame_failed",
                         "message": f"frame {frame} is not a valid PNG",
                         "frame": frame,
                     }
+                extracted.append((frame, payload, label))
             sheet_path = _build_contact_sheet(
                 extracted,
                 fps=fps,

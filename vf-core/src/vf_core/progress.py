@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,9 +41,16 @@ class TaskProgress:
         self.total = max(0, int(total))
         self.filename = filename
         self._started = time.monotonic()
+        self._lock = threading.Lock()
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
     def _write(self, current: int, message: str) -> None:
+        # Serialized so concurrent ThreadPoolExecutor workers cannot
+        # interleave temp files or corrupt the heartbeat JSON.
+        with self._lock:
+            self._write_locked(current, message)
+
+    def _write_locked(self, current: int, message: str) -> None:
         current = max(0, int(current))
         percent = (
             round(current * 100.0 / self.total, 2)

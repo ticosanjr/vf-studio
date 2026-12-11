@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
-import json
 import os
 import re
 import shutil
@@ -11,12 +9,24 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from vf_core.setup_local import (
+    SetupError,
+    mcp_setup_cli,
+    register_mcp_package,
+)
+
 from . import __version__
 from .mcp_server import run_self_check
 
+__all__ = [
+    "SetupError",
+    "main",
+    "run",
+    "run_self_check",
+]
 
-class SetupError(RuntimeError):
-    """Raised when local motion registration cannot proceed safely."""
+_SERVER_NAME = "vf-motion"
+_GUIDE_FILENAME = "VF_MOTION_GUIDE.md"
 
 
 def _global_config_dirs() -> list[Path]:
@@ -66,28 +76,8 @@ def _guide_source() -> Path:
     if packaged_guide.is_file():
         return packaged_guide
     raise SetupError(
-        "AGENTS.md not found; reinstall vf-motion with its package data"
-    )
-
-
-def _read_config(path: Path) -> dict[str, Any]:
-    try:
-        text = path.read_text(encoding="utf-8-sig")
-    except OSError as exc:
-        raise SetupError(f"cannot read {path}: {exc}") from exc
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise SetupError(f"invalid JSON in {path}: {exc}") from exc
-    if not isinstance(payload, dict):
-        raise SetupError(f"{path} must contain a JSON object")
-    return payload
-
-
-def _write_config(path: Path, payload: dict[str, Any]) -> None:
-    path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+        "AGENTS.md not found; reinstall vf-motion with its package "
+        "data"
     )
 
 
@@ -98,122 +88,27 @@ def run(
     self_check: bool = True,
 ) -> dict[str, Any]:
     """Register the vf-motion MCP server in ``target_dir/opencode.json``."""
-    target = Path(target_dir).expanduser().resolve()
-    for global_dir in _global_config_dirs():
-        if target == global_dir or global_dir in target.parents:
-            raise SetupError("global_config_forbidden")
-
-    if target.exists() and not target.is_dir():
-        raise SetupError(f"target is not a directory: {target}")
-    if not target.exists():
-        if not create:
-            raise SetupError(
-                f"target directory does not exist: {target}"
-            )
-        target.mkdir(parents=True, exist_ok=True)
-
-    config_path = target / "opencode.json"
-    backup_path = target / "opencode.json.bak"
-    warnings: list[str] = []
-    backup: str | None = None
-
-    if config_path.is_file():
-        payload = _read_config(config_path)
-        mcp_config = payload.get("mcp")
-        if mcp_config is None:
-            mcp_config = {}
-            payload["mcp"] = mcp_config
-        if not isinstance(mcp_config, dict):
-            raise SetupError(f"mcp in {config_path} must be a JSON object")
-        shutil.copy2(config_path, backup_path)
-        backup = str(backup_path.resolve())
-    else:
-        payload = {
-            "$schema": "https://opencode.ai/config.json",
-            "mcp": {},
-        }
-        mcp_config = payload["mcp"]
-
-    existing = mcp_config.get("vf-motion")
-    entry: dict[str, Any] = (
-        dict(existing) if isinstance(existing, dict) else {}
+    return register_mcp_package(
+        target_dir,
+        create=create,
+        self_check=self_check,
+        server_name=_SERVER_NAME,
+        version=__version__,
+        global_config_dirs_fn=_global_config_dirs,
+        mcp_command_fn=_mcp_command,
+        guide_source_fn=_guide_source,
+        run_self_check_fn=run_self_check,
+        guide_filename=_GUIDE_FILENAME,
+        preserve_bom=False,
     )
-    environment = entry.get("environment")
-    if isinstance(environment, dict):
-        environment = dict(environment)
-    else:
-        environment = {}
-    environment["PYTHONUTF8"] = "1"
-    environment["PYTHONIOENCODING"] = "utf-8"
-    entry.update(
-        {
-            "type": "local",
-            "command": _mcp_command(),
-            "enabled": True,
-            "environment": environment,
-        }
-    )
-    mcp_config["vf-motion"] = entry
-    _write_config(config_path, payload)
-
-    guide_source = _guide_source()
-    agents_path = target / "AGENTS.md"
-    guide_path = target / "VF_MOTION_GUIDE.md"
-    agents_created: str | None = None
-    guide_created: str | None = None
-    if not agents_path.exists():
-        shutil.copyfile(guide_source, agents_path)
-        agents_created = str(agents_path.resolve())
-    else:
-        shutil.copyfile(guide_source, guide_path)
-        guide_created = str(guide_path.resolve())
-        warnings.append(
-            "AGENTS.md already exists; wrote VF_MOTION_GUIDE.md instead "
-            "(the existing AGENTS.md was not modified)."
-        )
-
-    check = run_self_check() if self_check else None
-    return {
-        "ok": True,
-        "version": __version__,
-        "target_dir": str(target),
-        "opencode_json": str(config_path.resolve()),
-        "backup": backup,
-        "agents_md": agents_created,
-        "vf_motion_guide": guide_created,
-        "mcp": {"vf-motion": mcp_config["vf-motion"]},
-        "warnings": warnings,
-        "self_check": check,
-    }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="vf-motion-setup-local")
-    parser.add_argument("target_dir", help="local OpenCode project directory")
-    parser.add_argument(
-        "--create",
-        action="store_true",
-        help="create the target directory if it does not exist",
+    return mcp_setup_cli(
+        argv,
+        prog=f"{_SERVER_NAME}-setup-local",
+        register_fn=run,
     )
-    parser.add_argument(
-        "--no-self-check",
-        action="store_true",
-        help="skip FFmpeg/melt/provider self-check",
-    )
-    args = parser.parse_args(argv)
-    try:
-        summary = run(
-            args.target_dir,
-            create=args.create,
-            self_check=not args.no_self_check,
-        )
-    except Exception as exc:
-        print(f"vf-motion setup failed: {exc}", file=sys.stderr)
-        return 1
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
-    for warning in summary["warnings"]:
-        print(f"WARNING: {warning}", file=sys.stderr)
-    return 0
 
 
 if __name__ == "__main__":

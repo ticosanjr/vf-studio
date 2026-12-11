@@ -51,7 +51,7 @@ vf-broll render ./broll/projeto_broll.kdenlive ./broll/preview.mp4 --mode previe
 
 ## Movimentos
 
-- `zoom_in`, `zoom_out`, `pan_left`, `pan_right` e `static`.
+- `zoom_in`, `zoom_out`, `pan_left`, `pan_right`, `tilt_up`, `tilt_down`, `diagonal_kb`, `slide_in_right`, `slide_in_bottom` e `static`.
 - Imagens: keyframes `qtblend` (`frame_offset`, `x`, `y`, `width`, `height`,
   `opacity`, `rotation`) com `zoom_factor` entre `1.00` e `1.18`.
 - Vídeos: `source_in_sec` clampado e fades configuráveis.

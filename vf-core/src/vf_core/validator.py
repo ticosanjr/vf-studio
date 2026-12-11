@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlparse
 
 from .contracts import write_json_atomic
 from .kdenlive import validate_kdenlive_file
+from .workspace import write_text_atomic
 
 USER_FILTER_SERVICES = {
     "brightness",
@@ -233,11 +234,13 @@ def _load_catalogs(
                 local = str(entry.get("local_path") or "")
                 if not local:
                     continue
-                resolved = str(
-                    _resolve(local, [Path(base)]).resolve()
+                resolved = os.path.normcase(
+                    str(_resolve(local, [Path(base)]).resolve())
                 )
                 catalogs.setdefault(resolved, entry)
-                catalogs.setdefault(f"name:{Path(local).name}", entry)
+                catalogs.setdefault(
+                    f"name:{os.path.normcase(Path(local).name)}", entry
+                )
     return catalogs
 
 
@@ -248,11 +251,15 @@ def _catalog_lookup(
 ) -> dict[str, Any] | None:
     if not entry_path or not catalogs:
         return None
-    resolved = str(_resolve(entry_path, bases).resolve())
+    resolved = os.path.normcase(
+        str(_resolve(entry_path, bases).resolve())
+    )
     hit = catalogs.get(resolved)
     if hit is not None:
         return hit
-    return catalogs.get(f"name:{Path(entry_path).name}")
+    return catalogs.get(
+        f"name:{os.path.normcase(Path(entry_path).name)}"
+    )
 
 
 def _collect_attributions(
@@ -388,17 +395,6 @@ def _credits_markdown(
     return "\n".join(lines)
 
 
-def _write_text_atomic(path: Path, content: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    try:
-        temporary.write_text(content, encoding="utf-8")
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return path
-
-
 def validate_final_project(
     kdenlive_path: Path,
     job_state_path: Path,
@@ -430,17 +426,6 @@ def validate_final_project(
         job_ok = False
         errors.append(f"job_state_unreadable: {exc}")
 
-    kdenlive_report: dict[str, Any] | None = None
-    kdenlive_ok = True
-    try:
-        kdenlive_report = validate_kdenlive_file(kdenlive)
-        if kdenlive_report.get("ok") is not True:
-            kdenlive_ok = False
-            errors.append("kdenlive_validation_failed")
-    except (OSError, ValueError) as exc:
-        kdenlive_ok = False
-        errors.append(f"invalid_kdenlive_file: {exc}")
-
     root: ET.Element | None = None
     if kdenlive.is_file():
         try:
@@ -448,6 +433,19 @@ def validate_final_project(
         except (ET.ParseError, OSError) as exc:
             errors.append(f"invalid_kdenlive_xml: {exc}")
             root = None
+
+    kdenlive_report: dict[str, Any] | None = None
+    kdenlive_ok = True
+    try:
+        kdenlive_report = validate_kdenlive_file(
+            kdenlive, parsed_root=root
+        )
+        if kdenlive_report.get("ok") is not True:
+            kdenlive_ok = False
+            errors.append("kdenlive_validation_failed")
+    except (OSError, ValueError) as exc:
+        kdenlive_ok = False
+        errors.append(f"invalid_kdenlive_file: {exc}")
 
     bad_filters = _count_bad_user_filters(root)
     internal_added_ok = bad_filters == 0
@@ -642,7 +640,7 @@ def validate_final_project(
 
     if write_reports and report_path is not None and credits_path is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
-        _write_text_atomic(
+        write_text_atomic(
             credits_path,
             _credits_markdown(attributions, kdenlive.name),
         )

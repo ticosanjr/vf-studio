@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import importlib.util
 import subprocess
 import sys
@@ -1144,3 +1145,58 @@ def test_new_template_real_render_has_alpha(tmp_path: Path) -> None:
         )
         assert probe.has_video is True
         assert probe_webm_has_alpha(output) is True
+
+
+def test_browser_session_inside_event_loop_single_launch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    launches = {"count": 0}
+    original_launch = __import__(
+        "vf_motion.renderer", fromlist=["_launch_browser"]
+    )._launch_browser
+
+    def counting_launch(playwright, executable):
+        launches["count"] += 1
+        return original_launch(playwright, executable)
+
+    monkeypatch.setattr(
+        "vf_motion.renderer._launch_browser", counting_launch
+    )
+
+    async def _run() -> list[Path]:
+        outputs: list[Path] = []
+        with MotionBrowserSession() as session:
+            assert session._executor is not None
+            for index in range(2):
+                html_content = render_template(
+                    "kinetic_title",
+                    {"title": f"A {index}"},
+                    width=320,
+                    height=180,
+                    duration_sec=1.0,
+                )
+                dest = tmp_path / f"async{index}.webm"
+                probe = render_html_alpha_webm(
+                    html_content,
+                    dest,
+                    width=320,
+                    height=180,
+                    fps=10,
+                    duration_sec=1.0,
+                    browser=session,
+                )
+                assert probe.has_video is True
+                assert probe_webm_has_alpha(dest) is True
+                outputs.append(dest)
+            assert session.browser is not None
+            assert session._executor is not None
+        assert session.browser is None
+        assert session._executor is None
+        return outputs
+
+    outputs = asyncio.run(_run())
+    assert len(outputs) == 2
+    assert launches["count"] == 1

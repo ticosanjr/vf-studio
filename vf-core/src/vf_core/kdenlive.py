@@ -1487,12 +1487,24 @@ def _property_text(parent: ET.Element, name: str) -> str:
     return prop.text if prop is not None and prop.text is not None else ""
 
 
-def validate_kdenlive_file(path: Path) -> dict[str, Any]:
-    """Validate the generated Kdenlive document and return a compact report."""
-    try:
-        root = ET.parse(path).getroot()
-    except (ET.ParseError, OSError) as exc:
-        raise ValueError(f"invalid_kdenlive_file: {exc}") from exc
+def validate_kdenlive_file(
+    path: Path,
+    *,
+    parsed_root: Any = None,
+) -> dict[str, Any]:
+    """Validate the generated Kdenlive document and return a compact report.
+
+    ``parsed_root`` may carry an already-parsed XML tree (single-parse
+    callers such as the final-project validator); when given, the file
+    is not parsed again.
+    """
+    if parsed_root is not None:
+        root = parsed_root
+    else:
+        try:
+            root = ET.parse(path).getroot()
+        except (ET.ParseError, OSError) as exc:
+            raise ValueError(f"invalid_kdenlive_file: {exc}") from exc
     if root.tag != "mlt":
         raise ValueError("invalid_kdenlive_file: mlt root missing")
     main_bin = root.find("playlist[@id='main_bin']")

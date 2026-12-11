@@ -44,6 +44,26 @@ vf-studio/
 └── releases/                       # uma pasta por versão, no máximo 3
 ```
 
+## Novidades v2.5.0
+
+- **Refatoração técnica pura** (sem funcionalidade nova e sem tocar
+  no `vf-cut`): correções de bugs silenciosos no Windows
+  (`normcase` em comparações de caminho, escrita atômica com UUID,
+  `TaskProgress` thread-safe, paridade `themes/*.json` × built-ins
+  garantida por teste, handles HTTP fechados no
+  `configure_apis.py`).
+- **Paralelismo real**: `qa_sheet` com até 3 workers (deadline/
+  cancel compartilhados, 1 único parse XML), pré-recorte `.mkv` do
+  B-roll em paralelo com ordem determinística, e `SearchCache`
+  com pruning de expirados + snapshot por `mtime`/`size`.
+- **Motion thread-safe**: `MotionBrowserSession` seguro sob event
+  loop (worker dedicada única) e tuning VP9a
+  (`-row-mt 1 -cpu-used 4 -deadline good`) com alfa real preservado;
+  fontes de legenda varredas uma única vez via cache.
+- **Setups unificados**: os 5 `setup_local.py` delegam ao
+  `register_mcp_package` do `vf-core`, preservando hooks de teste e
+  o comportamento byte a byte (incl. descarte do BOM).
+
 ## Novidades v2.4.0
 
 - **Configuração trivial de APIs**: `configurar_apis.bat` +
@@ -188,8 +208,8 @@ são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe o bundle único `vf-studio-v2.4.0-windows.zip` em
-   [`releases/v2.4.0/`](releases/v2.4.0/) e extraia.
+1. Baixe o bundle único `vf-studio-v2.5.0-windows.zip` em
+   [`releases/v2.5.0/`](releases/v2.5.0/) e extraia.
 2. Execute **`instalar_vf_studio.bat`** uma única vez.
    Ele instala `vf-core[asr]`, `vf-cut[align]`, `vf-captions[asr,align]`,
    `vf-broll`, `vf-audio`, `vf-shorts` e `vf-motion[matte]`, valida
@@ -249,16 +269,19 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v2.4.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.4.0):
-**vf-studio v2.4.0 — Coverr/Unsplash, 10 movimentos, 12 templates,
-9 `camera_fx`, BrandTheme e configuração trivial de APIs**, com
+O release atual é [`v2.5.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.5.0):
+**vf-studio v2.5.0 — Refatoração técnica: Windows sem bugs
+silenciosos, paralelismo em qa_sheet/broll e setups MCP
+unificados**, com
 `vf-core` 1.4.0, `vf-cut` 4.4.1, `vf-captions` 1.5.0,
 `vf-broll` 1.5.0, `vf-audio` 1.5.0, `vf-shorts` 1.3.0 e
 `vf-motion` 1.4.0. Assets e checksums em
 [`releases/v2.4.0/`](releases/v2.4.0/); o histórico fica nas pastas
-por versão em [`releases/`](releases/). O `v2.3.0` eliminou os hangs
-do matte, a sincronia física das legendas e os defeitos do XML
-v2.2.0; o `v2.2.0` trouxe `blur_bg`/`custom_bg`, Drag & Drop e
+por versão em [`releases/`](releases/). O `v2.4.0` trouxe
+Coverr/Unsplash, 10 movimentos, 12 templates, 9 `camera_fx`,
+BrandTheme e configuração trivial de APIs; o `v2.3.0` eliminou os
+hangs do matte, a sincronia física das legendas e os defeitos do
+XML v2.2.0; o `v2.2.0` trouxe `blur_bg`/`custom_bg`, Drag & Drop e
 `camera_fx` na V1.
 
 Cada release exige um repomix novo e mantém no máximo 3 versões em

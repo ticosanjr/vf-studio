@@ -1508,3 +1508,79 @@ def test_new_motions_diagonal_and_slide_melt(tmp_path: Path) -> None:
     )
     center = slide_frame[HEIGHT // 2, WIDTH // 2].astype(int)
     assert center[1] > center[0] + 40
+
+
+def test_parallel_prepare_order_duration_and_failure(
+    tmp_path: Path,
+) -> None:
+    from vf_core.ffmpeg import CoreMediaError
+
+    base_video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=8.0,
+        color="blue",
+    )
+    job_path = _job_fixture(tmp_path, base_video, duration_sec=6.0)
+    clips = [
+        _make_video(
+            tmp_path / f"clip{index}.mp4",
+            seconds=2.0,
+            color=color,
+        )
+        for index, color in enumerate(
+            ("red", "green", "yellow", "magenta")
+        )
+    ]
+
+    def _placement(index: int, clip: Path) -> BrollPlacement:
+        start = 0.2 + index * 1.1
+        return BrollPlacement(
+            asset_id=f"par_{index}",
+            local_path=str(clip),
+            kind="video",
+            start_sec=start,
+            end_sec=start + 0.9,
+            motion="static",
+            fit_mode="cover",
+        )
+
+    result = apply_broll_project(
+        output_dir=tmp_path / "parallel out",
+        job_state_path=job_path,
+        placements=[_placement(i, clip) for i, clip in enumerate(clips)],
+    )
+
+    manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    assert [asset.asset_id for asset in manifest.assets] == [
+        "par_0",
+        "par_1",
+        "par_2",
+        "par_3",
+    ]
+    for asset in manifest.assets:
+        assert asset.path.endswith(".mkv")
+        assert Path(asset.path).is_file()
+        prepared = probe_media(asset.path)
+        assert abs(float(prepared.duration_sec) - 0.9) < 0.15
+        assert (prepared.width, prepared.height) == (WIDTH, HEIGHT)
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    assert not list((tmp_path / "parallel out").rglob("*.tmp.*"))
+
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(b"not a real video")
+    mixed_clips = [clips[0], broken, clips[2], clips[3]]
+    fail_output = tmp_path / "parallel fail out"
+    with pytest.raises((CoreMediaError, ValueError, OSError)):
+        apply_broll_project(
+            output_dir=fail_output,
+            job_state_path=job_path,
+            placements=[
+                _placement(i, clip) for i, clip in enumerate(mixed_clips)
+            ],
+        )
+    assert not list(fail_output.rglob("*.tmp.*"))
+    assert not (fail_output / "manifests" / "broll.json").exists()
+    read_json_model(job_path, JobState)

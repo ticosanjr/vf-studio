@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Collection
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -565,7 +567,8 @@ def _font_roots() -> list[Path]:
     ]
 
 
-def _installed_font_keys() -> set[str]:
+@lru_cache(maxsize=1)
+def _installed_font_keys() -> frozenset[str]:
     keys: set[str] = set()
     for root in _font_roots():
         if not root.is_dir():
@@ -576,10 +579,10 @@ def _installed_font_keys() -> set[str]:
             keys.add(
                 path.stem.casefold().replace(" ", "").replace("-", "")
             )
-    return keys
+    return frozenset(keys)
 
 
-def _font_available(name: str, installed: set[str]) -> bool:
+def _font_available(name: str, installed: Collection[str]) -> bool:
     key = name.casefold().replace(" ", "").replace("-", "")
     aliases = _FONT_ALIASES.get(key, (key,))
     return any(

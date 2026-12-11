@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -15,7 +16,9 @@ from vf_core.env import (
     upsert_env_key,
 )
 from vf_core.themes import (
+    _BUILTIN_THEMES,
     BrandTheme,
+    _load_theme_file,
     hex_to_ass_color,
     list_brand_themes,
     load_brand_theme,
@@ -285,3 +288,121 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
     assert vf_core.__version__ == "1.4.0"
+
+
+def test_clean_project_cache_normcase_varied_case(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Simulate Windows semantics on POSIX: normcase folds case.
+    monkeypatch.setattr(
+        os.path, "normcase", lambda value: str(value).lower()
+    )
+    out = tmp_path / "out"
+    manifests = out / "manifests"
+    manifests.mkdir(parents=True)
+    pool = out / "broll_pool"
+    pool.mkdir()
+    used = pool / "Used.MP4"
+    used.write_bytes(b"used")
+    (pool / "unused.mp4").write_bytes(b"unused")
+    (manifests / "broll.json").write_text(
+        json.dumps(
+            {
+                "assets": [
+                    {"path": str((pool / "used.mp4").resolve())}
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = clean_project_cache(out)
+    assert used.is_file()
+    assert not (pool / "unused.mp4").exists()
+    assert result["removed"] == ["broll_pool/unused.mp4"]
+
+
+def test_search_cache_pruning_and_mtime_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vf_core.workspace as workspace_module
+
+    cache_dir = tmp_path / "cache"
+    cache = SearchCache(cache_dir, ttl_sec=60.0)
+    cache.set("ns", "old", [{"candidate_id": "old"}])
+    payload = json.loads(cache.cache_path.read_text(encoding="utf-8"))
+    payload["entries"]["ns:old"]["saved_at"] -= 7200
+    cache.cache_path.write_text(
+        json.dumps(payload), encoding="utf-8"
+    )
+    cache.set("ns", "fresh", [{"candidate_id": "fresh"}])
+    reloaded = json.loads(cache.cache_path.read_text(encoding="utf-8"))
+    assert "ns:old" not in reloaded["entries"]
+    assert "ns:fresh" in reloaded["entries"]
+
+    loads = {"count": 0}
+    original_loads = json.loads
+
+    def counting_loads(text, *args, **kwargs):
+        loads["count"] += 1
+        return original_loads(text, *args, **kwargs)
+
+    monkeypatch.setattr(
+        workspace_module.json, "loads", counting_loads
+    )
+    stat_before = cache.cache_path.stat()
+    assert cache.get("ns", "fresh") == [{"candidate_id": "fresh"}]
+    assert loads["count"] == 0
+    # External rewrite with identical size + restored mtime: the
+    # in-memory snapshot must still be served without re-reading.
+    original_text = cache.cache_path.read_text(encoding="utf-8")
+    mutated = original_text.replace("fresh", "XXXXX")
+    assert len(mutated) == len(original_text)
+    cache.cache_path.write_text(mutated, encoding="utf-8")
+    os.utime(
+        cache.cache_path,
+        ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns),
+    )
+    assert cache.get("ns", "fresh") == [{"candidate_id": "fresh"}]
+    assert loads["count"] == 0
+    # A changed mtime invalidates the snapshot and forces a reload.
+    os.utime(
+        cache.cache_path,
+        ns=(
+            stat_before.st_atime_ns,
+            stat_before.st_mtime_ns + 1_000_000,
+        ),
+    )
+    assert cache.get("ns", "fresh") is None
+    assert loads["count"] >= 1
+
+
+def test_theme_parity_between_builtins_and_repo_files() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    for name in ("bernardes_ai", "canal_principal"):
+        from_file = _load_theme_file(repo_root / "themes" / f"{name}.json")
+        assert _BUILTIN_THEMES[name] == from_file
+        assert load_brand_theme(name) == from_file
+
+
+def test_task_progress_concurrent_updates(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from vf_core.progress import TaskProgress
+
+    progress = TaskProgress(tmp_path, "render", 200)
+
+    def work(worker: int) -> None:
+        for step in range(25):
+            progress.update(worker * 25 + step, "concurrent")
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        list(executor.map(work, range(8)))
+    payload = json.loads(
+        (tmp_path / "progress.json").read_text(encoding="utf-8")
+    )
+    assert payload["stage"] == "render"
+    assert 0 <= int(payload["current"]) <= 200
+    progress.done("ok")
+    assert list(tmp_path.glob("*.tmp")) == []

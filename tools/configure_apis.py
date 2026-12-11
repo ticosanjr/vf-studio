@@ -188,13 +188,20 @@ def _default_http_get(
         def __init__(self, status_code: int) -> None:
             self.status_code = status_code
 
+    http_error: urllib.error.HTTPError | None = None
     try:
         with urllib.request.urlopen(
             request, timeout=float(timeout)
         ) as response:
             return _Response(int(getattr(response, "status", 200)))
     except urllib.error.HTTPError as exc:
+        http_error = exc
         return _Response(int(exc.code))
+    finally:
+        if http_error is not None:
+            close_fn = getattr(http_error, "close", None)
+            if callable(close_fn):
+                close_fn()
 
 
 def test_provider_key(

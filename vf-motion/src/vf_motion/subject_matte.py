@@ -27,9 +27,8 @@ from vf_core.ffmpeg import (
     probe_webm_has_alpha,
     run_ffmpeg_safe,
 )
+from vf_core.ffmpeg import kill_process_tree as _kill_process_tree
 from vf_core.progress import TaskProgress, compute_task_timeout
-
-from .renderer import _kill_process_tree
 
 _MODEL_FILENAME = "u2net_human_seg.onnx"
 

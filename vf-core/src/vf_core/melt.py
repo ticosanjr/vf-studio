@@ -17,10 +17,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from .ffmpeg import (
     CoreMediaError,
     _command_preview,
-    _kill_process_tree,
     _stderr_tail,
     atomic_replace_with_lock_fallback,
     probe_media,
+)
+from .ffmpeg import (
+    kill_process_tree as _kill_process_tree,
 )
 from .kdenlive import validate_kdenlive_file
 from .nvenc import probe_nvenc

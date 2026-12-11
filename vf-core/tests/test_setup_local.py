@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
 from vf_core import setup_local
+from vf_core.setup_local import SetupError
 
 
 def test_setup_local_creates_workspace(tmp_path) -> None:
@@ -33,3 +35,90 @@ def test_setup_local_refuses_global_opencode_config() -> None:
             setup_local._global_config_dir() / "projeto",
             create=True,
         )
+
+
+def test_register_mcp_package_preserves_and_refuses_global(
+    tmp_path: Path,
+) -> None:
+    from vf_core.setup_local import register_mcp_package
+
+    target = tmp_path / "project"
+    target.mkdir()
+    config_path = target / "opencode.json"
+    config_path.write_bytes(
+        b"\xef\xbb\xbf"
+        + json.dumps(
+            {
+                "mcp": {
+                    "other": {
+                        "type": "local",
+                        "command": ["other-mcp"],
+                        "environment": {"KEEP": "1"},
+                    },
+                    "vf-fake": {
+                        "environment": {"CUSTOM": "x"},
+                    },
+                }
+            }
+        ).encode("utf-8")
+    )
+    (target / "AGENTS.md").write_text("# meu guia\n", encoding="utf-8")
+    guide = tmp_path / "GUIDE_SOURCE.md"
+    guide.write_text("# guia fake\n", encoding="utf-8")
+    global_dir = tmp_path / "global"
+
+    summary = register_mcp_package(
+        target,
+        create=False,
+        self_check=True,
+        server_name="vf-fake",
+        version="9.9.9",
+        global_config_dirs_fn=lambda: [global_dir],
+        mcp_command_fn=lambda: ["fake-mcp"],
+        guide_source_fn=lambda: guide,
+        run_self_check_fn=lambda: {"ok": True},
+    )
+
+    assert summary["ok"] is True
+    raw = config_path.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    payload = json.loads(raw.decode("utf-8-sig"))
+    assert payload["mcp"]["other"]["command"] == ["other-mcp"]
+    entry = payload["mcp"]["vf-fake"]
+    assert entry["command"] == ["fake-mcp"]
+    assert entry["environment"]["CUSTOM"] == "x"
+    assert entry["environment"]["PYTHONUTF8"] == "1"
+    assert entry["environment"]["PYTHONIOENCODING"] == "utf-8"
+    assert (target / "opencode.json.bak").is_file()
+    assert (target / "AGENTS.md").read_text(
+        encoding="utf-8"
+    ) == "# meu guia\n"
+    assert (target / "VF_FAKE_GUIDE.md").is_file()
+    assert summary["self_check"] == {"ok": True}
+
+    with pytest.raises(SetupError, match="global_config_forbidden"):
+        register_mcp_package(
+            global_dir / "inside",
+            create=True,
+            server_name="vf-fake",
+            version="9.9.9",
+            global_config_dirs_fn=lambda: [global_dir],
+            mcp_command_fn=lambda: ["fake-mcp"],
+            guide_source_fn=lambda: guide,
+        )
+
+    broken_target = tmp_path / "broken"
+    broken_target.mkdir()
+    broken_config = broken_target / "opencode.json"
+    broken_config.write_text("{broken", encoding="utf-8")
+    with pytest.raises(SetupError):
+        register_mcp_package(
+            broken_target,
+            server_name="vf-fake",
+            version="9.9.9",
+            global_config_dirs_fn=lambda: [global_dir],
+            mcp_command_fn=lambda: ["fake-mcp"],
+            guide_source_fn=lambda: guide,
+        )
+    assert broken_config.read_text(encoding="utf-8") == "{broken"
+    assert not (broken_target / "opencode.json.bak").exists()

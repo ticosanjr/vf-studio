@@ -419,7 +419,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-audio-mcp.exe",
         "taskkill /f /im vf-shorts-mcp.exe",
         "taskkill /f /im vf-motion-mcp.exe",
-        "vf-studio v2.4.0",
+        "vf-studio v2.5.0",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -439,7 +439,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
     assert "pause" in prepared
     assert "--profile" in preparer
     assert "PROFILE" in preparer
-    assert "vf-studio v2.4.0" in preparer
+    assert "vf-studio v2.5.0" in preparer
 
     for package, version, root_bat, root_prepare in (
         ("vf-core", "v1.4.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
@@ -464,7 +464,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
-    assert "vf-studio v2.4.0" in preparer
+    assert "vf-studio v2.5.0" in preparer
 
 
 def test_register_recipes_preserve_custom_agents_and_commands(

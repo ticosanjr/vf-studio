@@ -4,21 +4,34 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 
-def _write_text_atomic(path: Path, content: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+def write_text_atomic(
+    path: Path,
+    content: str,
+    *,
+    encoding: str = "utf-8",
+) -> Path:
+    """Write text atomically via a UUID temp file + ``os.replace``."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(
+        f".{target.name}.{uuid4().hex}.tmp"
+    )
     try:
-        temporary.write_text(content, encoding="utf-8")
-        temporary.replace(path)
+        temporary.write_text(content, encoding=encoding)
+        temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
-    return path
+    return target
+
+
+_write_text_atomic = write_text_atomic
 
 
 class SearchCache:
@@ -34,17 +47,30 @@ class SearchCache:
         self.cache_dir = Path(cache_dir)
         self.cache_path = self.cache_dir / filename
         self.ttl_sec = float(ttl_sec)
+        self._snapshot_key: tuple[int, int] | None = None
+        self._snapshot: dict[str, Any] = {}
 
     def _load(self) -> dict[str, Any]:
-        if not self.cache_path.is_file():
+        try:
+            stat = self.cache_path.stat()
+        except OSError:
+            self._snapshot = {}
+            self._snapshot_key = None
             return {}
+        snapshot_key = (stat.st_mtime_ns, stat.st_size)
+        if snapshot_key == self._snapshot_key:
+            return self._snapshot
         try:
             payload = json.loads(
                 self.cache_path.read_text(encoding="utf-8-sig")
             )
         except (OSError, ValueError, json.JSONDecodeError):
-            return {}
-        return payload if isinstance(payload, dict) else {}
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        self._snapshot = payload
+        self._snapshot_key = snapshot_key
+        return payload
 
     def get(
         self,
@@ -78,15 +104,33 @@ class SearchCache:
         entries = payload.get("entries")
         if not isinstance(entries, dict):
             entries = {}
-        entries[f"{namespace}:{key}"] = {
-            "saved_at": time.time(),
+        now = time.time()
+        pruned: dict[str, Any] = {}
+        for entry_key, entry in entries.items():
+            if not isinstance(entry, dict):
+                continue
+            try:
+                saved_at = float(entry.get("saved_at", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if now - saved_at <= self.ttl_sec:
+                pruned[entry_key] = entry
+        pruned[f"{namespace}:{key}"] = {
+            "saved_at": now,
             "items": list(items),
         }
-        payload["entries"] = entries
+        payload["entries"] = pruned
         _write_text_atomic(
             self.cache_path,
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
         )
+        try:
+            stat = self.cache_path.stat()
+            self._snapshot_key = (stat.st_mtime_ns, stat.st_size)
+            self._snapshot = payload
+        except OSError:
+            self._snapshot_key = None
+            self._snapshot = {}
 
 
 def _relative_link(output_dir: Path, path: Path) -> str:
@@ -264,8 +308,12 @@ def clean_project_cache(
             resolved = Path(raw).expanduser()
             if not resolved.is_absolute():
                 resolved = output / resolved
-            referenced_paths.add(str(resolved.resolve()))
-            referenced_names.add(Path(raw).name)
+            referenced_paths.add(
+                os.path.normcase(str(resolved.resolve()))
+            )
+            referenced_names.add(
+                os.path.normcase(Path(raw).name)
+            )
 
         assets = payload.get("assets")
         if isinstance(assets, list):
@@ -298,10 +346,13 @@ def clean_project_cache(
         if candidate.name in preserved_names:
             kept += 1
             continue
-        if str(candidate.resolve()) in referenced_paths:
+        if (
+            os.path.normcase(str(candidate.resolve()))
+            in referenced_paths
+        ):
             kept += 1
             continue
-        if candidate.name in referenced_names:
+        if os.path.normcase(candidate.name) in referenced_names:
             kept += 1
             continue
         try:

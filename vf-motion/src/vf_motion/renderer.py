@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import os
-import signal
+import asyncio
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -15,6 +15,7 @@ from vf_core.ffmpeg import (
     CoreMediaError,
     MediaProbe,
     find_ffmpeg,
+    kill_process_tree,
     probe_media,
     probe_webm_has_alpha,
 )
@@ -60,32 +61,7 @@ def _webm_has_alpha(path: Path) -> bool:
     return probe_webm_has_alpha(path)
 
 
-def _kill_process_tree(process: subprocess.Popen[bytes] | None) -> None:
-    if process is None or process.poll() is not None:
-        return
-    try:
-        if os.name == "nt":
-            subprocess.run(
-                [
-                    "taskkill",
-                    "/F",
-                    "/T",
-                    "/PID",
-                    str(process.pid),
-                ],
-                capture_output=True,
-                timeout=10,
-                check=False,
-            )
-        else:
-            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-    except (OSError, subprocess.TimeoutExpired, ProcessLookupError):
-        pass
-    try:
-        if process.poll() is None:
-            process.kill()
-    except OSError:
-        pass
+_kill_process_tree = kill_process_tree
 
 
 def _render_budget(
@@ -111,15 +87,31 @@ def _launch_browser(playwright: object, executable: Path) -> object:
     )
 
 
+def _has_running_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
 class MotionBrowserSession:
-    """One Playwright browser reused across multiple graphic renders."""
+    """One Playwright browser reused across multiple graphic renders.
+
+    When entered from a thread with a running asyncio event loop
+    (e.g. a FastMCP coroutine), launch, renders and close all run
+    on a single dedicated worker thread -- the Playwright Sync API
+    is not safe to drive from an event-loop thread. Without a
+    running loop everything runs on the calling thread directly.
+    """
 
     def __init__(self, *, browser_path: Path | None = None) -> None:
         self._browser_path = browser_path
         self._playwright_cm: Any = None
         self.browser: Any = None
+        self._executor: ThreadPoolExecutor | None = None
 
-    def __enter__(self) -> MotionBrowserSession:
+    def _enter_sync(self) -> MotionBrowserSession:
         from playwright.sync_api import sync_playwright
 
         executable = self._browser_path or find_windows_browser()
@@ -133,7 +125,7 @@ class MotionBrowserSession:
         self.browser = _launch_browser(playwright, executable)
         return self
 
-    def __exit__(self, *_exc: Any) -> bool:
+    def _exit_sync(self) -> None:
         try:
             if self.browser is not None:
                 try:
@@ -148,6 +140,37 @@ class MotionBrowserSession:
                 except Exception:
                     pass
                 self._playwright_cm = None
+
+    def _call_on_session_thread(self, func: Any, *args: Any, **kwargs: Any) -> Any:
+        if self._executor is None:
+            return func(*args, **kwargs)
+        return self._executor.submit(func, *args, **kwargs).result()
+
+    def __enter__(self) -> MotionBrowserSession:
+        if not _has_running_loop():
+            return self._enter_sync()
+        self._executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="vf-motion-browser",
+        )
+        try:
+            return self._executor.submit(self._enter_sync).result()
+        except BaseException:
+            self._executor.shutdown(wait=True)
+            self._executor = None
+            raise
+
+    def __exit__(self, *_exc: Any) -> bool:
+        executor = self._executor
+        try:
+            if executor is None:
+                self._exit_sync()
+            else:
+                executor.submit(self._exit_sync).result()
+        finally:
+            if executor is not None:
+                self._executor = None
+                executor.shutdown(wait=True)
         return False
 
 
@@ -164,6 +187,19 @@ def render_html_alpha_webm(
     browser: Any = None,
 ) -> MediaProbe:
     """Render via worker thread when called inside an event loop."""
+    if isinstance(browser, MotionBrowserSession):
+        return browser._call_on_session_thread(
+            _render_html_alpha_webm_sync,
+            html_content,
+            output_webm,
+            width=width,
+            height=height,
+            fps=fps,
+            duration_sec=duration_sec,
+            timeout_sec=timeout_sec,
+            progress_dir=progress_dir,
+            browser=browser.browser,
+        )
     if browser is not None:
         # A shared session browser must stay on its creating thread.
         return _render_html_alpha_webm_sync(
@@ -296,6 +332,12 @@ def _render_html_alpha_webm_sync(
                         "yuva420p",
                         "-auto-alt-ref",
                         "0",
+                        "-row-mt",
+                        "1",
+                        "-cpu-used",
+                        "4",
+                        "-deadline",
+                        "good",
                         "-b:v",
                         "0",
                         "-crf",

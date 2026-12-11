@@ -266,3 +266,29 @@ def test_repo_artifacts_exist() -> None:
         "JAMENDO_CLIENT_ID",
     ):
         assert env_key in example
+
+
+def test_default_http_get_closes_http_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import urllib.error
+    import urllib.request
+
+    calls: list[str] = []
+    error = urllib.error.HTTPError(
+        "https://api.test/x", 401, "unauthorized", hdrs=None,
+        fp=io.BytesIO(b"no"),
+    )
+    error.close = lambda: calls.append("closed")  # type: ignore[method-assign]
+
+    def raising_urlopen(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(
+        configure_apis.urllib.request, "urlopen", raising_urlopen
+    )
+    response = configure_apis._default_http_get("https://api.test/x")
+    assert response.status_code == 401
+    assert calls == ["closed"]

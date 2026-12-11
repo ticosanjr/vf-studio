@@ -366,3 +366,38 @@ def test_minimum_word_duration_and_fallback_distribution() -> None:
             strict=False,
         )
     )
+
+
+def test_installed_font_keys_cached_frozenset(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_captions import presets as presets_module
+
+    fonts_dir = tmp_path / "fonts"
+    fonts_dir.mkdir()
+    (fonts_dir / "Arial.ttf").write_bytes(b"font")
+    scans = {"count": 0}
+
+    def counting_roots() -> list[Path]:
+        scans["count"] += 1
+        return [fonts_dir]
+
+    monkeypatch.setattr(
+        presets_module, "_font_roots", counting_roots
+    )
+    presets_module._installed_font_keys.cache_clear()
+    try:
+        first = presets_module._installed_font_keys()
+        assert isinstance(first, frozenset)
+        assert "arial" in first
+        assert scans["count"] == 1
+        second = presets_module._installed_font_keys()
+        assert second is first
+        assert scans["count"] == 1
+        presets_module._installed_font_keys.cache_clear()
+        third = presets_module._installed_font_keys()
+        assert third == first
+        assert scans["count"] == 2
+    finally:
+        presets_module._installed_font_keys.cache_clear()

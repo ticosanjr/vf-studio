@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -38,6 +40,7 @@ from vf_core.ffmpeg import (
 )
 from vf_core.kdenlive import KdenliveProfile
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
+from vf_core.progress import TaskProgress
 from vf_core.review import build_review_html
 from vf_core.transcript import resolve_transcript
 
@@ -713,6 +716,68 @@ def _asset_from_placement(
     return entry, bg_entry
 
 
+def _prepare_single_placement(
+    index: int,
+    placement: BrollPlacement,
+    local: Path,
+    *,
+    asset_id: str,
+    profile: KdenliveProfile,
+    prepared_dir: Path,
+    default_fit_mode: str,
+    background_image_path: str,
+    output: Path,
+    cancel_event: threading.Event,
+    progress: TaskProgress,
+) -> tuple[AssetEntry, AssetEntry | None, str | None]:
+    """Prepare one placement in isolation (safe for worker threads).
+
+    Returns ``(entry, bg_entry, upscaled_warning)``; the caller
+    consolidates results by original index so assets, review items
+    and warnings keep the exact sequential order.
+    """
+    if cancel_event.is_set():
+        raise RuntimeError("broll_prepare_cancelled")
+    warning: str | None = None
+    if placement.kind == "image":
+        source_width, source_height = _image_size(local)
+        if source_width < profile.width:
+            warning = (
+                f"broll_image_upscaled: {local.name} "
+                f"{source_width}x{source_height} -> canvas "
+                f"{profile.width}x{profile.height}"
+            )
+    fit_mode = _resolve_fit_mode(
+        placement,
+        default_fit_mode,
+        local,
+        profile,
+    )
+    bg_path = (
+        _resolve_background_path(
+            placement,
+            background_image_path,
+            output,
+        )
+        if fit_mode == "custom_bg"
+        else None
+    )
+    entry, bg_entry = _asset_from_placement(
+        placement,
+        local,
+        profile,
+        asset_id=asset_id,
+        prepared_dir=prepared_dir,
+        fit_mode=fit_mode,
+        background_path=bg_path,
+    )
+    progress.update(
+        index + 1,
+        f"{placement.kind}: {placement.asset_id}",
+    )
+    return entry, bg_entry, warning
+
+
 def _load_transcript_for_broll(
     job: JobState,
     job_path: Path,
@@ -1021,40 +1086,84 @@ def apply_broll_project(
             else:
                 _seen_sources.add(_key)
     used_ids: set[str] = set()
-    for placement, local in resolved:
-        asset_id = _unique_id(placement.asset_id, used_ids)
-        if placement.kind == "image":
-            source_width, source_height = _image_size(local)
-            if source_width < profile.width:
-                warnings.append(
-                    f"broll_image_upscaled: {local.name} "
-                    f"{source_width}x{source_height} -> canvas "
-                    f"{profile.width}x{profile.height}"
-                )
-        fit_mode = _resolve_fit_mode(
-            placement,
-            default_fit_mode,
-            local,
-            profile,
-        )
-        bg_path = (
-            _resolve_background_path(
-                placement,
-                background_image_path,
-                output,
-            )
-            if fit_mode == "custom_bg"
-            else None
-        )
-        entry, bg_entry = _asset_from_placement(
+    tasks: list[tuple[BrollPlacement, Path, str]] = [
+        (placement, local, _unique_id(placement.asset_id, used_ids))
+        for placement, local in resolved
+    ]
+    progress = TaskProgress(output, "broll_apply", len(tasks))
+    progress.update(0, "broll_apply_start")
+    cancel_event = threading.Event()
+    prepared: dict[
+        int, tuple[AssetEntry, AssetEntry | None, str | None]
+    ] = {}
+
+    def _run_one(
+        task_index: int,
+        placement: BrollPlacement,
+        local: Path,
+        asset_id: str,
+    ) -> tuple[AssetEntry, AssetEntry | None, str | None]:
+        return _prepare_single_placement(
+            task_index,
             placement,
             local,
-            profile,
             asset_id=asset_id,
+            profile=profile,
             prepared_dir=prepared_dir,
-            fit_mode=fit_mode,
-            background_path=bg_path,
+            default_fit_mode=default_fit_mode,
+            background_image_path=background_image_path,
+            output=output,
+            cancel_event=cancel_event,
+            progress=progress,
         )
+
+    if len(tasks) <= 1:
+        for task_index, (placement, local, asset_id) in enumerate(tasks):
+            prepared[task_index] = _run_one(
+                task_index, placement, local, asset_id
+            )
+    else:
+        errors: dict[int, BaseException] = {}
+        with ThreadPoolExecutor(
+            max_workers=min(3, len(tasks))
+        ) as executor:
+            futures = {
+                executor.submit(
+                    _run_one,
+                    task_index,
+                    placement,
+                    local,
+                    asset_id,
+                ): task_index
+                for task_index, (placement, local, asset_id) in enumerate(
+                    tasks
+                )
+            }
+            for future in as_completed(futures):
+                task_index = futures[future]
+                if future.cancelled():
+                    continue
+                try:
+                    prepared[task_index] = future.result()
+                except RuntimeError as exc:
+                    if str(exc) == "broll_prepare_cancelled":
+                        continue
+                    errors[task_index] = exc
+                    cancel_event.set()
+                    for pending in futures:
+                        pending.cancel()
+                except BaseException as exc:  # noqa: BLE001 - re-raised below
+                    errors[task_index] = exc
+                    cancel_event.set()
+                    for pending in futures:
+                        pending.cancel()
+        if errors:
+            raise errors[min(errors)]
+    progress.done("broll_apply_done")
+    for task_index, (placement, local, asset_id) in enumerate(tasks):
+        entry, bg_entry, upscaled_warning = prepared[task_index]
+        if upscaled_warning is not None:
+            warnings.append(upscaled_warning)
         if bg_entry is not None:
             assets.append(bg_entry)
         assets.append(entry)

@@ -12,8 +12,10 @@ import threading
 import time
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
+import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 FFMPEG_INSTALL_HINT = (
@@ -108,16 +110,30 @@ def _with_stdin_guards(argv: list[str]) -> list[str]:
     return [command[0], *missing, *command[1:]]
 
 
-def _kill_process_tree(process: subprocess.Popen[str]) -> None:
+def kill_process_tree(process: subprocess.Popen[Any] | None) -> None:
+    """Kill a process tree; safe for ``None`` or finished processes."""
+    if process is None:
+        return
+    try:
+        if process.poll() is not None:
+            return
+    except Exception:  # noqa: BLE001 - best-effort cleanup
+        pass
     if sys.platform == "win32":
-        subprocess.run(
-            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-            check=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                check=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                creationflags=getattr(
+                    subprocess, "CREATE_NO_WINDOW", 0
+                ),
+            )
+        except Exception:  # noqa: BLE001 - best-effort cleanup
+            pass
     else:
         try:
             os.killpg(os.getpgid(process.pid), signal.SIGKILL)
@@ -127,6 +143,13 @@ def _kill_process_tree(process: subprocess.Popen[str]) -> None:
         process.kill()
     except (ProcessLookupError, OSError):
         pass
+    try:
+        process.wait(timeout=5)
+    except Exception:  # noqa: BLE001 - best-effort cleanup
+        pass
+
+
+_kill_process_tree = kill_process_tree
 
 
 def _communicate_after_kill(
@@ -354,9 +377,6 @@ def probe_webm_has_alpha(path: str | Path) -> bool:
         source = Path(path).expanduser().resolve()
         if not source.is_file():
             return False
-        probe = probe_media(source)
-        if not probe.has_video or probe.width <= 0 or probe.height <= 0:
-            return False
         ffprobe = find_ffprobe()
         completed = run_ffmpeg_safe(
             [
@@ -365,7 +385,9 @@ def probe_webm_has_alpha(path: str | Path) -> bool:
                 "error",
                 "-print_format",
                 "json",
-                "-show_streams",
+                "-show_entries",
+                "stream=index,codec_type,width,height,pix_fmt:"
+                "stream_tags=alpha_mode",
                 str(source),
             ],
             timeout=60.0,
@@ -386,11 +408,15 @@ def probe_webm_has_alpha(path: str | Path) -> bool:
         )
         if video_stream is None:
             return False
+        width = _as_int(video_stream.get("width"))
+        height = _as_int(video_stream.get("height"))
+        if width <= 0 or height <= 0:
+            return False
         tags = video_stream.get("tags")
         tag_ok = (
             isinstance(tags, dict) and str(tags.get("alpha_mode")) == "1"
         ) or str(video_stream.get("alpha_mode")) in {"1", "True"}
-        pix_fmt = str(video_stream.get("pix_fmt") or probe.pix_fmt or "")
+        pix_fmt = str(video_stream.get("pix_fmt") or "")
         if not tag_ok:
             tag_ok = pix_fmt.startswith(
                 ("yuva", "argb", "rgba", "abgr", "bgra")
@@ -421,12 +447,13 @@ def probe_webm_has_alpha(path: str | Path) -> bool:
         )
         if decoded.returncode != 0:
             return False
-        expected = probe.width * probe.height * 4
-        raw = decoded.stdout[:expected]
-        if len(raw) < expected:
+        expected = width * height * 4
+        if len(decoded.stdout) < expected:
             return False
-        alpha = raw[3::4]
-        return bool(alpha) and min(alpha) < 250
+        alpha = np.frombuffer(
+            decoded.stdout, dtype=np.uint8, count=expected
+        )[3::4]
+        return bool(alpha.size) and int(alpha.min()) < 255
     except (
         CoreMediaError,
         OSError,
