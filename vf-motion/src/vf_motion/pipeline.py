@@ -56,6 +56,7 @@ from .renderer import (
     capture_web_scroll_mp4,
     perspective_preset_corners,
     render_html_alpha_webm,
+    render_html_alpha_webm_isolated,
 )
 from .subject_matte import (
     SegmentFrameFn,
@@ -236,15 +237,25 @@ def _render_graphic(
         theme=theme,
         theme_path=theme_path,
     )
-    return render_html_alpha_webm(
-        html_content,
-        dest,
-        width=spec.width,
-        height=spec.height,
-        fps=spec.fps,
-        duration_sec=spec.duration_sec,
-        browser=browser,
-    )
+    try:
+        return render_html_alpha_webm_isolated(
+            html_content,
+            dest,
+            width=spec.width,
+            height=spec.height,
+            fps=spec.fps,
+            duration_sec=spec.duration_sec,
+        )
+    except (TimeoutError, CoreMediaError):
+        return render_html_alpha_webm(
+            html_content,
+            dest,
+            width=spec.width,
+            height=spec.height,
+            fps=spec.fps,
+            duration_sec=spec.duration_sec,
+            browser=browser,
+        )
 
 
 def _video_entry_meta(
@@ -494,24 +505,49 @@ def apply_motion_project(
         warnings.append("catalog_lookup_skipped")
     progress = TaskProgress(output, "motion_apply", len(parsed))
     progress.update(0, "motion_apply_start")
+    result_path = output / "motion_apply_result.json"
+    items_status: list[dict[str, Any]] = []
+
+    def _write_result_snapshot(status: str) -> None:
+        write_json_atomic(
+            result_path,
+            {
+                "ok": status == "completed",
+                "status": status,
+                "output_dir": str(output.resolve()),
+                "result_json_path": str(result_path.resolve()),
+                "placement_count": len(parsed),
+                "approved_count": sum(
+                    1 for item in parsed if item.approved
+                ),
+                "items_status": list(items_status),
+                "warnings": list(warnings),
+                "assets": [str(entry.path) for entry in entries],
+            },
+        )
+
+    _write_result_snapshot("running")
 
     html_item_count = sum(
         1 for item in parsed if item.kind in {"graphic", "text_behind"}
     )
     browser_session: MotionBrowserSession | None = None
-    if html_item_count >= 2:
-        browser_session = MotionBrowserSession()
-        browser_session.__enter__()
-    shared_browser = (
-        browser_session.browser if browser_session is not None else None
-    )
+    shared_browser = None
+    current_uid = ""
+    current_kind = ""
     try:
+        if html_item_count >= 2:
+            browser_session = MotionBrowserSession()
+            browser_session.__enter__()
+            shared_browser = browser_session.browser
         for item_index, (placement, local) in enumerate(resolved):
             progress.update(
                 item_index,
                 f"{placement.kind}: {placement.asset_id}",
             )
+            current_kind = placement.kind
             uid = _unique_id(placement.asset_id, used_ids)
+            current_uid = uid
             duration = float(placement.end_sec - placement.start_sec)
             if placement.kind == "graphic":
                 assert placement.template is not None
@@ -863,9 +899,15 @@ def apply_motion_project(
                         fallback_on_matte_error
                         or placement.fallback_on_matte_error
                     ):
-                        warnings.append(
-                            f"text_behind_matte_fallback:{uid}:{matte_code}"
-                        )
+                        if matte_code == "matte_model_not_cached":
+                            warnings.append(
+                                "matte_model_not_cached_sign_only_fallback"
+                            )
+                        else:
+                            warnings.append(
+                                "text_behind_matte_fallback:"
+                                f"{uid}:{matte_code}"
+                            )
                         presenter_probe = None
                     else:
                         raise matte_error
@@ -940,7 +982,26 @@ def apply_motion_project(
                         source_url=_clean_source_url(placement.source_url),
                     )
                 )
+            items_status.append(
+                {
+                    "asset_id": uid,
+                    "kind": placement.kind,
+                    "status": "ok",
+                }
+            )
+            _write_result_snapshot("running")
 
+    except BaseException as exc:  # noqa: BLE001 - persisted, re-raised
+        items_status.append(
+            {
+                "asset_id": current_uid or "unknown",
+                "kind": current_kind or "unknown",
+                "status": "failed",
+                "error": str(exc),
+            }
+        )
+        _write_result_snapshot("failed")
+        raise
     finally:
         if browser_session is not None:
             browser_session.__exit__(None, None, None)
@@ -1006,6 +1067,8 @@ def apply_motion_project(
             (output / "motion_apply_result.json").resolve()
         ),
         warnings=warnings,
+        status="completed",
+        items_status=list(items_status),
     )
     write_json_atomic(output / "motion_apply_result.json", result)
     return result

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import tempfile
 import time
 from collections.abc import Sequence
@@ -10,7 +11,13 @@ from pathlib import Path
 from typing import Any
 
 import cv2
-from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, run_ffmpeg_safe
+import numpy as np
+from vf_core.ffmpeg import (
+    CoreMediaError,
+    find_ffmpeg,
+    probe_media,
+    run_ffmpeg_safe,
+)
 from vf_core.progress import TaskProgress, compute_task_timeout
 
 from .models import FaceTrackPoint
@@ -23,6 +30,7 @@ TRACKING_CORNER = "corner_facecam"
 TRACKING_UPPERBODY = "haar_upperbody"
 TRACKING_MOTION = "motion_centroid"
 TRACKING_MANUAL = "manual_hint"
+TRACKING_SKIN = "skin_region"
 TRACKING_CENTERED = "centered_fallback"
 
 _CASCADE_FILES = {
@@ -189,6 +197,118 @@ def _motion_centroid(
     return min(0.80, max(0.20, cx)), min(1.0, max(0.0, cy))
 
 
+def _detect_skin_region(image: Any) -> tuple[float, float] | None:
+    """Largest skin-tone cluster centroid in the upper 70% band.
+
+    YCrCb skin range (Cr 133-173, Cb 77-127); requires the largest
+    blob to cover at least 1% of the searched region.
+    """
+    height, width = image.shape[:2]
+    if width <= 0 or height <= 0:
+        return None
+    region_h = max(1, int(height * 0.7))
+    region = image[:region_h]
+    converted = cv2.cvtColor(region, cv2.COLOR_BGR2YCrCb)
+    mask = cv2.inRange(
+        converted, (0, 133, 77), (255, 173, 127)
+    )
+    kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE, (5, 5)
+    )
+    mask = cv2.morphologyEx(
+        mask, cv2.MORPH_CLOSE, kernel, iterations=2
+    )
+    contours, _hier = cv2.findContours(
+        mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+    )
+    if not contours:
+        return None
+    largest = max(contours, key=cv2.contourArea)
+    if cv2.contourArea(largest) < 0.01 * region_h * width:
+        return None
+    moments = cv2.moments(largest)
+    total = float(moments.get("m00", 0.0) or 0.0)
+    if total <= 0:
+        return None
+    cx = float(moments["m10"]) / total / width
+    cy = float(moments["m01"]) / total / height
+    return (
+        min(1.0, max(0.0, cx)),
+        min(1.0, max(0.0, cy)),
+    )
+
+
+def _extract_frames_fallback(
+    source: Path,
+    ffmpeg: str,
+    *,
+    source_start_sec: float,
+    sample_fps: float,
+    expected_frames: int,
+) -> list[tuple[int, Any]]:
+    """Per-timestamp raw BGR frames when batch extraction fails."""
+    frames: list[tuple[int, Any]] = []
+    try:
+        probe = probe_media(source)
+    except CoreMediaError:
+        return frames
+    orig_w, orig_h = int(probe.width), int(probe.height)
+    if orig_w <= 0 or orig_h <= 0:
+        return frames
+    scaled_w = 960
+    scaled_h = max(2, int(round(orig_h * scaled_w / orig_w / 2)) * 2)
+    expected_len = scaled_w * scaled_h * 3
+    for index in range(expected_frames):
+        moment = source_start_sec + index / sample_fps
+        try:
+            completed = subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-ss",
+                    f"{max(0.0, moment):.6f}",
+                    "-i",
+                    str(source),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "scale=960:-2",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "bgr24",
+                    "-",
+                ],
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if completed.returncode != 0:
+            continue
+        raw = completed.stdout or b""
+        if len(raw) < expected_len:
+            continue
+        image = np.frombuffer(
+            raw[:expected_len], dtype=np.uint8
+        ).reshape(scaled_h, scaled_w, 3)
+        frames.append((index, image))
+    return frames
+
+
+def _segment_reason(method: str, stats: dict[str, Any]) -> str:
+    if int(stats.get("frames_decoded") or 0) <= 0:
+        return "no_frames_decoded"
+    if float(stats.get("mean_luma") or 0.0) < 12.0:
+        return "dark_frame"
+    if method == TRACKING_SKIN:
+        return "skin_region_fallback"
+    if method == TRACKING_CENTERED:
+        return "no_detection_centered"
+    return "detected"
+
+
 def _track_points_in_range(
     source: Path,
     detectors: dict[str, Any],
@@ -200,13 +320,19 @@ def _track_points_in_range(
     edited_start_sec: float,
     timeout_sec: float | None,
     progress_dir: Path | None,
-) -> tuple[list[FaceTrackPoint], dict[str, int]]:
+) -> tuple[list[FaceTrackPoint], dict[str, int], dict[str, Any]]:
     points: list[FaceTrackPoint] = []
     counts = {
         TRACKING_FACE: 0,
         TRACKING_CORNER: 0,
         TRACKING_UPPERBODY: 0,
         TRACKING_MOTION: 0,
+        TRACKING_SKIN: 0,
+    }
+    stats: dict[str, Any] = {
+        "frames_decoded": 0,
+        "mean_luma": 0.0,
+        "fallback_used": False,
     }
     range_duration = max(
         0.0,
@@ -232,6 +358,7 @@ def _track_points_in_range(
             expected_frames,
         )
         progress.update(0, "face_tracking_start")
+        batch_failed = False
         try:
             run_ffmpeg_safe(
                 [
@@ -253,23 +380,42 @@ def _track_points_in_range(
                 stage="vf_shorts_face_frames",
             )
         except CoreMediaError:
-            return [], counts
+            batch_failed = True
+            frame_files = []
+        else:
+            batch_failed = False
         clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-        frame_files = sorted(frames_dir.glob("frame*.png"))
+        if not batch_failed:
+            frame_files = sorted(frames_dir.glob("frame*.png"))
+        frames: list[tuple[int, Any]] = []
+        if not batch_failed:
+            for file_index, frame_path in enumerate(frame_files):
+                decoded = cv2.imread(str(frame_path))
+                if decoded is not None:
+                    frames.append((file_index, decoded))
+        if not frames:
+            stats["fallback_used"] = True
+            frames = _extract_frames_fallback(
+                source,
+                ffmpeg,
+                source_start_sec=source_start_sec,
+                sample_fps=sample_fps,
+                expected_frames=expected_frames,
+            )
         previous_gray: Any = None
-        for index, frame_path in enumerate(frame_files):
+        luma_total = 0.0
+        for index, image in frames:
             if time.monotonic() > deadline:
                 raise TimeoutError("face_tracking_timeout")
             progress.update(index, f"frame {index + 1}")
-            image = cv2.imread(str(frame_path))
-            if image is None:
-                previous_gray = None
-                continue
             height, width = image.shape[:2]
             if width <= 0 or height <= 0:
                 previous_gray = None
                 continue
-            gray = clahe.apply(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
+            stats["frames_decoded"] += 1
+            raw_gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            luma_total += float(raw_gray.mean())
+            gray = clahe.apply(raw_gray)
             rect = _detect_largest(detectors.get("alt2"), gray)
             stage = TRACKING_FACE
             if rect is None:
@@ -324,11 +470,25 @@ def _track_points_in_range(
                         detected=True,
                     )
                     counts[TRACKING_MOTION] += 1
+            if point is None:
+                skin_center = _detect_skin_region(image)
+                if skin_center is not None:
+                    point = FaceTrackPoint(
+                        time_sec=edited_start_sec + index / sample_fps,
+                        cx=skin_center[0],
+                        cy=skin_center[1],
+                        detected=True,
+                    )
+                    counts[TRACKING_SKIN] += 1
             previous_gray = gray
             if point is not None:
                 points.append(point)
         progress.done("face_tracking_done")
-    return points, counts
+    if stats["frames_decoded"]:
+        stats["mean_luma"] = round(
+            luma_total / int(stats["frames_decoded"]), 6
+        )
+    return points, counts, stats
 
 
 def _method_from_counts(counts: dict[str, int]) -> str:
@@ -340,6 +500,8 @@ def _method_from_counts(counts: dict[str, int]) -> str:
         return TRACKING_UPPERBODY
     if counts.get(TRACKING_MOTION, 0) > 0:
         return TRACKING_MOTION
+    if counts.get(TRACKING_SKIN, 0) > 0:
+        return TRACKING_SKIN
     return TRACKING_CENTERED
 
 
@@ -353,7 +515,7 @@ def _detect_points_in_range(
     sample_fps: float,
     edited_start_sec: float,
 ) -> list[FaceTrackPoint]:
-    points, _counts = _track_points_in_range(
+    points, _counts, _stats = _track_points_in_range(
         source,
         {"default": cascade},
         ffmpeg,
@@ -399,7 +561,7 @@ def track_speaker(
     if loaded is None:
         return [], TRACKING_CENTERED
     detectors, ffmpeg = loaded
-    points, counts = _track_points_in_range(
+    points, counts, _stats = _track_points_in_range(
         source,
         detectors,
         ffmpeg,
@@ -510,6 +672,11 @@ def track_speaker_from_segments_detailed(
                         float(edited_start + seg_duration), 6
                     ),
                     "tracking_method": TRACKING_MANUAL,
+                    "frames_decoded": len(seg_points),
+                    "mean_luma": 0.0,
+                    "reason": "manual_hint",
+                    "fallback_used": False,
+                    "suggested_speaker_x_hint": hint,
                     "points": len(seg_points),
                     "cx_median": hint,
                 }
@@ -530,6 +697,7 @@ def track_speaker_from_segments_detailed(
         TRACKING_CORNER: 0,
         TRACKING_UPPERBODY: 0,
         TRACKING_MOTION: 0,
+        TRACKING_SKIN: 0,
     }
     segment_tracking = []
     edited_cursor = 0.0
@@ -540,7 +708,7 @@ def track_speaker_from_segments_detailed(
         seg_duration,
     ) in enumerate(segments):
         edited_start = edited_cursor if seg_edited is None else seg_edited
-        seg_points, seg_counts = _track_points_in_range(
+        seg_points, seg_counts, seg_stats = _track_points_in_range(
             source,
             detectors,
             ffmpeg,
@@ -563,6 +731,22 @@ def track_speaker_from_segments_detailed(
                     float(edited_start + seg_duration), 6
                 ),
                 "tracking_method": seg_method,
+                "frames_decoded": int(seg_stats.get("frames_decoded") or 0),
+                "mean_luma": float(seg_stats.get("mean_luma") or 0.0),
+                "reason": _segment_reason(seg_method, seg_stats),
+                "fallback_used": bool(seg_stats.get("fallback_used")),
+                "suggested_speaker_x_hint": (
+                    round(
+                        float(
+                            sorted(p.cx for p in seg_points)[
+                                len(seg_points) // 2
+                            ]
+                        ),
+                        6,
+                    )
+                    if seg_points
+                    else 0.5
+                ),
                 "points": len(seg_points),
                 "cx_median": (
                     round(

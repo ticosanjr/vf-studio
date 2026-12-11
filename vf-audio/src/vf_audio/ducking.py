@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 from vf_core.contracts import EditedTranscript
@@ -139,23 +140,35 @@ def build_looped_music_segments(
     *,
     loop: bool = True,
     loop_fade_sec: float = 0.40,
+    fps_num: int | None = None,
+    fps_den: int | None = None,
 ) -> list[tuple[float, float, float, float]]:
-    """Split a music bed into consecutive non-overlapping segments."""
+    """Split a music bed into consecutive non-overlapping segments.
+
+    With an fps given, the usable loop length is floored to whole
+    frames (``floor(duration * fps) / fps``) so segment durations
+    rounded to frames never exceed the prepared asset.
+    """
     if track_duration_sec <= 0.2:
         raise ValueError("audio_track_too_short")
     if end_sec <= start_sec:
         return []
     total = end_sec - start_sec
     fade = max(0.0, loop_fade_sec)
+    effective_duration = track_duration_sec
+    if fps_num and fps_den and fps_num > 0 and fps_den > 0:
+        fps = fps_num / fps_den
+        usable_frames = math.floor(track_duration_sec * fps)
+        effective_duration = max(0.2, usable_frames / fps)
     if not loop:
-        return [(start_sec, start_sec + min(track_duration_sec, total), 0.0, 0.0)]
-    if track_duration_sec >= total:
+        return [(start_sec, start_sec + min(effective_duration, total), 0.0, 0.0)]
+    if effective_duration >= total:
         return [(start_sec, end_sec, 0.0, 0.0)]
     segments: list[tuple[float, float, float, float]] = []
     cursor = start_sec
     index = 0
     while cursor < end_sec - 1e-9:
-        segment_end = min(end_sec, cursor + track_duration_sec)
+        segment_end = min(end_sec, cursor + effective_duration)
         segment_duration = segment_end - cursor
         effective_fade = min(fade, segment_duration)
         fade_in = effective_fade if index > 0 else 0.0

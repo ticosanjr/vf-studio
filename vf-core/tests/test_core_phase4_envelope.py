@@ -1457,3 +1457,42 @@ def test_envelope_logical_bands_separate_z_hints(
     assert _num(broll_playlist) < _num(graphic_playlist) < _num(
         presenter_playlist
     )
+
+
+def test_envelope_clip_rounding_clamp(tmp_path: Path) -> None:
+    from vf_core.envelope import _clip_from_entry
+
+    video = _make_mp4(tmp_path, "clamp.mp4")
+
+    def _entry(asset_duration: int) -> AssetEntry:
+        return AssetEntry(
+            asset_id="clip",
+            stage="broll",
+            kind="video",
+            path=str(video),
+            start_sec=0.0,
+            end_sec=2.0,
+            duration_sec=2.0,
+            z_hint=10,
+            meta={
+                "asset_duration_frames": asset_duration,
+                "source_in_frame": 0,
+            },
+        )
+
+    profile = _profile()
+    # 2.0 s at 30 fps = 60 frames: excess of 1-2 frames is rounding.
+    clamped_one = _clip_from_entry(
+        _entry(59), asset_id="clip", kind="video", profile=profile
+    )
+    assert clamped_one.duration_frames == 59
+    clamped_two = _clip_from_entry(
+        _entry(58), asset_id="clip", kind="video", profile=profile
+    )
+    assert clamped_two.duration_frames == 58
+    # Excess > 2 frames is a real error: duration stays untouched
+    # so the kdenlive compiler keeps failing closed.
+    real_excess = _clip_from_entry(
+        _entry(50), asset_id="clip", kind="video", profile=profile
+    )
+    assert real_excess.duration_frames == 60

@@ -1,4 +1,4 @@
-# vf-broll v1.5.0 — B-roll free Kdenlive-first
+# vf-broll v1.6.0 — B-roll free Kdenlive-first
 
 Você opera o `vf-broll` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -11,8 +11,8 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
 ## Fluxo obrigatório
 
 1. `broll_health`: confira FFmpeg/ffprobe, `melt_ok`, NVENC e provedores.
-2. `broll_suggest_slots`: sugira janelas a partir do transcript; cada slot traz
-   `spoken_context`, `suggested_queries` e `recommended_kind`.
+2. `broll_suggest_slots`: slots do transcript com `spoken_context`,
+   `suggested_queries`, `anchor_word` (pré-roll `pre_roll_sec=0.75`) e `covered_text`.
 3. `broll_search`: busque mídia free em cascata e baixe só o que for validado.
    - `PEXELS_API_KEY`/`PIXABAY_API_KEY`/`UNSPLASH_ACCESS_KEY`/
      `COVERR_API_KEY` são opcionais (Unsplash fotos, Coverr vídeo;
@@ -22,8 +22,10 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
      por título; downloads vão para `broll_pool/` (nada solto na raiz);
      imagem menor que o canvas gera `broll_image_upscaled`;
    - nunca invente mídia procedural; se nada for válido, retorne `warnings`.
+   - `broll_search_batch`: lote de queries com 1 cliente/catálogo (`limit=2` por slot).
 4. `broll_apply`: envie os `items` aprovados por `local_path` ou
-   `candidate_id` (catálogo `broll_catalog.json`), com `start_sec`,
+   `candidate_id` puro (só `candidate_id`+`start_sec`+`end_sec`; créditos
+   vêm do catálogo `broll_catalog.json`), com `start_sec`,
    `end_sec`, `kind`, `motion` (10 movimentos: `zoom_in`, `zoom_out`,
    `pan_left`, `pan_right`, `tilt_up`, `tilt_down`, `diagonal_kb`,
    `slide_in_right`, `slide_in_bottom` ou `static`) e fades **dentro
@@ -42,8 +44,9 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
 - **Nunca** chame `broll_render` no fluxo normal; `2b` não cria `.mp4`.
 - `broll_apply` valida `100%` dos `local_path` antes de gravar e preserva
   `cut`/`captions`/outros manifestos no `job_state.json`.
-- `review.html` lista contexto falado, licença e provedor; `approved=False`
-  aparece na revisão mas não entra no `.kdenlive`.
+- `review.html` lista contexto/licença/provedor, destaca a `anchor_word` e
+  as palavras cobertas e troca a mídia por alternativas no card;
+  `approved=False` aparece na revisão mas não entra no `.kdenlive`.
 - Imagem: quadrado/padrão deve cobrir o canvas; use `zoom_factor` 1.06–1.18.
 - Vídeo B-roll: `source_in_sec` é clampado; vídeo inteiro < 0,2 s falha com
   `broll_video_too_short`.

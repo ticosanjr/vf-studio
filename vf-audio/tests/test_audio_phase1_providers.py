@@ -150,7 +150,7 @@ def test_audio_models_validation() -> None:
         at_sec=1.5,
     )
     assert sfx.max_duration_sec == 2.5
-    assert sfx.gain_db == -10.0
+    assert sfx.gain_db == -18.0
     with pytest.raises(ValidationError):
         SfxPlacement(
             asset_id="sfx_1",
@@ -1318,3 +1318,49 @@ def test_search_cache_hit_skips_second_http_call(
     )
     assert second[0].candidate_id == first[0].candidate_id
     assert calls["api"] == 1
+
+
+def test_sfx_taxonomy_fallback_multiword_query(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    tone_bytes = _tone_bytes(tmp_path, "riser.mp3", seconds=2.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            query = request.url.params.get("q", "")
+            if query == "riser":
+                return httpx.Response(
+                    200,
+                    json={
+                        "results": [
+                            {
+                                "id": "riser-1",
+                                "title": "riser swell",
+                                "duration": 2,
+                                "license": "cc0",
+                                "url": "https://cdn.test/riser.mp3",
+                                "foreign_landing_url": (
+                                    "https://ov.test/riser"
+                                ),
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(200, json={"results": []})
+        return httpx.Response(200, content=tone_bytes)
+
+    candidates, _warnings = search_audio(
+        "cinematic riser",
+        tmp_path / "out",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+    )
+    assert len(candidates) == 1
+    assert candidates[0].provider == "openverse"
+    assert candidates[0].query == "cinematic riser"

@@ -417,6 +417,25 @@ def _apply_chunk_tail_linger(
     return clamped, clamp_reason
 
 
+def _apply_last_word_ceiling(chunks: list[CaptionChunk]) -> None:
+    """Cap chunk-final word duration (physical anti-stuck ceiling).
+
+    A chunk-final word with no immediate following word cannot run
+    longer than ``max(0.45, min(1.35, len(text) * 0.11 + 0.25))`` s,
+    even when upstream timings left it stretched into silence.
+    """
+    for chunk in chunks:
+        if not chunk.words:
+            continue
+        last = chunk.words[-1]
+        cap = max(
+            0.45,
+            min(1.35, len(last.text) * 0.11 + 0.25),
+        )
+        if last.end_sec - last.start_sec > cap:
+            last.end_sec = round(last.start_sec + cap, 6)
+            chunk.end_sec = last.end_sec
+
 def build_caption_chunks(
     transcript: EditedTranscript,
     ranges: Sequence[CaptionRange | dict[str, Any]] = (),
@@ -536,6 +555,7 @@ def build_caption_chunks(
         ),
         tail_linger_sec=effective_tail_linger_sec,
     )
+    _apply_last_word_ceiling(chunks)
     capped_by_max = (
         effective_tail_linger_sec < requested_tail_linger_sec
     )

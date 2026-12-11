@@ -845,3 +845,73 @@ def test_music_loop_ducking_absolute_envelope(tmp_path: Path) -> None:
     last_keyframes = music_assets[-1].meta["volume_keyframes"]
     assert float(last_keyframes[-1]["db"]) <= -18.0
     assert "music_ducking_no_speech_intervals" not in result.warnings
+
+
+def test_apply_music_license_from_catalog_never_downgraded(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    tone = _make_tone_wav(tmp_path / "bed.wav", seconds=8.0, freq=220)
+    job_path, _ass = _job(tmp_path, video, with_layers=False)
+    output = tmp_path / "license out"
+    output.mkdir(parents=True)
+    (output / "audio_catalog.json").write_text(
+        json.dumps(
+            {
+                "mus-1": {
+                    "local_path": str(tone.resolve()),
+                    "kind": "music",
+                    "provider": "freesound",
+                    "title": "Bed One",
+                    "creator": "Ada Lovelace",
+                    "license": "CC-BY",
+                    "license_version": "4.0",
+                    "source_url": "https://example.test/bed1",
+                    "duration_sec": 8.0,
+                },
+                "mus-2": {
+                    "local_path": str(tone.resolve()),
+                    "kind": "music",
+                    "provider": "local",
+                    "title": "Bed Two",
+                    "creator": "",
+                    "license": "local_curated",
+                    "license_version": "",
+                    "source_url": "",
+                    "duration_sec": 8.0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = apply_audio_project(
+        output_dir=output,
+        job_state_path=job_path,
+        music=[
+            {
+                "asset_id": "bed_one",
+                "candidate_id": "mus-1",
+                "local_path": str(tone),
+                "start_sec": 0.0,
+                "end_sec": 3.0,
+            },
+            {
+                "asset_id": "bed_two",
+                "candidate_id": "mus-2",
+                "local_path": str(tone),
+                "start_sec": 3.5,
+                "end_sec": 5.5,
+                "license": "CC-BY",
+                "creator": "Explicit Creator",
+            },
+        ],
+        normalize_dialogue=False,
+    )
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    by_id = {asset.asset_id: asset for asset in manifest.assets}
+    assert by_id["bed_one"].license == "CC-BY"
+    assert by_id["bed_one"].creator == "Ada Lovelace"
+    assert by_id["bed_one"].provider == "freesound"
+    assert by_id["bed_one"].source_url == "https://example.test/bed1"
+    assert by_id["bed_two"].license == "CC-BY"
+    assert by_id["bed_two"].license != "local_curated"

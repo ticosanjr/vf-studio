@@ -159,6 +159,11 @@ class ReviewItem(BaseModel):
     source_url: str = ""
     motion: str = ""
     slot_index: int = Field(default=-1)
+    candidate_id: str = ""
+    anchor_word: str = ""
+    anchor_word_sec: float | None = None
+    covered_text: str = ""
+    alternatives: list[dict[str, Any]] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check_source_url(self) -> ReviewItem:

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vf-core"
-version = "1.4.0"
+version = "1.5.0"
 description = "Shared media, transcript and review primitives for VF tools"
 readme = "README.md"
 requires-python = ">=3.11"

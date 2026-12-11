@@ -1091,9 +1091,9 @@ def test_browser_session_single_launch_two_renders(
         "vf_motion.renderer", fromlist=["_launch_browser"]
     )._launch_browser
 
-    def counting_launch(playwright, executable):
+    def counting_launch(playwright, executable, *args, **kwargs):
         launches["count"] += 1
-        return original_launch(playwright, executable)
+        return original_launch(playwright, executable, *args, **kwargs)
 
     monkeypatch.setattr(
         "vf_motion.renderer._launch_browser", counting_launch
@@ -1158,9 +1158,9 @@ def test_browser_session_inside_event_loop_single_launch(
         "vf_motion.renderer", fromlist=["_launch_browser"]
     )._launch_browser
 
-    def counting_launch(playwright, executable):
+    def counting_launch(playwright, executable, *args, **kwargs):
         launches["count"] += 1
-        return original_launch(playwright, executable)
+        return original_launch(playwright, executable, *args, **kwargs)
 
     monkeypatch.setattr(
         "vf_motion.renderer._launch_browser", counting_launch
@@ -1200,3 +1200,57 @@ def test_browser_session_inside_event_loop_single_launch(
     outputs = asyncio.run(_run())
     assert len(outputs) == 2
     assert launches["count"] == 1
+
+
+def test_isolated_render_real_alpha(tmp_path: Path) -> None:
+    from vf_motion.renderer import render_html_alpha_webm_isolated
+
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    html_content = render_template(
+        "kinetic_title",
+        {"title": "Isolado"},
+        width=320,
+        height=180,
+        duration_sec=1.0,
+    )
+    dest = tmp_path / "isolated.webm"
+    probe = render_html_alpha_webm_isolated(
+        html_content,
+        dest,
+        width=320,
+        height=180,
+        fps=10,
+        duration_sec=1.0,
+    )
+    assert probe.has_video is True
+    assert dest.is_file()
+    assert probe_webm_has_alpha(dest) is True
+
+
+def test_isolated_render_timeout_kills_worker_fast(
+    tmp_path: Path,
+) -> None:
+    from vf_motion.renderer import render_html_alpha_webm_isolated
+
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    html_content = render_template(
+        "kinetic_title",
+        {"title": "Lento"},
+        width=320,
+        height=180,
+        duration_sec=1.0,
+    )
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="motion_render_timeout"):
+        render_html_alpha_webm_isolated(
+            html_content,
+            tmp_path / "slow.webm",
+            width=320,
+            height=180,
+            fps=10,
+            duration_sec=1.0,
+            timeout_sec=0.05,
+        )
+    assert time.monotonic() - started < 3.0

@@ -73,6 +73,125 @@ def _asset_markup(
     )
 
 
+def _find_span(text: str, needle: str) -> tuple[int, int] | None:
+    """Locate ``needle`` in ``text`` (exact, then case-insensitive)."""
+    if not needle:
+        return None
+    start = text.find(needle)
+    if start >= 0:
+        return start, start + len(needle)
+    lowered = text.casefold().find(needle.casefold())
+    if lowered < 0:
+        return None
+    return lowered, lowered + len(needle)
+
+
+def _mark_highlight(text: str, needle: str) -> tuple[str, bool]:
+    span = _find_span(text, needle)
+    if span is None:
+        return html.escape(text), False
+    start, end = span
+    return (
+        html.escape(text[:start])
+        + '<mark class="anchor-word">'
+        + html.escape(text[start:end])
+        + "</mark>"
+        + html.escape(text[end:]),
+        True,
+    )
+
+
+def _context_markup(item: ReviewItem) -> str:
+    """Spoken context with covered span and anchor word highlighted."""
+    base_text = item.spoken_context or item.covered_text
+    anchor = item.anchor_word
+    highlighted = False
+    inner = ""
+    if base_text:
+        covered = item.covered_text
+        if covered and covered in base_text:
+            start = base_text.index(covered)
+            before = base_text[:start]
+            after = base_text[start + len(covered):]
+            if anchor and _find_span(covered, anchor) is not None:
+                covered_html, highlighted = _mark_highlight(
+                    covered, anchor
+                )
+            else:
+                covered_html = html.escape(covered)
+            inner = (
+                html.escape(before)
+                + f'<span class="covered-text">{covered_html}</span>'
+                + html.escape(after)
+            )
+        elif anchor and _find_span(base_text, anchor) is not None:
+            inner, highlighted = _mark_highlight(base_text, anchor)
+        else:
+            inner = html.escape(base_text)
+    extras = ""
+    if item.anchor_word_sec is not None:
+        extras += (
+            ' <span class="anchor-timecode">['
+            f"{_format_clock(item.anchor_word_sec)}]</span>"
+        )
+    if anchor and not highlighted:
+        extras += (
+            f' <span class="anchor-badge">{html.escape(anchor)}</span>'
+        )
+    if not inner and not extras:
+        return ""
+    return f'<p class="context">{inner}{extras}</p>'
+
+
+def _alternatives_markup(
+    item: ReviewItem,
+    asset_id: str,
+    project_dir: Path,
+) -> str:
+    if not item.alternatives:
+        return ""
+    options = '<option value="" selected>Original</option>'
+    usable = 0
+    for alternative in item.alternatives:
+        if not isinstance(alternative, dict):
+            continue
+        raw_path = str(
+            alternative.get("local_path") or alternative.get("path") or ""
+        )
+        candidate_id = str(
+            alternative.get("candidate_id") or alternative.get("id") or ""
+        )
+        if not raw_path and not candidate_id:
+            continue
+        label = str(
+            alternative.get("title")
+            or alternative.get("creator")
+            or candidate_id
+            or raw_path
+        )
+        uri = ""
+        if raw_path:
+            alt_path = Path(raw_path)
+            if not alt_path.is_absolute():
+                alt_path = project_dir / alt_path
+            uri = _asset_uri(alt_path, project_dir)
+        options += (
+            f'<option value="{html.escape(uri, quote=True)}" '
+            f'data-candidate-id="{html.escape(candidate_id, quote=True)}" '
+            f'data-local-path="{html.escape(raw_path, quote=True)}">'
+            f"{html.escape(label)}</option>"
+        )
+        usable += 1
+    if usable == 0:
+        return ""
+    return (
+        '<div class="alternatives"><label>Alternativa '
+        f'<select class="alternative-picker" '
+        f'data-asset-id="{asset_id}">{options}</select>'
+        "</label></div>"
+    )
+
+
 def build_review_html(
     project_dir: Path,
     items: Sequence[ReviewItem | dict[str, Any]],
@@ -88,11 +207,7 @@ def build_review_html(
             f"[{_format_clock(item.start_sec)}–"
             f"{_format_clock(item.end_sec)}]"
         )
-        context = (
-            f'<p class="context">{html.escape(item.spoken_context)}</p>'
-            if item.spoken_context
-            else ""
-        )
+        context = _context_markup(item)
         license_label = " ".join(
             value
             for value in (item.license, item.license_version)
@@ -145,9 +260,14 @@ def build_review_html(
             '<select class="motion-select" '
             f'data-asset-id="{asset_id}">{motion_options}</select>'
         )
+        candidate_id = html.escape(item.candidate_id, quote=True)
+        local_path_attr = html.escape(item.local_path, quote=True)
+        alternatives = _alternatives_markup(item, asset_id, base)
         cards.append(
             '<article class="item" '
             f'data-asset-id="{asset_id}" '
+            f'data-candidate-id="{candidate_id}" '
+            f'data-local-path="{local_path_attr}" '
             f'data-start-sec="{item.start_sec}" '
             f'data-end-sec="{item.end_sec}" '
             f'data-slot-index="{slot_index}" '
@@ -162,6 +282,7 @@ def build_review_html(
             f"{source_link}"
             f'<p class="note">{html.escape(item.note)}</p>'
             f"{motion_select}"
+            f"{alternatives}"
             '<div class="actions">'
             f'<button type="button" data-decision="approve" '
             f'data-asset-id="{asset_id}">Aprovar</button>'
@@ -207,6 +328,14 @@ button {{ border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; }}
 .motion-badge {{ background: #dbeafe; color: #1d4ed8; border-radius: 999px;
   padding: 1px 8px; font-size: 12px; }}
 .motion-select {{ margin-top: 8px; padding: 4px 6px; }}
+.covered-text {{ background: #fde68a; border-radius: 4px; padding: 0 3px; }}
+.anchor-word {{ background: #ea580c; color: white; border-radius: 4px;
+  padding: 0 4px; font-weight: 700; }}
+.anchor-badge {{ background: #ea580c; color: white; border-radius: 999px;
+  padding: 1px 8px; font-size: 12px; font-weight: 700; }}
+.anchor-timecode {{ font-variant-numeric: tabular-nums; font-weight: 700; }}
+.alternatives {{ margin-top: 8px; font-size: 13px; color: #57534e; }}
+.alternative-picker {{ margin-left: 6px; max-width: 100%; }}
 .item[draggable="true"] {{ cursor: grab; }}
 .item.drag-over {{ outline: 3px dashed #2563eb; }}
 </style>
@@ -253,6 +382,8 @@ function collectOverrides() {{
       end_sec: parseFloat(card.dataset.endSec),
       approved: !card.classList.contains('rejected'),
       motion: select ? select.value : '',
+      candidate_id: card.dataset.candidateId || '',
+      local_path: card.dataset.localPath || '',
     }});
   }});
   return {{ schema_version: 1, items: items }};
@@ -291,6 +422,23 @@ document.querySelectorAll('.item[draggable="true"]').forEach((card) => {{
     if (dragged && dragged !== card) {{
       swapCardMedia(dragged, card);
     }}
+  }});
+}});
+document.querySelectorAll('.alternative-picker').forEach((picker) => {{
+  picker.addEventListener('change', () => {{
+    const card = picker.closest('.item');
+    if (!card) {{ return; }}
+    const option = picker.options[picker.selectedIndex];
+    const localPath = option && option.dataset.localPath
+      ? option.dataset.localPath : (card.dataset.localPath || '');
+    const candidateId = option && option.dataset.candidateId
+      ? option.dataset.candidateId : (card.dataset.candidateId || '');
+    card.dataset.localPath = localPath;
+    card.dataset.candidateId = candidateId;
+    const preview = card.querySelector('.asset-media .asset');
+    if (preview && option && option.value) {{ preview.src = option.value; }}
+    const media = card.querySelector('.asset-media');
+    if (media && candidateId) {{ media.dataset.candidateId = candidateId; }}
   }});
 }});
 document.getElementById('download-overrides').addEventListener('click', () => {{

@@ -13,6 +13,11 @@ alinhadas; etapas intermediárias em `stages/`) **e 3 projetos
 `short_03`), sem nenhum `.mp4` automático.
 Ao adicionar um MCP futuro ao `mcp_registry.json`, some a etapa dele aqui.
 
+> **Pré-requisito `matte_ok`**: confira `matte_ok` no `motion_health`
+> (`u2net_human_seg.onnx` **não** baixa implicitamente; se `false`,
+> todo `text_behind` entra em modo letreiro fallback
+> `matte_model_not_cached_sign_only_fallback`, sem baixar nada).
+
 ## Passo 0 — Descoberta do vídeo raiz
 
 1. Liste arquivos de vídeo (`*.mp4`, `*.mkv`, `*.mov`) diretamente na pasta
@@ -30,17 +35,16 @@ Ao adicionar um MCP futuro ao `mcp_registry.json`, some a etapa dele aqui.
 
 `cut_health(probe_aligner=True)` → `cut_analyze` (com auto-glossário
 `sample_only=True` se o usuário não passou glossário; confira
-`post_glossary_candidates` e, havendo termos novos, repita com
-`glossary=[...]` — se `post_glossary_candidates == []`, **não repita o
-ASR**. Nota: `sample_only=True` **não** retorna candidatos aproveitáveis
-em `post_glossary_candidates` (os clips detectados ainda não têm texto
-transcrito, então a lista vem vazia) — os candidatos reais vêm do
-analyze completo) → `cut_transcript` paginado: repita com
-`offset=next_offset` até `read_progress.complete == true` →
-`cut_plan` (resolver gates + `verify_audio=True` até
-`verify_passed == true` e `export_blocked == false`; para ajustar um
-plano existente use `update_mode="merge"` sempre acompanhado de
-`add_trim_clips=[...]` e/ou `add_discard_clip_ids=[...]` — merge sem
+`post_glossary_candidates` — já devolvidos pela amostra — e, havendo
+termos novos, repita com `glossary=[...]`; **no máximo 2 passadas de ASR** no total: se `post_glossary_candidates == []`, **não repita o
+ASR** e pare após a 1ª passada com glossário) → `cut_transcript`
+paginado: repita com `offset=next_offset` até
+`read_progress.complete == true` → `cut_plan` (resolver gates +
+`verify_audio=True` até `verify_passed == true` e
+`export_blocked == false`; semântica unificada:
+`update_mode="replace"` para a lista completa e
+`update_mode="merge"` apenas com `add_*` (`add_trim_clips=[...]`,
+`add_discard_clip_ids=[...]`) / `verify_audio=True` — merge sem
 `add_*` falha fechado) → `cut_export(targets=["kdenlive"],
 output_dir="teste_completo_out")` (grava o cumulativo em
 `stages/<stem>_cut.kdenlive` e `<stem>_final.kdenlive`).
@@ -68,14 +72,20 @@ herdar cor ativa e fonte do `BrandTheme` em todos os estilos.
 Confira `selected_moments` (gancho `is_hook` nos primeiros 30 s, nenhum
 terminando em conector suspenso), `range_presets`, o status do
 alinhamento (`alignment_applied`/`alignment_reason`/
-`reused_cut_alignments`/`reuse_reason`) e ausência de `.mp4`. Sem
+`reused_cut_alignments`/`reuse_reason`; confira
+`reused_cut_alignments > 0` quando o `vf-cut` já alinhou) e ausência
+de `.mp4`. As legendas passam pelo clamp acústico anti-travamento
+sobre o áudio editado (nenhuma palavra fica presa após o fim da fala). Sem
 `project_name`, grava `stages/<stem>_captions.kdenlive` +
 `<stem>_final.kdenlive`.
 
 ## Etapa 3 — `vf-broll` (B-roll denso + Ken Burns + `review.html`)
 
-`broll_health` → `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True)`
-→ `broll_search` buscando em cascata pelo menos o suficiente para aplicar
+`broll_health` → `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.75)`
+(alinhado à `anchor_word`: o B-roll entra 0,5–1,0 s **antes** da
+palavra-chave e sai depois dela, com `covered_text` na janela)
+→ `broll_search_batch` em lote (1 cliente/catálogo, até 2 por slot)
+e `broll_search` buscando em cascata pelo menos o suficiente para aplicar
 **pelo menos 1 vídeo e 1 imagem para cada 45 segundos** do vídeo editado
 (variedade de `zoom_in`,
 `zoom_out`, `pan_left`, `pan_right`, `tilt_up`, `tilt_down`,
@@ -84,17 +94,21 @@ full-frame; mídia que
 não preenche 16:9 usa `fit_mode="blur_bg"` no item — ou
 `default_fit_mode` no apply — em vez de distorcer) → `broll_apply` com o
 `job_state_path` atualizado e `generate_review_html=True`, enviando cada
-item por `candidate_id` (o do `broll_catalog.json` da busca; título,
-licença e créditos são herdados do catálogo) e com
+item por `candidate_id` puro (só `candidate_id` + `start_sec` +
+`end_sec` são obrigatórios; título, licença e créditos são herdados
+do `broll_catalog.json` da busca) e com
 `fade_in_sec`/`fade_out_sec` **dentro de cada item**, nunca como
 argumentos do apply. Limites duros da busca: vídeo `<= 40 MB` e
 `<= 180 s` (pré-corte `.mkv` na aplicação); downloads novos ficam
 em `broll_pool/` (nada de mídia solta na raiz da saída).
 
-Após o apply final, rode `broll_cleanup_unused` para remover do
-`broll_pool/` os downloads não referenciados pelo manifesto.
+**Não** rode `broll_cleanup_unused` ainda: a limpeza dos downloads
+não referenciados só acontece no fim (Etapa 7, após os Shorts), para
+não apagar originais que o `review.html` pode querer trocar.
 
-Confira o `review.html`, a contagem vídeo+imagem por janela de 45 s
+Confira o `review.html` (com a `anchor_word` destacada, as
+palavras cobertas e o seletor de mídia alternativa por card), a
+contagem vídeo+imagem por janela de 45 s
 (meta `1+1 / 45 s`), avisos `broll_image_upscaled` quando houver, e
 `0` `.mp4` gerados. Se o usuário rearranjar a revisão interativa
 (Drag & Drop), reaplique passando
@@ -102,8 +116,11 @@ Confira o `review.html`, a contagem vídeo+imagem por janela de 45 s
 
 ## Etapa 4 — `vf-audio` (A1 `-16 LUFS` + A2 ducking + A3 SFX)
 
-`audio_health` → `audio_suggest_cues(max_sfx=4)` (SFX distribuídos
-uniformemente pela timeline) → `audio_search` buscando `1` trilha
+`audio_health` → `audio_suggest_cues(max_sfx=4)` (lê os manifestos
+`broll` + `motion` do job; SFX clássicos — `whoosh`, `riser`, `hit`,
+`click`, `pop`, `typewriter`, `shutter`, `sub_drop`, `ding`, `glitch` —
+ancorados em mudanças reais na tela com `gain_db` sutil de `-20` a
+`-14 dB`) → `audio_search` buscando `1` trilha
 `kind="music"` com `allow_vocals=False` (sem voz) e `>= 3` efeitos
 `kind="sfx"` sem voz falada (bloqueio anti-pronúncia da cascata
 free/keyless/local, zero síntese procedural) → `audio_apply` com o
@@ -111,7 +128,8 @@ free/keyless/local, zero síntese procedural) → `audio_apply` com o
 `normalize_dialogue=True`, `dialogue_target_lufs=-16.0` e
 `generate_review_html=True`, referenciando música e SFX por
 `candidate_id` do `audio_catalog.json` (downloads em `audio_pool/`;
-após o apply, `audio_cleanup_unused` remove os não referenciados).
+itens SFX com schema `at_sec`/`max_duration_sec`/`category`/`gain_db`;
+a limpeza `audio_cleanup_unused` só roda no fim, na Etapa 7).
 Os ganhos e o loop da cama vão
 **dentro do item de música** (`loop`, `base_gain_db` e `duck_gain_db`
 de cada item), nunca como argumentos do apply.
@@ -128,10 +146,11 @@ normalized_wav com `dialogue_a1_norm.wav`), `true_peak_dbtp`/
 só com `allow_matte_download=True` explícito se quiser `text_behind`
 real) →
 `motion_suggest_camera_fx` (sugestões de câmera sincronizadas à fala,
-desviando de B-roll) → `motion_render_graphic` (pelo menos 2 gráficos entre os 12 templates —
-ex.: `kpi_counter`, `line_chart`, `comparison_table`,
-`timeline_steps`, `bullet_checklist` — opcionalmente com
-`theme="bernardes_ai"`) → `motion_apply` sem
+desviando de B-roll) → `motion_render_graphic` (**pelo menos 5 animações HTML distintas** distribuídas ao longo do vídeo inteiro —
+`lower_third`, `kpi_counter`, `line_chart` ou `bar_chart`,
+`comparison_table`, e `timeline_steps` ou `bullet_checklist` ou
+`quote_card` — opcionalmente com `theme="bernardes_ai"`) →
+`motion_apply` sem
 `project_name` (default) e `generate_review_html=True`, incluindo
 `camera_fx` na V1 (efeitos `zoom_in`, `zoom_out`, `punch_in`,
 `punch_out`, `drift_pan`, `jump_punch_in`, `snap_zoom_in`,
@@ -144,8 +163,9 @@ o letreiro nunca travar o fluxo.
 Isto atualiza **1 único arquivo `.kdenlive` final**
 (`teste_completo_out/<stem>_final.kdenlive`, estágios em
 `stages/<stem>_motion.kdenlive`) contendo tudo junto no mesmo projeto,
-com o retorno persistido em `motion_apply_result.json` (warnings,
-contagens e caminhos, mesmo se a sessão cair no meio):
+com o retorno persistido em `motion_apply_result.json` (`status`/
+`items_status` incrementais, warnings, contagens e caminhos — mesmo
+se a sessão cair no meio — e `has_alpha == true` nos `.webm`):
 decupagem (`V1`/`A1`), B-rolls vídeo+imagem (`V2`), motion (`V3`/`V4`),
 áudio nivelado/ducked/SFX (`A1`/`A2`/`A3`) e legendas smart alinhadas
 (`.ass`). Confira o `review_motion.html` e `0` `.mp4` gerados.
@@ -159,15 +179,18 @@ seu `qa_contact_sheet.png` vertical 9:16 para conferência visual):
 
 - `short_01/short_01.kdenlive` com `layout="full_face"`;
 - `short_02/short_02.kdenlive` com `layout="split_screen"` usando um
-  B-roll da Etapa 3 em `bottom_media_path` (`bottom_fit_mode="cover"`,
-  metade inferior 100% preenchida com `avfilter.crop`);
+  B-roll da Etapa 3 em `bottom_media_path` (`.mp4` ou `.mkv` pré-cortado
+  são aceitos; `bottom_fit_mode="cover"`, metade inferior 100%
+  preenchida com `avfilter.crop`);
 - `short_03/short_03.kdenlive` com `layout="split_screen"` e
   `bottom_fit_mode="blur_bg"` (mídia inferior não-16:9 composta sobre
   fundo desfocado); sem mídia inferior adequada, `layout="full_face"`.
 
 Confira `tracking_method`/`warnings` de cada Short
 (`face_tracking_fallback_centered` quando o rastreio cai no centro;
-`speaker_x_hint` força `manual_hint`).
+`speaker_x_hint` força `manual_hint`) e o diagnóstico
+`segment_tracking` de cada segmento (`reason`, `mean_luma`,
+`frames_decoded`, `suggested_speaker_x_hint`).
 
 Para cada Short, rode `captions_generate(..., caption_mode="full",
 preset="opus_punch", align_words="auto")` sobre o `job_state_path`
@@ -179,6 +202,10 @@ gere quantas couberem e avise explicitamente quais faltaram.
 
 ## Etapa 7 — Validação final (`vf-core validate-project` + QA visual)
 
+Só agora, após os Shorts, rode `broll_cleanup_unused` e
+`audio_cleanup_unused` (se ainda não rodaram) e a limpeza de cache
+(`clean-cache`) abaixo.
+
 Via CLI do `vf-core`, sem depender do binário no `PATH`:
 
 ```bash
@@ -188,7 +215,8 @@ uv run --project <raiz>/vf-core vf-core dashboard teste_completo_out --job-state
 uv run --project <raiz>/vf-core vf-core clean-cache teste_completo_out
 ```
 
-Confira `ok == true` no relatório de validação, a geração de
+Confira `ok == true` e `attributions_complete == true` no relatório
+de validação, a geração de
 `final_validation_report.json` e **`CREDITS.md`** (tabela de
 atribuições pronta para a descrição), além das imagens da contact
 sheet de QA visual.

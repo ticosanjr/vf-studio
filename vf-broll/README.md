@@ -1,4 +1,4 @@
-# vf-broll v1.5.0
+# vf-broll v1.6.0
 
 Busca de B-roll free, revisão e compilação Kdenlive-first (`2b`, sem MP4
 intermediário), com Ken Burns via `qtblend`.
@@ -40,12 +40,15 @@ vf-broll render ./broll/projeto_broll.kdenlive ./broll/preview.mp4 --mode previe
 
 `apply` **não** gera MP4. `render` é sempre opt-in e usa `melt`.
 
-## MCP (6 tools)
+## MCP (7 tools)
 
 - `broll_health` — FFmpeg, melt, NVENC, provedores e versões.
-- `broll_suggest_slots` — janelas de B-roll a partir do transcript.
+- `broll_suggest_slots` — janelas de B-roll a partir do transcript, alinhadas
+  à palavra-chave (`anchor_word`) com pré-roll de 0,5–1,0 s (`pre_roll_sec`).
 - `broll_search` — cascata free + download validado + warnings.
-- `broll_apply` — manifesto, `review.html` e `.kdenlive` cumulativo em V2/V3.
+- `broll_search_batch` — lote de queries com 1 cliente HTTP/catálogo.
+- `broll_apply` — manifesto, `review.html` (âncora destacada + alternativas)
+  e `.kdenlive` cumulativo em V2/V3; aceita `candidate_id` puro.
 - `broll_render` — render opt-in via `melt`.
 - `broll_cleanup_unused` — remove downloads não referenciados de `broll_pool/`.
 

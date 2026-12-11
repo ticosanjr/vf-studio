@@ -16,7 +16,7 @@ from vf_core.envelope import base_timeline_from_video
 from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
 from vf_core.kdenlive import KdenliveClipItem, KdenliveTrackSpec
 
-from vf_audio.cues import suggest_audio_cues
+from vf_audio.cues import SFX_TAXONOMY, suggest_audio_cues
 from vf_audio.dialogue import (
     build_normalized_dialogue_wav,
     measure_dialogue_gain_db,
@@ -357,7 +357,11 @@ def test_suggest_audio_cues_music_broll_and_gaps(tmp_path: Path) -> None:
         query
         for cue in sfx
         for query in cue.suggested_queries
-    } <= {"whoosh", "click", "chime", "bell"}
+    } <= {
+        query
+        for spec in SFX_TAXONOMY.values()
+        for query in spec["queries"]
+    }
     for previous, following in zip(sfx, sfx[1:], strict=False):
         assert following.start_sec - previous.start_sec >= 6.0
 
@@ -460,4 +464,175 @@ def test_suggest_audio_cues_uniform_distribution_900s() -> None:
         query
         for cue in sfx
         for query in cue.suggested_queries
-    } <= {"whoosh", "click", "chime", "bell"}
+    } <= {
+        query
+        for spec in SFX_TAXONOMY.values()
+        for query in spec["queries"]
+    }
+
+
+def test_sfx_placement_aliases_and_defaults() -> None:
+    from vf_audio.models import SfxPlacement
+
+    aliased = SfxPlacement(
+        asset_id="s1",
+        local_path="/tmp/x.wav",
+        start_sec=2.0,
+        duration_sec=1.0,
+    )
+    assert aliased.at_sec == 2.0
+    assert aliased.max_duration_sec == 1.0
+    assert aliased.gain_db == -18.0
+    assert aliased.category == "whoosh"
+
+    both = SfxPlacement(
+        asset_id="s2",
+        local_path="/tmp/x.wav",
+        at_sec=2.0,
+        start_sec=9.0,
+        end_sec=3.5,
+    )
+    assert both.at_sec == 2.0
+    assert both.max_duration_sec == 1.5
+
+
+def test_suggest_cues_anchored_to_visual_changes() -> None:
+    from vf_audio.cues import SFX_TAXONOMY, suggest_audio_cues
+
+    assert all(
+        -28.0 <= spec["gain_db"] <= -14.0
+        for spec in SFX_TAXONOMY.values()
+    )
+
+    def _sentence(sid: int, start: float, end: float, text: str):
+        return EditedSentence(
+            id=sid,
+            edited_start_sec=start,
+            edited_end_sec=end,
+            source_start_sec=start,
+            source_end_sec=end,
+            text=text,
+            words=[
+                EditedWord(
+                    word=word,
+                    edited_start_sec=start,
+                    edited_end_sec=end,
+                    source_start_sec=start,
+                    source_end_sec=end,
+                )
+                for word in text.split()
+            ],
+        )
+
+    transcript = EditedTranscript(
+        source_video="/tmp/x.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=30.0,
+        sentences=[
+            _sentence(0, 0.0, 3.0, "ola mundo"),
+            _sentence(1, 10.0, 13.0, "numero 42 aqui"),
+        ],
+    )
+    broll = StageManifest(
+        stage="broll",
+        base_video="/tmp/x.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="b1",
+                stage="broll",
+                kind="video",
+                path="/tmp/b.mp4",
+                start_sec=5.0,
+                end_sec=9.0,
+                duration_sec=4.0,
+                z_hint=10,
+                approved=True,
+            )
+        ],
+        kdenlive_path="",
+        created_at_utc="2026-01-01T00:00:00Z",
+    )
+    motion = StageManifest(
+        stage="motion",
+        base_video="/tmp/x.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="m1",
+                stage="motion",
+                kind="video",
+                path="/tmp/m1.webm",
+                start_sec=15.0,
+                end_sec=19.0,
+                duration_sec=4.0,
+                z_hint=20,
+                approved=True,
+                meta={"template": "kpi_counter"},
+            ),
+            AssetEntry(
+                asset_id="m2",
+                stage="motion",
+                kind="video",
+                path="/tmp/m2.mp4",
+                start_sec=22.0,
+                end_sec=26.0,
+                duration_sec=4.0,
+                z_hint=15,
+                approved=True,
+                meta={"corners": {"tl_x": 0.1}},
+            ),
+        ],
+        kdenlive_path="",
+        created_at_utc="2026-01-01T00:00:00Z",
+        meta={
+            "v1_camera_fx": [
+                {
+                    "asset_id": "fx",
+                    "start_sec": 27.0,
+                    "end_sec": 28.0,
+                    "effect": "snap_zoom_in",
+                }
+            ]
+        },
+    )
+    cues = suggest_audio_cues(
+        transcript,
+        broll_manifest=broll,
+        motion_manifest=motion,
+        max_sfx=10,
+        min_sfx_gap_sec=1.0,
+    )
+    by_start = {
+        round(cue.start_sec, 1): cue
+        for cue in cues
+        if cue.kind == "sfx"
+    }
+    assert by_start[5.0].category == "whoosh"
+    assert by_start[5.0].reason == "broll_transition"
+    assert by_start[15.0].category == "hit"
+    assert by_start[22.0].category == "shutter"
+    assert by_start[27.0].category == "whoosh"
+    assert by_start[27.0].reason == "motion_camera_fx"
+    for cue in cues:
+        if cue.kind == "sfx":
+            assert -20.0 <= cue.gain_db <= -14.0
+
+
+def test_loop_segments_minus_one_frame_margin() -> None:
+    import math
+
+    segments = build_looped_music_segments(
+        0.0,
+        12.0,
+        3.355,
+        loop=True,
+        fps_num=60,
+        fps_den=1,
+    )
+    usable_frames = math.floor(3.355 * 60)
+    assert usable_frames == 201
+    for seg_start, seg_end, _fi, _fo in segments:
+        assert round((seg_end - seg_start) * 60) <= usable_frames + 1
+    assert segments[0][1] == pytest.approx(201 / 60, abs=0.01)

@@ -1,4 +1,4 @@
-# vf-shorts v1.3.0 — Shorts 9:16 Kdenlive-first
+# vf-shorts v1.4.0 — Shorts 9:16 Kdenlive-first
 
 Você opera o `vf-shorts` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.

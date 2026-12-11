@@ -14,11 +14,12 @@ pasta raiz"*.
 
 1. **Decupagem (`vf-cut`)**: siga a receita `/decupar` com
    `cut_health(probe_aligner=True)` (confira `post_glossary_candidates`
-   no analyze completo — `sample_only=True` não traz candidatos
-   aproveitáveis; se `== []`, não repita o ASR), `cut_transcript` paginado
+   — já devolvidos por `sample_only=True`; **no máximo 2 passadas de
+   ASR**: se `== []`, não repita o ASR), `cut_transcript` paginado
    até `read_progress.complete == true`, plan com gates/`verify_audio=True`
-   até `export_blocked == false` (ajustes sobre plano existente via
-   `update_mode="merge"` + `add_trim_clips`/`add_discard_clip_ids`) →
+   até `export_blocked == false` (semântica unificada:
+   `update_mode="replace"` para lista completa, `update_mode="merge"`
+   apenas com `add_*` / `verify_audio=True`) →
    export `targets=["kdenlive"]` (grava `stages/<stem>_cut.kdenlive` +
    `<stem>_final.kdenlive`). Guarde o `job_state_path`.
 2. **Legendas (`vf-captions`)**: `captions_health` →
@@ -31,27 +32,33 @@ pasta raiz"*.
    `theme="bernardes_ai"` (BrandTheme). Sem `project_name`, grava
    `stages/<stem>_captions.kdenlive` + `<stem>_final.kdenlive`.
 3. **B-roll (`vf-broll`)**: `broll_health` →
-   `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True)`
+   `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.75)`
+   (alinhado à `anchor_word`) + `broll_search_batch` em lote
    → busque/aplique pelo menos 1 vídeo e 1 imagem para cada 45 segundos
    (variedade `zoom_in`/`zoom_out`/`pan_left`/`pan_right`/`tilt_up`/
    `diagonal_kb`/`slide_in_right`, cover-crop
    full-frame; mídia não-16:9 com `fit_mode="blur_bg"` dentro do item;
    atenção a avisos `broll_image_upscaled`) → `broll_apply` por
-   `candidate_id`, com os fades dentro de cada item e
-   `generate_review_html=True` (downloads em `broll_pool/`; depois
-   rode `broll_cleanup_unused`).
-4. **Áudio (`vf-audio`)**: `audio_health` → `audio_suggest_cues` →
+   `candidate_id` puro (só `candidate_id` + `start_sec` + `end_sec`;
+   créditos do catálogo), com os fades dentro de cada item e
+   `generate_review_html=True` (downloads em `broll_pool/`; o
+   `review.html` destaca a `anchor_word` e traz seletor de alternativas;
+   `broll_cleanup_unused` só no fim, após a validação).
+4. **Áudio (`vf-audio`)**: `audio_health` → `audio_suggest_cues`
+   (lê manifestos `broll` + `motion`; SFX clássicos sutis ancorados
+   em mudanças na tela, `gain_db` de `-20` a `-14 dB`) →
    `audio_search` com `allow_vocals=False` (1 música instrumental +
    >= 3 SFX anti-voz distribuídos) → `audio_apply` por `candidate_id`
-   com `dialogue_mode="auto"`, `normalize_dialogue=True` e
-   `dialogue_target_lufs=-16.0` (downloads em `audio_pool/`; depois
-   rode `audio_cleanup_unused`; ganhos/loop da cama dentro do item de
-   música); confira `target_reached` (warning
+   com schema SFX `at_sec`/`max_duration_sec`/`category`/`gain_db`,
+   `dialogue_mode="auto"`, `normalize_dialogue=True` e
+   `dialogue_target_lufs=-16.0` (downloads em `audio_pool/`; ganhos/loop
+   da cama dentro do item de música; `audio_cleanup_unused` só no fim);
+   confira `target_reached` (warning
    `dialogue_lufs_target_not_reached` se `-16 LUFS` não for atingido).
 5. **Motion (`vf-motion`)**: `motion_health` (confira `matte_ok`,
    sem download implícito de pesos do matte) →
-   `motion_suggest_camera_fx` → `motion_render_graphic` (pelo menos 2 gráficos entre os 12 templates, ex.:
-   `line_chart`, `comparison_table`, opcionalmente com
+   `motion_suggest_camera_fx` → `motion_render_graphic` (pelo menos 3 animações HTML distintas, ex.:
+   `kpi_counter`, `line_chart`, `comparison_table`, opcionalmente com
    `theme="bernardes_ai"`) → `motion_apply` sem
    `project_name` (default `<stem>_final.kdenlive` + `stages/`) com
    itens `camera_fx` na V1, >= 1 gráfico em V3, 1 `perspective_25d` e,
@@ -61,7 +68,9 @@ pasta raiz"*.
 6. **Validação (`vf-core`)**: via
    `uv run --project <raiz>/vf-core vf-core validate-project
    <saida>/<stem>_final.kdenlive --job-state <job_state_path>` →
-   confira `ok == true`, `final_validation_report.json` e `CREDITS.md`;
+   confira `ok == true` e `attributions_complete == true`,
+   `final_validation_report.json` e `CREDITS.md`; rode os cleanups
+   (`broll_cleanup_unused`/`audio_cleanup_unused`) só agora, no fim;
    em seguida `uv run --project <raiz>/vf-core vf-core qa-sheet
    <saida>/<stem>_final.kdenlive --output-dir <saida>
    --job-state <job_state_path> --timeout 0` para a contact

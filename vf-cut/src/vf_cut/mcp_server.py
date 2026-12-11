@@ -684,8 +684,14 @@ def _analyze_impl(
             model_size=model_size,
             asr_backend=asr_backend,
         )
+        sample_text = str(sample.get("sample_text") or "")
+        pseudo_clips = (
+            [{"kind": "speech", "text": sample_text}]
+            if sample_text.strip()
+            else []
+        )
         post_candidates = extract_post_transcript_glossary_candidates(
-            clips,
+            pseudo_clips,  # type: ignore[arg-type]
             glossary_terms,
         )
         _emit_progress(work, "analyze", 3, 3, progress_cb)
@@ -1251,6 +1257,13 @@ def _verify_gate_payload(plan: CutPlan) -> dict[str, object] | None:
     return None
 
 
+def _sanitize_trim_dict(item: dict[str, object]) -> dict[str, object]:
+    """Drop informative-only keys ClipTrim forbids (extra="forbid")."""
+    cleaned = dict(item)
+    cleaned.pop("prefer_trim_tail", None)
+    return cleaned
+
+
 def _plan_impl(
     work_dir: str,
     aggressiveness: Aggressiveness,
@@ -1316,10 +1329,14 @@ def _plan_impl(
     trim_models = (
         None
         if trim_clips is None
-        else [ClipTrim.model_validate(item) for item in trim_clips]
+        else [
+            ClipTrim.model_validate(_sanitize_trim_dict(item))
+            for item in trim_clips
+        ]
     )
     add_trim_models = [
-        ClipTrim.model_validate(item) for item in (add_trim_clips or [])
+        ClipTrim.model_validate(_sanitize_trim_dict(item))
+        for item in (add_trim_clips or [])
     ]
     if require_trim_words:
         _validate_trim_word_proofs(

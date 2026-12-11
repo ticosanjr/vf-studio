@@ -1597,3 +1597,59 @@ def test_qa_sheet_real_melt_frames(tmp_path: Path) -> None:
     assert Path(result["qa_sheet_path"]).is_file()
     assert Path(result["qa_sheet_path"]).name == "qa_contact_sheet.png"
     assert Path(result["qa_report_path"]).is_file()
+
+
+def test_clip_exceeds_asset_duration_rich_message(
+    tmp_path: Path,
+) -> None:
+    source = _write_bytes(tmp_path / "rich.mp4")
+    spec = KdenliveProjectSpec(
+        profile=_profile(1280, 720, 30),
+        assets=[
+            KdenliveAsset(
+                asset_id="rich_source",
+                path=str(source),
+                kind="video",
+                duration_frames=100,
+                width=1280,
+                height=720,
+                fps_num=30,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(
+                name="A1",
+                kind="audio",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="rich_source",
+                        timeline_in_frame=0,
+                        source_in_frame=90,
+                        duration_frames=60,
+                    )
+                ],
+            ),
+            KdenliveTrackSpec(
+                name="V1",
+                kind="video",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="rich_source",
+                        timeline_in_frame=0,
+                        source_in_frame=90,
+                        duration_frames=60,
+                    )
+                ],
+            ),
+        ],
+    )
+    with pytest.raises(ValueError) as exc_info:
+        compile_kdenlive_project(spec, tmp_path / "rich.kdenlive")
+    message = str(exc_info.value)
+    assert message.startswith("clip_exceeds_asset_duration: ")
+    assert "asset_id=rich_source" in message
+    assert f"path={source}" in message
+    assert "source_in=90" in message
+    assert "duration=60" in message
+    assert "asset_duration=100" in message

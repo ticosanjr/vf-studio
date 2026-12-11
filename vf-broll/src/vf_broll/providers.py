@@ -391,7 +391,11 @@ def _pixabay_candidates(
     )
     candidates = []
     for item in (payload.get("hits") or [])[:limit]:
-        url = item.get("largeImageURL")
+        url = (
+            item.get("fullHDURL")
+            or item.get("imageURL")
+            or item.get("largeImageURL")
+        )
         if not url:
             continue
         candidates.append(
@@ -1172,6 +1176,8 @@ def _persist_catalog(
                     candidate.attribution_required
                 ),
                 "download_location": candidate.download_location,
+            "provider": candidate.provider,
+            "query": candidate.query,
             }
     if not catalog:
         return
@@ -1202,6 +1208,7 @@ def search_broll(
     min_long_side: int = MIN_LONG_SIDE,
     allow_ai_generated: bool = False,
     use_cache: bool = True,
+    client: httpx.Client | None = None,
 ) -> tuple[list[BrollCandidate], list[str]]:
     """Cascade free providers, download valid media and return warnings."""
     load_workspace_env()
@@ -1434,7 +1441,12 @@ def search_broll(
                             "unsplash: download_location_ping_failed"
                         )
 
-    with _build_client(transport) as client:
+    from contextlib import nullcontext
+
+    client_ctx = (
+        nullcontext(client) if client is not None else _build_client(transport)
+    )
+    with client_ctx as client:
         for current_kind in kinds:
             collect(query, current_kind, client)
         if kind == "video" and not results:
@@ -1461,3 +1473,80 @@ def search_broll(
         )
     _persist_catalog(output, results)
     return results, warnings
+
+
+def search_broll_batch(
+    queries: Sequence[dict[str, Any] | str],
+    output_dir: Path,
+    *,
+    kind: SearchKind = "any",
+    orientation: Orientation = "landscape",
+    limit: int = 2,
+    local_media_dir: Path | str | None = None,
+    providers: Sequence[str] | None = None,
+    transport: httpx.BaseTransport | None = None,
+    allow_ai_generated: bool = False,
+    use_cache: bool = True,
+    client: httpx.Client | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Run N searches sharing one HTTP client and one catalog.
+
+    Each query returns its own ``items``/``warnings`` entry; a query
+    with zero results (or an empty query) never aborts the batch.
+    Per-query dicts may override ``kind``/``limit``/``orientation``.
+    """
+    from contextlib import nullcontext
+
+    output = Path(output_dir)
+    results_by_query: list[dict[str, Any]] = []
+    all_warnings: list[str] = []
+    client_ctx = (
+        nullcontext(client) if client is not None else _build_client(transport)
+    )
+    with client_ctx as shared_client:
+        for entry in queries:
+            if isinstance(entry, dict):
+                query = str(entry.get("query") or "")
+                entry_kind = entry.get("kind") or kind
+                entry_limit = int(entry.get("limit") or limit)
+                entry_orientation = entry.get("orientation") or orientation
+            else:
+                query = str(entry)
+                entry_kind = kind
+                entry_limit = limit
+                entry_orientation = orientation
+            if not query.strip():
+                results_by_query.append(
+                    {
+                        "query": query,
+                        "items": [],
+                        "warnings": ["missing_broll_query"],
+                    }
+                )
+                all_warnings.append("missing_broll_query")
+                continue
+            try:
+                items, warnings = search_broll(
+                    query,
+                    output,
+                    kind=entry_kind,  # type: ignore[arg-type]
+                    orientation=entry_orientation,  # type: ignore[arg-type]
+                    limit=entry_limit,
+                    local_media_dir=local_media_dir,
+                    providers=providers,
+                    allow_ai_generated=allow_ai_generated,
+                    use_cache=use_cache,
+                    client=shared_client,
+                )
+            except ValueError as exc:
+                items, warnings = [], [str(exc)]
+            results_by_query.append(
+                {
+                    "query": query,
+                    "kind": entry_kind,
+                    "items": items,
+                    "warnings": warnings,
+                }
+            )
+            all_warnings.extend(warnings)
+    return results_by_query, all_warnings

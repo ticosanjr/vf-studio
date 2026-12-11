@@ -690,3 +690,113 @@ def test_segment_tracking_two_segments_breakdown(
         "centered_fallback"
     )
     assert segment_tracking[1]["points"] == 0
+
+
+def _hook_sentence(
+    sid: int,
+    start: float,
+    end: float,
+    text: str,
+) -> EditedSentence:
+    tokens = text.split()
+    step = (end - start) / max(1, len(tokens))
+    return EditedSentence(
+        id=sid,
+        edited_start_sec=start,
+        edited_end_sec=end,
+        source_start_sec=start,
+        source_end_sec=end,
+        text=text,
+        words=[
+            EditedWord(
+                word=token,
+                edited_start_sec=start + index * step,
+                edited_end_sec=start + (index + 1) * step,
+                source_start_sec=start + index * step,
+                source_end_sec=start + (index + 1) * step,
+            )
+            for index, token in enumerate(tokens)
+        ],
+    )
+
+
+def test_hooks_reject_prepositional_fragment_end() -> None:
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=36.0,
+        sentences=[
+            _hook_sentence(0, 0.0, 12.0, "frase completa um aqui mesmo"),
+            _hook_sentence(1, 12.0, 24.0, "outra frase completa dois agora"),
+            _hook_sentence(2, 24.0, 36.0, "com Teams"),
+        ],
+    )
+    hooks = suggest_short_hooks(transcript)
+    assert hooks
+    assert all(not hook.text.endswith("com Teams") for hook in hooks)
+    assert any(hook.end_sec == pytest.approx(24.0) for hook in hooks)
+
+
+def test_face_tracker_ffmpeg_fallback_skin_diagnostics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    video = tmp_path / "skin.mp4"
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=640x360:d=3:r=10",
+            "-vf",
+            "drawbox=x=220:y=30:w=200:h=150:color=0xD9A066:t=fill",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(video),
+        ],
+        timeout=120.0,
+        stage="shorts_skin_video",
+    )
+    original_run = face_tracker.run_ffmpeg_safe
+
+    def failing_batch(argv, **kwargs):
+        if kwargs.get("stage") == "vf_shorts_face_frames":
+            raise face_tracker.CoreMediaError(
+                "batch extraction boom", code="ffmpeg_failed"
+            )
+        return original_run(argv, **kwargs)
+
+    monkeypatch.setattr(
+        face_tracker, "run_ffmpeg_safe", failing_batch
+    )
+    points, method, segment_tracking = (
+        track_speaker_from_segments_detailed(
+            video,
+            [
+                {
+                    "source_start_sec": 0.0,
+                    "source_end_sec": 3.0,
+                    "edited_start_sec": 0.0,
+                    "duration_sec": 3.0,
+                }
+            ],
+        )
+    )
+    assert method == "skin_region"
+    assert points
+    entry = segment_tracking[0]
+    assert entry["tracking_method"] == "skin_region"
+    assert entry["frames_decoded"] > 0
+    assert entry["fallback_used"] is True
+    assert entry["mean_luma"] >= 12.0
+    assert entry["reason"] == "skin_region_fallback"
+    assert entry["suggested_speaker_x_hint"] == pytest.approx(
+        0.5, abs=0.15
+    )

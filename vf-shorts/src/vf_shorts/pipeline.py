@@ -56,7 +56,7 @@ from .models import (
 )
 
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
-_VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
+_VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".m4v"}
 
 
 def _resolve_path(base: Path, raw: str) -> Path:

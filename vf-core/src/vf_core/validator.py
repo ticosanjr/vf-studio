@@ -321,7 +321,15 @@ def _collect_attributions(
                 "local",
                 "generated",
             }
+            unknown_license = entry["license"].strip().casefold() in {
+                "",
+                "unknown",
+            }
             if (
+                not generated_exempt
+                and not provider_exempt
+                and unknown_license
+            ) or (
                 _license_requires_attribution(entry["license"])
                 and not entry["creator"]
                 and not provider_exempt

@@ -82,7 +82,10 @@ def _active_word_events(
                     chunk.words[index + 1].start_sec,
                 )
             else:
-                end = max(start + 0.01, chunk.end_sec)
+                raw_end = min(
+                    chunk.end_sec, active.end_sec + 0.14
+                )
+                end = max(start + 0.01, raw_end)
             if end <= start:
                 end = start + 0.01
             rendered_lines: list[str] = []

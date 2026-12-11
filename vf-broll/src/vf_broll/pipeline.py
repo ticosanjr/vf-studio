@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import threading
 from collections.abc import Sequence
@@ -46,6 +47,7 @@ from vf_core.transcript import resolve_transcript
 
 from .models import BrollApplyResult, BrollPlacement
 from .motion import build_ken_burns_keyframes
+from .slot_selector import _pick_anchor_word
 
 
 def _clean_source_url(value: str) -> str:
@@ -741,7 +743,7 @@ def _prepare_single_placement(
     warning: str | None = None
     if placement.kind == "image":
         source_width, source_height = _image_size(local)
-        if source_width < profile.width:
+        if source_width < min(profile.width, 1200):
             warning = (
                 f"broll_image_upscaled: {local.name} "
                 f"{source_width}x{source_height} -> canvas "
@@ -832,28 +834,73 @@ def _resolve_candidate(
     placement: BrollPlacement,
     catalog: dict[str, dict[str, Any]],
 ) -> BrollPlacement:
-    if placement.local_path or not placement.candidate_id:
+    """Merge catalog credits onto a placement (catalog wins).
+
+    With a ``candidate_id`` present, non-empty catalog fields
+    (creator/license/version/source_url/provider) replace stale or
+    placeholder placement values so prepared assets never carry
+    ``unknown`` credits for catalogued media. Unknown ids fail
+    closed unless an explicit ``local_path`` is also given.
+    """
+    if not placement.candidate_id:
         return placement
     entry = catalog.get(placement.candidate_id)
     if entry is None:
+        if placement.local_path:
+            return placement
         raise ValueError("broll_candidate_not_found")
+
+    def _pick(field: str, current: str) -> str:
+        value = entry.get(field)
+        return str(value) if value not in (None, "") else current
+
     return placement.model_copy(
         update={
-            "local_path": str(entry.get("local_path") or ""),
-            "creator": placement.creator
-            or str(entry.get("creator") or ""),
-            "license": (
-                placement.license
-                if placement.license != "unknown"
-                else str(entry.get("license") or "unknown")
+            "local_path": _pick("local_path", placement.local_path),
+            "creator": _pick("creator", placement.creator),
+            "license": _pick("license", placement.license),
+            "license_version": _pick(
+                "license_version", placement.license_version
             ),
-            "license_version": placement.license_version
-            or str(entry.get("license_version") or ""),
-            "source_url": placement.source_url
-            or str(entry.get("source_url") or ""),
-            "title": placement.title or str(entry.get("title") or ""),
+            "source_url": _pick("source_url", placement.source_url),
+            "provider": _pick("provider", placement.provider),
+            "title": placement.title
+            or str(entry.get("title") or ""),
         }
     )
+
+
+def _catalog_alternatives(
+    placement: BrollPlacement,
+    catalog: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Other catalog candidates from the same query/kind (max 4)."""
+    if not placement.candidate_id:
+        return []
+    own = catalog.get(placement.candidate_id) or {}
+    own_query = str(own.get("query") or "")
+    if not own_query:
+        return []
+    alternatives: list[dict[str, Any]] = []
+    for candidate_id, entry in catalog.items():
+        if candidate_id == placement.candidate_id:
+            continue
+        if str(entry.get("query") or "") != own_query:
+            continue
+        if str(entry.get("kind") or "") != placement.kind:
+            continue
+        alternatives.append(
+            {
+                "candidate_id": candidate_id,
+                "local_path": str(entry.get("local_path") or ""),
+                "title": str(entry.get("title") or ""),
+                "creator": str(entry.get("creator") or ""),
+                "provider": str(entry.get("provider") or ""),
+            }
+        )
+        if len(alternatives) >= 4:
+            break
+    return alternatives
 
 
 def _apply_review_overrides(
@@ -897,6 +944,21 @@ def _apply_review_overrides(
             update["approved"] = item["approved"]
         if item.get("motion"):
             update["motion"] = str(item["motion"])
+        if item.get("candidate_id"):
+            update["candidate_id"] = str(item["candidate_id"])
+            update["local_path"] = ""
+            update.update(
+                {
+                    "creator": "",
+                    "license": "unknown",
+                    "license_version": "",
+                    "source_url": "",
+                    "provider": "local",
+                    "title": "",
+                }
+            )
+        if item.get("local_path"):
+            update["local_path"] = str(item["local_path"])
         result.append(base_placement.model_copy(update=update))
     return result or placements
 
@@ -1054,8 +1116,21 @@ def apply_broll_project(
     profile = base.profile
     catalog = _load_broll_catalogs(output, job_path)
     resolved: list[tuple[BrollPlacement, Path]] = []
-    for placement in parsed:
+    for placement_index, placement in enumerate(parsed):
         placement = _resolve_candidate(placement, catalog)
+        if not placement.asset_id:
+            raw_id = placement.candidate_id or (
+                f"broll_{placement_index:02d}"
+            )
+            sanitized = re.sub(
+                r"[^A-Za-z0-9_-]", "-", raw_id
+            ).strip("-")[:64]
+            placement = placement.model_copy(
+                update={
+                    "asset_id": sanitized
+                    or f"broll_{placement_index:02d}"
+                }
+            )
         local = Path(placement.local_path).expanduser()
         if not local.is_absolute():
             local = output / local
@@ -1167,6 +1242,35 @@ def apply_broll_project(
         if bg_entry is not None:
             assets.append(bg_entry)
         assets.append(entry)
+        anchor_word = placement.anchor_word
+        anchor_word_sec = placement.anchor_word_sec
+        if transcript is not None:
+            if not anchor_word:
+                for sentence in transcript.sentences:
+                    if (
+                        sentence.edited_start_sec <= placement.start_sec
+                        < sentence.edited_end_sec
+                    ) or (
+                        sentence.edited_start_sec < placement.end_sec
+                        and sentence.edited_end_sec > placement.start_sec
+                    ):
+                        picked = _pick_anchor_word(sentence)
+                        if picked is not None:
+                            anchor_word = picked.word
+                            anchor_word_sec = picked.edited_start_sec
+                        break
+        covered_text = placement.covered_text
+        if not covered_text and transcript is not None:
+            covered_text = " ".join(
+                word.word
+                for sentence in transcript.sentences
+                for word in sentence.words
+                if word.edited_start_sec < placement.end_sec
+                and word.edited_end_sec > placement.start_sec
+            )
+        alternatives = placement.alternatives or _catalog_alternatives(
+            placement, catalog
+        )
         review_items.append(
             ReviewItem(
                 asset_id=asset_id,
@@ -1184,6 +1288,11 @@ def apply_broll_project(
                 provider=placement.provider,
                 source_url=_clean_source_url(placement.source_url),
                 motion=placement.motion,
+                candidate_id=placement.candidate_id,
+                anchor_word=anchor_word,
+                anchor_word_sec=anchor_word_sec,
+                covered_text=covered_text,
+                alternatives=alternatives,
             )
         )
     source_stem = Path(job.source_video).stem

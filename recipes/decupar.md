@@ -12,9 +12,11 @@ Digite `/decupar` ou peça *"decupa o vídeo na pasta raiz"*.
 1. Localize o vídeo na pasta raiz (se houver mais de um, pergunte qual —
    única pergunta desta receita) e crie `decupar_out/`.
 2. `cut_health` → `cut_analyze` (auto-glossário `sample_only=True` se o
-   usuário não passou glossário) → `cut_transcript` (ler 100%) →
+   usuário não passou glossário — já devolve `post_glossary_candidates`;
+   **no máximo 2 passadas de ASR**) → `cut_transcript` (ler 100%) →
    `cut_plan` (resolver gates + `verify_audio=True` até
-   `verify_passed == true`) →
+   `verify_passed == true`; `update_mode="replace"` para lista
+   completa, `"merge"` apenas com `add_*` / `verify_audio=True`) →
    `cut_export(targets=["kdenlive"], output_dir="decupar_out")`.
 3. Confira `*_job_state.json`, `*_base_timeline.json`,
    `*_edited_transcript.json` e `0` `.mp4` gerados.

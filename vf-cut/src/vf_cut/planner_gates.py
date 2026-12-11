@@ -2302,7 +2302,18 @@ def _is_rhetorical_parallelism(
         return False
     prefix = left_tokens[:prefix_len]
     if any(token not in _RHETORICAL_PREFIX_TOKENS for token in prefix):
-        return False
+        # Tolerate one shared auxiliary verb right after the valid
+        # prefix (e.g. "voce nao vai conseguir ..."), as long as the
+        # main complements still diverge.
+        valid_len = 0
+        for token in prefix:
+            if token not in _RHETORICAL_PREFIX_TOKENS:
+                break
+            valid_len += 1
+        if valid_len < 2 or prefix_len - valid_len > 1:
+            return False
+        # Keep prefix_len for content slicing: the tolerated shared
+        # auxiliary verb belongs to the prefix, not both contents.
     left_content = set(
         _clip_content_tokens(left_tokens[prefix_len:])
     )
@@ -2364,7 +2375,13 @@ def _internal_restart_residuals(
                 _clip_text_tokens(clip.text)
             )
             if span is not None:
-                candidates.append(span)
+                all_tokens = _clip_text_tokens(clip.text)
+                span_start, _span_end = span
+                if not _is_rhetorical_parallelism(
+                    all_tokens[:span_start],
+                    all_tokens[span_start:],
+                ):
+                    candidates.append(span)
         if not candidates:
             continue
         aborted_start_token, aborted_end_token = candidates[0]

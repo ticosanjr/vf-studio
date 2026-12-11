@@ -33,7 +33,11 @@ from . import __version__
 from .camera_fx import suggest_camera_fx
 from .models import MotionGraphicSpec, MotionTemplateKind, WebScrollSpec
 from .pipeline import apply_motion_project, render_motion_kdenlive
-from .renderer import capture_web_scroll_mp4, render_html_alpha_webm
+from .renderer import (
+    capture_web_scroll_mp4,
+    probe_webm_has_alpha,
+    render_html_alpha_webm,
+)
 from .subject_matte import matte_health_check
 from .templates import list_templates, render_template
 
@@ -327,6 +331,7 @@ def motion_render_graphic_impl(
         "height": probe.height,
         "pix_fmt": probe.pix_fmt,
         "codec": probe.video_codec,
+        "has_alpha": probe_webm_has_alpha(dest),
     }
 
 

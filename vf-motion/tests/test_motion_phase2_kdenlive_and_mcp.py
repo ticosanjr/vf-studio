@@ -595,7 +595,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.4.0"
+    assert health_payload["version"] == "1.5.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -681,7 +681,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.4.0" in wrapper
+        assert "v1.5.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -1332,3 +1332,158 @@ def test_camera_fx_new_effects_melt(tmp_path: Path) -> None:
     )
     center = frame[HEIGHT // 2, WIDTH // 2].astype(int)
     assert center[2] > center[0] + 20
+
+
+def test_apply_three_graphics_isolated_completed(tmp_path: Path) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    items = [
+        {
+            "asset_id": "g_kpi",
+            "kind": "graphic",
+            "start_sec": 0.3,
+            "end_sec": 1.3,
+            "template": "kpi_counter",
+            "params": {"value_to": 42, "label": "receita"},
+        },
+        {
+            "asset_id": "g_title",
+            "kind": "graphic",
+            "start_sec": 1.6,
+            "end_sec": 2.6,
+            "template": "kinetic_title",
+            "params": {"title": "Titulo"},
+        },
+        {
+            "asset_id": "g_lower",
+            "kind": "graphic",
+            "start_sec": 2.9,
+            "end_sec": 3.9,
+            "template": "lower_third",
+            "params": {"name": "Ana", "role": "fundadora"},
+        },
+    ]
+    result = apply_motion_project(
+        output_dir=tmp_path / "isolated apply out",
+        job_state_path=job_path,
+        items=items,
+    )
+    assert result.status == "completed"
+    assert [entry["status"] for entry in result.items_status] == [
+        "ok",
+        "ok",
+        "ok",
+    ]
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    assert len(manifest.assets) == 3
+    for asset in manifest.assets:
+        assert asset.meta.get("has_alpha") is True
+        assert Path(asset.path).is_file()
+    persisted = json.loads(
+        Path(result.result_json_path).read_text(encoding="utf-8")
+    )
+    assert persisted["status"] == "completed"
+    assert persisted["items_status"] == result.items_status
+
+
+def test_apply_failure_persists_failed_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    import vf_motion.pipeline as pipeline_module
+
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    original_render = pipeline_module._render_graphic
+    calls = {"count": 0}
+
+    def failing_second(**kwargs):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise RuntimeError("boom_second_graphic")
+        return original_render(**kwargs)
+
+    monkeypatch.setattr(
+        pipeline_module, "_render_graphic", failing_second
+    )
+    output_dir = tmp_path / "failing apply out"
+    with pytest.raises(RuntimeError, match="boom_second_graphic"):
+        apply_motion_project(
+            output_dir=output_dir,
+            job_state_path=job_path,
+            items=[
+                {
+                    "asset_id": "g_one",
+                    "kind": "graphic",
+                    "start_sec": 0.3,
+                    "end_sec": 1.3,
+                    "template": "kinetic_title",
+                    "params": {"title": "Um"},
+                },
+                {
+                    "asset_id": "g_two",
+                    "kind": "graphic",
+                    "start_sec": 1.6,
+                    "end_sec": 2.6,
+                    "template": "kinetic_title",
+                    "params": {"title": "Dois"},
+                },
+                {
+                    "asset_id": "g_three",
+                    "kind": "graphic",
+                    "start_sec": 2.9,
+                    "end_sec": 3.9,
+                    "template": "kinetic_title",
+                    "params": {"title": "Tres"},
+                },
+            ],
+        )
+    persisted = json.loads(
+        (output_dir / "motion_apply_result.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert persisted["status"] in {"failed", "partial"}
+    statuses = {
+        entry["asset_id"]: entry["status"]
+        for entry in persisted["items_status"]
+    }
+    assert statuses["g_one"] == "ok"
+    assert statuses["g_two"] == "failed"
+
+
+def test_text_behind_not_cached_exact_sign_fallback_warning(
+    tmp_path: Path,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    if matte_model_cached():
+        pytest.skip("matte model cached; preflight path not active")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    result = apply_motion_project(
+        output_dir=tmp_path / "sign fallback out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "behind_sign",
+                "kind": "text_behind",
+                "start_sec": 4.5,
+                "end_sec": 6.0,
+                "text": "SINAL QUE FICA",
+            }
+        ],
+        fallback_on_matte_error=True,
+    )
+    assert "matte_model_not_cached_sign_only_fallback" in result.warnings
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    assert len(manifest.assets) == 1
+    sign = manifest.assets[0]
+    assert sign.path.endswith("_sign.webm")
+    assert sign.z_hint == 20
+    assert sign.meta.get("text_behind") is True
+    assert Path(result.kdenlive_path).is_file()

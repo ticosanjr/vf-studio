@@ -1,4 +1,4 @@
-# vf-audio v1.5.0
+# vf-audio v1.6.0
 
 Música e SFX free, ganho de diálogo `-16 LUFS`, ducking e compilação
 Kdenlive-first (`2b`, sem MP4 intermediário) para o VF Studio.
@@ -54,7 +54,8 @@ vf-audio render ./audio/projeto_audio.kdenlive ./audio/preview.mp4 --mode previe
 ## MCP (6 tools)
 
 - `audio_health` — FFmpeg, melt, NVENC, provedores e versões.
-- `audio_suggest_cues` — cama musical + SFX a partir do timeline.
+- `audio_suggest_cues` — cama musical + SFX clássicos sutis ancorados em
+  mudanças na tela (B-roll, gráficos, `perspective_25d`, `camera_fx`).
 - `audio_search` — cascata free/keyless/local + download validado.
 - `audio_apply` — ganho A1, ducking A2, SFX A3, manifesto e `.kdenlive`.
 - `audio_render` — render opt-in via `melt`.
@@ -65,7 +66,9 @@ vf-audio render ./audio/projeto_audio.kdenlive ./audio/preview.mp4 --mode previe
 - Diálogo (A1): medição 2b para `-16 LUFS` com teto de true peak, sem render.
 - Música (A2): loop + ducking determinístico sob intervalos de fala;
   preparada em WAV PCM 48 kHz estéreo normalizada para `-16 LUFS`.
-- SFX (A3): sincronizados por `at_sec`, com ganho/fades próprios.
+- SFX (A3): schema `at_sec`/`max_duration_sec`/`category`/`gain_db` sutil
+  (`-20` a `-14 dB`; categorias whoosh/riser/hit/click/pop/typewriter/
+  shutter/sub_drop/ding/glitch/ambience com queries curtas testadas).
 - `review_audio.html` lista contexto, licença e provedor de cada item.
 
 ## Desenvolvimento

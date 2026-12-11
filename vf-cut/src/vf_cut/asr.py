@@ -1915,6 +1915,36 @@ _COMMON_VERBS_FOLDED = frozenset(
 )
 
 
+
+_GLOSSARY_BLOCKED_FOLDED = frozenset(
+    {
+        "nao",
+        "ate",
+        "empresa",
+        "empresas",
+        "pessoa",
+        "pessoas",
+        "coisa",
+        "coisas",
+        "mundo",
+        "tempo",
+        "forma",
+        "jeito",
+        "gente",
+        "tudo",
+        "nada",
+        "aqui",
+        "agora",
+        "entao",
+        "pode",
+        "vai",
+        "tem",
+    }
+)
+_TRAILING_CONNECTOR_FOLDED = frozenset(
+    {"e", "ou", "de", "da", "do"}
+)
+
 def extract_post_transcript_glossary_candidates(
     clips: Sequence[AtomicClip],
     existing_glossary: Sequence[str] = (),
@@ -1992,8 +2022,21 @@ def extract_post_transcript_glossary_candidates(
             ):
                 break
             trimmed.pop(0)
+        while len(trimmed) > 1:
+            last_parts = _normalize_tokens(trimmed[-1].group())
+            if not last_parts or last_parts[0] not in (
+                _TRAILING_CONNECTOR_FOLDED
+            ):
+                break
+            trimmed.pop()
         if not trimmed:
             return
+        if len(trimmed) == 1:
+            only_parts = _normalize_tokens(trimmed[0].group())
+            if only_parts and only_parts[0] in (
+                _TRAILING_CONNECTOR_FOLDED
+            ):
+                return
         acronym = (
             len(trimmed) == 1
             and trimmed[0].group().isupper()
@@ -2007,14 +2050,17 @@ def extract_post_transcript_glossary_candidates(
         if not qualifies:
             return
         surface = " ".join(match.group() for match in trimmed)
-        if set(_normalize_tokens(surface)) & {
-            "entao",
-            "agora",
-            "depois",
-            "quando",
-            "porque",
-            "mais",
-        }:
+        if set(_normalize_tokens(surface)) & (
+            _GLOSSARY_BLOCKED_FOLDED
+            | {
+                "entao",
+                "agora",
+                "depois",
+                "quando",
+                "porque",
+                "mais",
+            }
+        ):
             return
         key = " ".join(_normalize_tokens(surface))
         if key and key not in existing_keys:
@@ -2024,8 +2070,16 @@ def extract_post_transcript_glossary_candidates(
         run: list[re.Match[str]] = []
         for match in tokens:
             surface_token = match.group()
-            capitalized = surface_token[:1].isupper() and any(
-                character.isalpha() for character in surface_token
+            folded_parts = _normalize_tokens(surface_token)
+            is_connector = bool(folded_parts) and (
+                folded_parts[0] in _TRAILING_CONNECTOR_FOLDED
+            )
+            capitalized = (
+                surface_token[:1].isupper()
+                and any(
+                    character.isalpha() for character in surface_token
+                )
+                and not is_connector
             )
             if capitalized:
                 run.append(match)
@@ -2047,6 +2101,7 @@ def extract_post_transcript_glossary_candidates(
             if (
                 token in _STOPWORDS
                 or token in _COMMON_VERBS_FOLDED
+                or token in _GLOSSARY_BLOCKED_FOLDED
                 or token
                 in {"entao", "agora", "depois", "quando", "porque", "mais"}
                 or token.isdigit()

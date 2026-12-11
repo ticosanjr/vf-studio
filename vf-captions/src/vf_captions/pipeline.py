@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import shutil
+import tempfile
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
 from pydantic import ValidationError
+from vf_core.audio import read_wav_mono_float32
 from vf_core.contracts import (
     AssetEntry,
     EditedTranscript,
@@ -30,7 +34,11 @@ from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.themes import load_brand_theme
 from vf_core.transcript import resolve_transcript
 
-from .aligner import align_transcript_ranges
+from .aligner import (
+    _extract_window,
+    align_transcript_ranges,
+    clamp_chunks_to_edited_audio,
+)
 from .ass_writer import (
     dialogue_count,
     write_captions_files,
@@ -230,6 +238,102 @@ def _unique_presets(
     return ",".join(names)
 
 
+def _dialogue_wav_candidates(
+    job: JobState,
+    job_path: Path,
+    output: Path,
+) -> list[Path]:
+    candidates = [
+        output / "assets" / "audio" / "dialogue_a1_norm.wav",
+        job_path.parent / "assets" / "audio" / "dialogue_a1_norm.wav",
+    ]
+    audio_manifest = (job.manifests or {}).get("audio")
+    if audio_manifest:
+        try:
+            payload = json.loads(
+                _resolve_path(
+                    job_path.parent, str(audio_manifest)
+                ).read_text(encoding="utf-8-sig")
+            )
+        except (OSError, ValueError):
+            payload = {}
+        assets = payload.get("assets") if isinstance(payload, dict) else None
+        if isinstance(assets, list):
+            for asset in assets:
+                if not isinstance(asset, dict):
+                    continue
+                raw = str(asset.get("path") or "")
+                if raw.endswith("dialogue_a1_norm.wav"):
+                    candidates.append(
+                        _resolve_path(job_path.parent, raw)
+                    )
+    return candidates
+
+
+def _load_edited_audio_16k(
+    job: JobState,
+    job_path: Path,
+    output: Path,
+) -> tuple[Any, int] | None:
+    """Edited-timeline mono 16 kHz audio, best-effort (or ``None``).
+
+    Prefers ``dialogue_a1_norm.wav``; otherwise rebuilds the edited
+    track by concatenating the BaseTimeline audio clip slices from
+    the source video. Any failure leaves caption timing untouched.
+    """
+    try:
+        for candidate in _dialogue_wav_candidates(job, job_path, output):
+            if candidate.is_file():
+                return read_wav_mono_float32(candidate)
+        if not job.base_timeline_path:
+            return None
+        base_path = _resolve_path(
+            job_path.parent, job.base_timeline_path
+        )
+        base = read_json_model(base_path, BaseTimeline)
+        source = _resolve_path(
+            job_path.parent, job.base_video or job.source_video
+        )
+        if not source.is_file():
+            return None
+        fps = base.profile.fps_num / max(1, base.profile.fps_den)
+        clips = [
+            clip
+            for track in base.tracks
+            if track.kind == "audio"
+            for clip in track.clips
+        ]
+        if not clips:
+            return None
+        clips.sort(key=lambda clip: clip.timeline_in_frame)
+        total_frames = max(
+            clip.timeline_in_frame + clip.duration_frames
+            for clip in clips
+        )
+        buffer = np.zeros(
+            int(total_frames / fps * 16000) + 16000, dtype=np.float64
+        )
+        for clip in clips:
+            src_start = clip.source_in_frame / fps
+            src_end = src_start + clip.duration_frames / fps
+            with tempfile.NamedTemporaryFile(
+                suffix=".wav", delete=False
+            ) as handle:
+                wav_path = Path(handle.name)
+            try:
+                _extract_window(source, src_start, src_end, wav_path)
+                segment, _sr = read_wav_mono_float32(wav_path)
+            finally:
+                wav_path.unlink(missing_ok=True)
+            offset = int(clip.timeline_in_frame / fps * 16000)
+            segment = np.asarray(segment, dtype=np.float64).reshape(-1)
+            end = min(buffer.size, offset + segment.size)
+            if offset < buffer.size and end > offset:
+                buffer[offset:end] = segment[: end - offset]
+        return buffer, 16000
+    except Exception:  # noqa: BLE001 - acoustic clamp is best-effort
+        return None
+
 def generate_captions_project(
     *,
     output_dir: Path,
@@ -413,6 +517,15 @@ def generate_captions_project(
         tail_linger_note_out=tail_linger_notes,
         theme=brand_theme,
     )
+    edited_audio = _load_edited_audio_16k(job, job_path, output)
+    if edited_audio is not None:
+        audio_16k, audio_sample_rate = edited_audio
+        clamp_chunks_to_edited_audio(
+            chunks,
+            audio_16k,
+            audio_sample_rate,
+            tail_linger_sec=float(tail_linger_sec),
+        )
     range_presets = _range_presets(computed_ranges, selected_moments)
     source_stem = Path(job.source_video).stem
     stage_path: Path | None = None

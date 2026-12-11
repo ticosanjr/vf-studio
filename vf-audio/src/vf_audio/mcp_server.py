@@ -313,6 +313,7 @@ def audio_suggest_cues_impl(
         transcript,
         base_timeline=_load_base_timeline(job, job_path, video_path),
         broll_manifest=_load_manifest(job, job_path, "broll"),
+        motion_manifest=_load_manifest(job, job_path, "motion"),
         captions_plan_path=_find_captions_plan(job, job_path),
         max_sfx=max_sfx,
         min_sfx_gap_sec=min_sfx_gap_sec,

@@ -1075,3 +1075,171 @@ def test_glossary_candidates_reject_discourse_connectors() -> None:
         for candidate in candidates
     )
     assert "Gemini Agent Então" not in candidates
+
+
+def test_plan_impl_sanitizes_prefer_trim_tail(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = _synthetic_plan(tmp_path)
+    captured: dict[str, object] = {}
+
+    def fake_build(work_dir, **kwargs):
+        captured["trim_clips"] = kwargs.get("trim_clips")
+        return plan
+
+    monkeypatch.setattr(mcp_server.planner, "build_cut_plan", fake_build)
+    payload = mcp_server._plan_impl(
+        str(tmp_path),
+        "balanced",
+        "hard",
+        120,
+        True,
+        None,
+        None,
+        None,
+        None,
+        True,
+        False,
+        True,
+        trim_clips=[
+            {
+                "clip_id": 1,
+                "trim_start_at_word_index": 0,
+                "prefer_trim_tail": True,
+            }
+        ],
+    )
+    assert payload["ok"] is True
+    trims = captured["trim_clips"]
+    assert trims is not None
+    assert trims[0].clip_id == 1
+    assert not hasattr(trims[0], "prefer_trim_tail")
+
+
+def test_rhetorical_anaphora_unpunctuated_not_blocked() -> None:
+    from vf_cut.planner_gates import (
+        _internal_restart_residuals,
+        _is_rhetorical_parallelism,
+    )
+
+    assert _is_rhetorical_parallelism(
+        "voce nao vai perder seu emprego".split(),
+        "voce nao vai ficar pra tras".split(),
+    )
+    assert not _is_rhetorical_parallelism(
+        "voce nao vai".split(),
+        "voce nao vai conseguir abrir".split(),
+    )
+    anaphora = _word_clip(
+        132,
+        (
+            "você não vai perder seu emprego "
+            "você não vai ficar pra trás"
+        ),
+        0.0,
+        4.0,
+    ).model_copy(update={"flags": ["INTERNAL_RESTART"]})
+    assert _internal_restart_residuals([anaphora], set()) == []
+    retake = _word_clip(
+        133,
+        "você não vai... você não vai conseguir abrir",
+        0.0,
+        3.0,
+    ).model_copy(update={"flags": ["INTERNAL_RESTART"]})
+    assert _internal_restart_residuals([retake], set()) != []
+
+
+def test_glossary_blocked_terms_and_sample_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_cut.asr import (
+        extract_post_transcript_glossary_candidates,
+    )
+
+    clips = [
+        {
+            "kind": "speech",
+            "text": (
+                "Não até empresa Google É Microsoft Azure "
+                "nuvem dados"
+            ),
+        },
+        {
+            "kind": "speech",
+            "text": "a empresa falou de novo Google outra vez",
+        },
+    ]
+    candidates = extract_post_transcript_glossary_candidates(
+        clips, []
+    )
+    from vf_cut.asr import _normalize_tokens
+
+    folded = {
+        " ".join(_normalize_tokens(item)) for item in candidates
+    }
+    assert "google e" not in folded
+    assert all(
+        blocked not in folded
+        for blocked in ("nao", "ate", "empresa")
+    )
+    assert "google" in folded
+    assert "microsoft azure" in folded
+
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"fixture")
+    work = tmp_path / "work"
+    info = _fake_media(tmp_path)
+    fake_clip = _word_clip(1, "texto detectado", 0.0, 1.0)
+
+    rms_file = tmp_path / "rms.npy"
+    np.save(rms_file, np.zeros(10, dtype=np.float32))
+
+    class _Assets:
+        media = info
+        wav_path = tmp_path / "audio.wav"
+        rms_path = rms_file
+        analysis_json = tmp_path / "analysis.json"
+        cached = False
+
+    monkeypatch.setattr(
+        mcp_server,
+        "ensure_analysis_assets",
+        lambda video, work_dir, force=False: _Assets(),
+    )
+    monkeypatch.setattr(
+        mcp_server,
+        "load_wav_16k_float32",
+        lambda _path: np.zeros(16000, dtype=np.float32),
+    )
+    monkeypatch.setattr(
+        mcp_server,
+        "_load_or_detect_raw_clips",
+        lambda *args, **kwargs: [fake_clip],
+    )
+    monkeypatch.setattr(
+        mcp_server, "_av_start_offset_sec", lambda _info: 0.0
+    )
+    monkeypatch.setattr(
+        mcp_server,
+        "sample_clips_for_glossary",
+        lambda *args, **kwargs: {
+            "sample_text": (
+                "hoje a Google É Microsoft Azure empresa "
+                "não até nuvem dados"
+            )
+        },
+    )
+    payload = mcp_server._analyze_impl(
+        str(source),
+        str(work),
+        "pt",
+        "tiny",
+        False,
+        sample_only=True,
+    )
+    sample_candidates = payload["post_glossary_candidates"]
+    assert isinstance(sample_candidates, list)
+    assert "Google" in sample_candidates
+    assert "Google É" not in sample_candidates

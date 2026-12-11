@@ -284,3 +284,7 @@ class MotionApplyResult(BaseModel):
     approved_count: int = Field(default=0, ge=0)
     result_json_path: str = ""
     warnings: list[str] = Field(default_factory=list)
+    status: Literal["running", "completed", "partial", "failed"] = (
+        "completed"
+    )
+    items_status: list[dict[str, Any]] = Field(default_factory=list)

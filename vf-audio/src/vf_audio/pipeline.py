@@ -230,56 +230,100 @@ def _load_audio_catalogs(
     return merged
 
 
+def _catalog_entry_for(
+    *,
+    candidate_id: str,
+    local_path: str,
+    catalog: dict[str, dict[str, Any]],
+    output: Path | None,
+) -> dict[str, Any] | None:
+    if candidate_id:
+        entry = catalog.get(candidate_id)
+        if entry is not None:
+            return entry
+        if local_path:
+            return None
+        raise ValueError("audio_candidate_not_found")
+    if local_path and output is not None:
+        try:
+            target = str(_resolve_local(local_path, output).resolve())
+        except (FileNotFoundError, OSError):
+            return None
+        for entry in catalog.values():
+            raw = str(entry.get("local_path") or "")
+            if not raw:
+                continue
+            candidate = Path(raw)
+            if not candidate.is_absolute():
+                candidate = output / candidate
+            if str(candidate.resolve()) == target:
+                return entry
+    return None
+
+
+def _catalog_credit_update(
+    placement: Any,
+    entry: dict[str, Any],
+) -> dict[str, Any]:
+    update: dict[str, Any] = {}
+    if not placement.local_path and entry.get("local_path"):
+        update["local_path"] = str(entry["local_path"])
+    for field in ("creator", "license_version", "source_url"):
+        value = entry.get(field)
+        if value:
+            update[field] = str(value)
+        elif getattr(placement, field, ""):
+            update[field] = getattr(placement, field)
+    entry_license = str(entry.get("license") or "")
+    if entry_license and not (
+        entry_license == "local_curated"
+        and placement.license not in ("", "local_curated", "unknown")
+    ):
+        update["license"] = entry_license
+    elif placement.license:
+        update["license"] = placement.license
+    if entry.get("provider"):
+        update["provider"] = str(entry["provider"])
+    elif placement.provider:
+        update["provider"] = placement.provider
+    update["title"] = placement.title or str(entry.get("title") or "")
+    return update
+
+
 def _resolve_music_candidate(
     placement: MusicPlacement,
     catalog: dict[str, dict[str, Any]],
+    output: Path | None = None,
 ) -> MusicPlacement:
-    if placement.local_path or not placement.candidate_id:
-        return placement
-    entry = catalog.get(placement.candidate_id)
+    entry = _catalog_entry_for(
+        candidate_id=placement.candidate_id,
+        local_path=placement.local_path,
+        catalog=catalog,
+        output=output,
+    )
     if entry is None:
-        raise ValueError("audio_candidate_not_found")
-    update: dict[str, Any] = {
-        "local_path": str(entry.get("local_path") or ""),
-        "title": placement.title or str(entry.get("title") or ""),
-        "creator": placement.creator
-        or str(entry.get("creator") or ""),
-        "license_version": placement.license_version
-        or str(entry.get("license_version") or ""),
-        "source_url": placement.source_url
-        or str(entry.get("source_url") or ""),
-    }
-    if placement.provider == "local" and entry.get("provider"):
-        update["provider"] = str(entry["provider"])
-    if placement.license == "local_curated" and entry.get("license"):
-        update["license"] = str(entry["license"])
-    return placement.model_copy(update=update)
+        return placement
+    return placement.model_copy(
+        update=_catalog_credit_update(placement, entry)
+    )
 
 
 def _resolve_sfx_candidate(
     placement: SfxPlacement,
     catalog: dict[str, dict[str, Any]],
+    output: Path | None = None,
 ) -> SfxPlacement:
-    if placement.local_path or not placement.candidate_id:
-        return placement
-    entry = catalog.get(placement.candidate_id)
+    entry = _catalog_entry_for(
+        candidate_id=placement.candidate_id,
+        local_path=placement.local_path,
+        catalog=catalog,
+        output=output,
+    )
     if entry is None:
-        raise ValueError("audio_candidate_not_found")
-    update: dict[str, Any] = {
-        "local_path": str(entry.get("local_path") or ""),
-        "title": placement.title or str(entry.get("title") or ""),
-        "creator": placement.creator
-        or str(entry.get("creator") or ""),
-        "license_version": placement.license_version
-        or str(entry.get("license_version") or ""),
-        "source_url": placement.source_url
-        or str(entry.get("source_url") or ""),
-    }
-    if placement.provider == "local" and entry.get("provider"):
-        update["provider"] = str(entry["provider"])
-    if placement.license == "local_curated" and entry.get("license"):
-        update["license"] = str(entry["license"])
-    return placement.model_copy(update=update)
+        return placement
+    return placement.model_copy(
+        update=_catalog_credit_update(placement, entry)
+    )
 
 
 def apply_audio_project(
@@ -351,11 +395,11 @@ def apply_audio_project(
         catalog_bases.append(original_job_dir)
     catalog = _load_audio_catalogs(catalog_bases)
     parsed_music = [
-        _resolve_music_candidate(placement, catalog)
+        _resolve_music_candidate(placement, catalog, output)
         for placement in parsed_music
     ]
     parsed_sfx = [
-        _resolve_sfx_candidate(placement, catalog)
+        _resolve_sfx_candidate(placement, catalog, output)
         for placement in parsed_sfx
     ]
     resolved_music = [
@@ -484,6 +528,8 @@ def apply_audio_project(
             float(probe.duration_sec),
             loop=placement.loop,
             loop_fade_sec=0.40,
+            fps_num=profile.fps_num,
+            fps_den=profile.fps_den,
         )
         for index, segment in enumerate(segments):
             seg_start, seg_end, seg_fade_in, seg_fade_out = segment

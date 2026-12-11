@@ -30,7 +30,11 @@ from .pipeline import (
     cleanup_unused_broll_pool,
     render_broll_kdenlive,
 )
-from .providers import providers_status, search_broll
+from .providers import (
+    providers_status,
+    search_broll,
+    search_broll_batch,
+)
 from .slot_selector import suggest_broll_slots
 
 mcp = FastMCP("vf-broll", version=__version__)
@@ -226,6 +230,7 @@ def broll_suggest_slots_impl(
     slot_duration_sec: float = 4.0,
     density_sec: float = 45.0,
     pair_video_and_image: bool = True,
+    pre_roll_sec: float = 0.75,
 ) -> dict[str, Any]:
     """Suggest B-roll slots from the edited transcript."""
     transcript = _load_transcript(
@@ -240,6 +245,7 @@ def broll_suggest_slots_impl(
         slot_duration_sec=slot_duration_sec,
         density_sec=density_sec,
         pair_video_and_image=pair_video_and_image,
+        pre_roll_sec=pre_roll_sec,
     )
     return {
         "ok": True,
@@ -269,6 +275,7 @@ def broll_suggest_slots(
     slot_duration_sec: float = 4.0,
     density_sec: float = 45.0,
     pair_video_and_image: bool = True,
+    pre_roll_sec: float = 0.75,
 ) -> dict[str, Any]:
     """Suggest B-roll slots from the edited transcript."""
     return broll_suggest_slots_impl(
@@ -280,6 +287,7 @@ def broll_suggest_slots(
         slot_duration_sec=slot_duration_sec,
         density_sec=density_sec,
         pair_video_and_image=pair_video_and_image,
+        pre_roll_sec=pre_roll_sec,
     )
 
 
@@ -344,6 +352,84 @@ def broll_search(
     """Search free providers in cascade and download valid media."""
     return broll_search_impl(
         query=query,
+        output_dir=output_dir,
+        kind=kind,
+        orientation=orientation,
+        limit=limit,
+        local_media_dir=local_media_dir,
+        providers=providers,
+        allow_ai_generated=allow_ai_generated,
+        use_cache=use_cache,
+    )
+
+
+@tool_guard
+def broll_search_batch_impl(
+    queries: list[dict[str, Any]] | list[str],
+    output_dir: str,
+    kind: Literal["any", "video", "image"] = "any",
+    orientation: Literal[
+        "landscape",
+        "portrait",
+        "any",
+    ] = "landscape",
+    limit: int = 2,
+    local_media_dir: str = "",
+    providers: list[str] | None = None,
+    allow_ai_generated: bool = False,
+    use_cache: bool = True,
+) -> dict[str, Any]:
+    """Search several queries in batch sharing one HTTP client."""
+    results_by_query, warnings = search_broll_batch(
+        queries,
+        Path(output_dir),
+        kind=kind,
+        orientation=orientation,
+        limit=limit,
+        local_media_dir=local_media_dir or None,
+        providers=providers,
+        allow_ai_generated=allow_ai_generated,
+        use_cache=use_cache,
+    )
+    return {
+        "ok": True,
+        "results": [
+            {
+                "query": entry["query"],
+                "kind": entry.get("kind", kind),
+                "candidates": [
+                    candidate.model_dump(mode="json")
+                    for candidate in entry["items"]
+                ],
+                "count": len(entry["items"]),
+                "warnings": entry["warnings"],
+            }
+            for entry in results_by_query
+        ],
+        "query_count": len(results_by_query),
+        "warnings": warnings,
+    }
+
+
+@mcp.tool
+def broll_search_batch(
+    queries: list[dict[str, Any]] | list[str],
+    output_dir: str,
+    kind: Literal["any", "video", "image"] = "any",
+    orientation: Literal[
+        "landscape",
+        "portrait",
+        "any",
+    ] = "landscape",
+    limit: int = 2,
+    local_media_dir: str = "",
+    providers: list[str] | None = None,
+    allow_ai_generated: bool = False,
+    use_cache: bool = True,
+) -> dict[str, Any]:
+    """Search several queries in batch sharing one HTTP client."""
+    return broll_search_batch_impl(
+        queries=queries,
         output_dir=output_dir,
         kind=kind,
         orientation=orientation,

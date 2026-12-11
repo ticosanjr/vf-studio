@@ -1186,3 +1186,34 @@ def test_pipeline_unknown_theme_raises(tmp_path: Path) -> None:
             caption_mode="full",
             theme="nao_existe",
         )
+
+
+def test_ass_last_word_end_capped_by_word_plus_linger() -> None:
+    from vf_captions.models import CaptionChunk, CaptionWordTiming
+
+    preset = resolve_preset("editorial_gold", 1920, 1080)
+    chunk = CaptionChunk(
+        words=[
+            CaptionWordTiming(
+                text="aa", start_sec=0.0, end_sec=0.5, line_index=0
+            ),
+            CaptionWordTiming(
+                text="bb", start_sec=0.5, end_sec=1.0, line_index=0
+            ),
+        ],
+        start_sec=0.0,
+        end_sec=3.0,
+        preset=preset,
+    )
+    rows = [
+        line.split(",", 9)
+        for line in render_ass([chunk]).splitlines()
+        if line.startswith("Dialogue:")
+    ]
+
+    def _seconds(value: str) -> float:
+        hours, minutes, seconds = value.split(":")
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+    assert _seconds(rows[-1][2]) == pytest.approx(1.14, abs=0.02)
+    assert _seconds(rows[-1][2]) < 3.0

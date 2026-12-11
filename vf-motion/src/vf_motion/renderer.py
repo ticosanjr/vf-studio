@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import shutil
 import subprocess
+import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -78,12 +82,54 @@ def _render_budget(
     )
 
 
-def _launch_browser(playwright: object, executable: Path) -> object:
+class _PersistentBrowserAdapter:
+    """Adapt a persistent context to the browser calls renderers use.
+
+    ``BrowserContext.new_page`` rejects the ``viewport`` kwarg that
+    ``Browser.new_page`` accepts, so the viewport is applied with
+    ``set_viewport_size`` right after page creation instead.
+    """
+
+    def __init__(self, context: Any) -> None:
+        self._context = context
+
+    def new_page(self, *, viewport: Any = None) -> Any:
+        page = self._context.new_page()
+        if viewport is not None:
+            page.set_viewport_size(
+                {
+                    "width": int(viewport["width"]),
+                    "height": int(viewport["height"]),
+                }
+            )
+        return page
+
+    def close(self) -> None:
+        self._context.close()
+
+
+def _launch_browser(
+    playwright: object,
+    executable: Path,
+    *,
+    user_data_dir: Path | None = None,
+) -> object:
     chromium = playwright.chromium  # type: ignore[attr-defined]
+    args = ["--no-sandbox", "--disable-gpu"]
+    if user_data_dir is not None:
+        # Playwright rejects --user-data-dir on launch(); a dedicated
+        # temp profile must go through launch_persistent_context.
+        context = chromium.launch_persistent_context(
+            str(user_data_dir),
+            executable_path=str(executable),
+            headless=True,
+            args=args,
+        )
+        return _PersistentBrowserAdapter(context)
     return chromium.launch(
         executable_path=str(executable),
         headless=True,
-        args=["--no-sandbox", "--disable-gpu"],
+        args=args,
     )
 
 
@@ -110,6 +156,7 @@ class MotionBrowserSession:
         self._playwright_cm: Any = None
         self.browser: Any = None
         self._executor: ThreadPoolExecutor | None = None
+        self._profile_dir: Path | None = None
 
     def _enter_sync(self) -> MotionBrowserSession:
         from playwright.sync_api import sync_playwright
@@ -122,10 +169,25 @@ class MotionBrowserSession:
             )
         self._playwright_cm = sync_playwright()
         playwright = self._playwright_cm.__enter__()
-        self.browser = _launch_browser(playwright, executable)
+        self._profile_dir = Path(
+            tempfile.mkdtemp(prefix="vf-motion-profile-")
+        )
+        try:
+            self.browser = _launch_browser(
+                playwright,
+                executable,
+                user_data_dir=self._profile_dir,
+            )
+        except BaseException:
+            shutil.rmtree(self._profile_dir, ignore_errors=True)
+            self._profile_dir = None
+            raise
         return self
 
     def _exit_sync(self) -> None:
+        self._close_browser_and_profile()
+
+    def _close_browser_and_profile(self) -> None:
         try:
             if self.browser is not None:
                 try:
@@ -140,6 +202,9 @@ class MotionBrowserSession:
                 except Exception:
                     pass
                 self._playwright_cm = None
+            if self._profile_dir is not None:
+                shutil.rmtree(self._profile_dir, ignore_errors=True)
+                self._profile_dir = None
 
     def _call_on_session_thread(self, func: Any, *args: Any, **kwargs: Any) -> Any:
         if self._executor is None:
@@ -291,6 +356,9 @@ def _render_html_alpha_webm_sync(
 
     ffmpeg = find_ffmpeg()
     process: subprocess.Popen[bytes] | None = None
+    profile_dir: Path | None = None
+    stderr_file: Any = None
+    stderr_path: Path | None = None
     try:
         from contextlib import nullcontext
 
@@ -303,7 +371,14 @@ def _render_html_alpha_webm_sync(
         with playwright_cm as playwright:
             if owns_browser:
                 assert browser_path is not None
-                browser = _launch_browser(playwright, browser_path)
+                profile_dir = Path(
+                    tempfile.mkdtemp(prefix="vf-motion-profile-")
+                )
+                browser = _launch_browser(
+                    playwright,
+                    browser_path,
+                    user_data_dir=profile_dir,
+                )
             try:
                 _check_deadline()
                 page = browser.new_page(
@@ -314,6 +389,14 @@ def _render_html_alpha_webm_sync(
                     html_content,
                     wait_until="domcontentloaded",
                 )
+                stderr_file = tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    delete=False,
+                    dir=dest.parent,
+                    prefix=f".{dest.stem}.",
+                    suffix=".stderr.log",
+                )
+                stderr_path = Path(stderr_file.name)
                 process = subprocess.Popen(
                     [
                         ffmpeg,
@@ -346,7 +429,7 @@ def _render_html_alpha_webm_sync(
                     ],
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
+                    stderr=stderr_file,
                     start_new_session=True,
                 )
                 assert process.stdin is not None
@@ -374,7 +457,6 @@ def _render_html_alpha_webm_sync(
                 _check_deadline()
                 progress.update(total_frames, "encoding webm")
                 process.stdin.close()
-                stderr = process.stderr.read() if process.stderr else b""
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("motion_render_timeout")
@@ -385,10 +467,16 @@ def _render_html_alpha_webm_sync(
                         "motion_render_timeout"
                     ) from exc
                 progress.done("motion_render_done")
+                stderr_tail = b""
+                if return_code != 0 and stderr_path is not None:
+                    stderr_file.flush()
+                    stderr_tail = stderr_path.read_bytes()[-500:]
                 if return_code != 0:
                     raise CoreMediaError(
                         "alpha webm encode failed: "
-                        + stderr.decode("utf-8", errors="replace")[-500:],
+                        + stderr_tail.decode(
+                            "utf-8", errors="replace"
+                        )[-500:],
                         code="ffmpeg_failed",
                     )
             finally:
@@ -404,6 +492,15 @@ def _render_html_alpha_webm_sync(
         return probe_media(dest)
     finally:
         _kill_process_tree(process)
+        if stderr_file is not None:
+            try:
+                stderr_file.close()
+            except Exception:
+                pass
+        if stderr_path is not None:
+            stderr_path.unlink(missing_ok=True)
+        if profile_dir is not None:
+            shutil.rmtree(profile_dir, ignore_errors=True)
         temporary.unlink(missing_ok=True)
 
 
@@ -497,11 +594,18 @@ def _capture_web_scroll_mp4_sync(
 
     ffmpeg = find_ffmpeg()
     process: subprocess.Popen[bytes] | None = None
+    profile_dir = Path(tempfile.mkdtemp(prefix="vf-motion-profile-"))
+    stderr_file: Any = None
+    stderr_path: Path | None = None
     try:
         from playwright.sync_api import sync_playwright
 
         with sync_playwright() as playwright:
-            browser = _launch_browser(playwright, browser_path)
+            browser = _launch_browser(
+                playwright,
+                browser_path,
+                user_data_dir=profile_dir,
+            )
             try:
                 _check_deadline()
                 page = browser.new_page(
@@ -509,6 +613,14 @@ def _capture_web_scroll_mp4_sync(
                 )
                 page.set_default_timeout(15000)
                 page.goto(url, wait_until="domcontentloaded", timeout=15000)
+                stderr_file = tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    delete=False,
+                    dir=dest.parent,
+                    prefix=f".{dest.stem}.",
+                    suffix=".stderr.log",
+                )
+                stderr_path = Path(stderr_file.name)
                 process = subprocess.Popen(
                     [
                         ffmpeg,
@@ -531,7 +643,7 @@ def _capture_web_scroll_mp4_sync(
                     ],
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
+                    stderr=stderr_file,
                     start_new_session=True,
                 )
                 assert process.stdin is not None
@@ -548,7 +660,6 @@ def _capture_web_scroll_mp4_sync(
                 _check_deadline()
                 progress.update(total_frames, "encoding mp4")
                 process.stdin.close()
-                stderr = process.stderr.read() if process.stderr else b""
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("motion_render_timeout")
@@ -559,10 +670,16 @@ def _capture_web_scroll_mp4_sync(
                         "motion_render_timeout"
                     ) from exc
                 progress.done("motion_capture_done")
+                stderr_tail = b""
+                if return_code != 0 and stderr_path is not None:
+                    stderr_file.flush()
+                    stderr_tail = stderr_path.read_bytes()[-500:]
                 if return_code != 0:
                     raise CoreMediaError(
                         "web scroll encode failed: "
-                        + stderr.decode("utf-8", errors="replace")[-500:],
+                        + stderr_tail.decode(
+                            "utf-8", errors="replace"
+                        )[-500:],
                         code="ffmpeg_failed",
                     )
             finally:
@@ -577,4 +694,129 @@ def _capture_web_scroll_mp4_sync(
         return probe_media(dest)
     finally:
         _kill_process_tree(process)
+        if stderr_file is not None:
+            try:
+                stderr_file.close()
+            except Exception:
+                pass
+        if stderr_path is not None:
+            stderr_path.unlink(missing_ok=True)
+        shutil.rmtree(profile_dir, ignore_errors=True)
         temporary.unlink(missing_ok=True)
+
+
+def _worker_main(argv: list[str]) -> int:
+    """Render one graphic in an isolated subprocess (``--worker``)."""
+    if len(argv) != 2 or argv[0] != "--worker":
+        print(
+            "usage: python -m vf_motion.renderer --worker <job.json>",
+            file=sys.stderr,
+        )
+        return 2
+    spec = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
+    _render_html_alpha_webm_sync(
+        str(spec["html_content"]),
+        Path(str(spec["output_webm"])),
+        width=int(spec["width"]),
+        height=int(spec["height"]),
+        fps=int(spec["fps"]),
+        duration_sec=float(spec["duration_sec"]),
+        timeout_sec=(
+            float(spec["timeout_sec"])
+            if spec.get("timeout_sec") is not None
+            else None
+        ),
+    )
+    return 0
+
+
+def render_html_alpha_webm_isolated(
+    html_content: str,
+    output_webm: Path,
+    *,
+    width: int = 1920,
+    height: int = 1080,
+    fps: int = 30,
+    duration_sec: float = 3.0,
+    timeout_sec: float | None = None,
+    progress_dir: Path | None = None,
+) -> MediaProbe:
+    """Render via a killable subprocess worker with a hard deadline.
+
+    The worker owns its browser and FFmpeg child processes; on
+    timeout the whole tree is killed via ``kill_process_tree`` so
+    no Chromium/FFmpeg orphan survives.
+    """
+    if width <= 0 or height <= 0 or fps <= 0 or duration_sec <= 0:
+        raise ValueError("invalid_render_size")
+    dest = Path(output_webm).expanduser()
+    if dest.suffix.lower() != ".webm":
+        dest = dest.with_suffix(".webm")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    effective_fps = min(int(fps), 30)
+    total_frames = max(1, int(round(float(duration_sec) * effective_fps)))
+    budget = (
+        float(timeout_sec)
+        if timeout_sec is not None
+        else compute_task_timeout(
+            total_frames,
+            base_sec=40,
+            per_unit_sec=0.6,
+            max_sec=180,
+        )
+    )
+    with tempfile.TemporaryDirectory(prefix="vf-motion-worker-") as raw:
+        spec_path = Path(raw) / "job.json"
+        stderr_path = Path(raw) / "worker.stderr.log"
+        spec_path.write_text(
+            json.dumps(
+                {
+                    "html_content": html_content,
+                    "output_webm": str(dest),
+                    "width": int(width),
+                    "height": int(height),
+                    "fps": int(fps),
+                    "duration_sec": float(duration_sec),
+                    "timeout_sec": budget,
+                }
+            ),
+            encoding="utf-8",
+        )
+        with open(stderr_path, "wb") as stderr_file:
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "vf_motion.renderer",
+                    "--worker",
+                    str(spec_path),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=stderr_file,
+                start_new_session=True,
+            )
+            try:
+                return_code = process.wait(timeout=budget)
+            except subprocess.TimeoutExpired as exc:
+                kill_process_tree(process)
+                raise TimeoutError("motion_render_timeout") from exc
+        if return_code != 0:
+            tail = stderr_path.read_bytes()[-2000:].decode(
+                "utf-8", errors="replace"
+            )
+            if "motion_render_timeout" in tail:
+                raise TimeoutError("motion_render_timeout")
+            raise CoreMediaError(
+                "motion_render_worker_failed: " + tail[-500:],
+                code="motion_render_failed",
+            )
+    if not dest.is_file():
+        raise CoreMediaError(
+            "motion_render_worker_failed: output missing",
+            code="motion_render_failed",
+        )
+    return probe_media(dest)
+
+
+if __name__ == "__main__":
+    raise SystemExit(_worker_main(sys.argv[1:]))

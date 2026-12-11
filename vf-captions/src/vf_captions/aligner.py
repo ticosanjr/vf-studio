@@ -11,6 +11,7 @@ import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Sequence
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -24,6 +25,8 @@ from vf_core.contracts import (
 )
 from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
 from vf_core.progress import TaskProgress, compute_task_timeout
+
+from .models import CaptionChunk
 
 MODEL_ID = "lgris/wav2vec2-large-xlsr-open-brazilian-portuguese-v2"
 ALIGNER_PAD_SEC = 0.15
@@ -746,12 +749,91 @@ def _cut_reuse_spans(
                 best_cost = cost
                 best_index = pool_index
         if best_index is None:
-            return None
+            return _textual_reuse_spans(
+                sentence, pool, used, window_start
+            )
         taken.add(best_index)
         chosen.append(best_index)
         _key, start, end = pool[best_index]
         spans.append((start - window_start, end - window_start))
     used.update(chosen)
+    return spans
+
+
+def _textual_reuse_spans(
+    sentence: EditedSentence,
+    pool: Sequence[tuple[str, float, float]],
+    used: set[int],
+    window_start: float,
+) -> list[tuple[float, float]] | None:
+    """Sentence-level reuse by normalized token sequence.
+
+    Covers cache entries whose source clock no longer matches the
+    sentence (trim/excision/shorts): an exact contiguous run is
+    preferred (closest in time wins); otherwise a fuzzy run
+    (``SequenceMatcher >= 0.85`` within +/-15 s, or any position
+    when the sentence has >= 4 words and its run is unique in the
+    pool) is accepted. Spans are delta-shifted onto the sentence
+    source clock so the caller maps them to edited time.
+    """
+    keys = [_cut_word_key(word.word) for word in sentence.words]
+    count = len(keys)
+    if count == 0 or len(pool) < count:
+        return None
+    pool_keys = [entry[0] for entry in pool]
+
+    def is_free(start: int) -> bool:
+        return all(start + offset not in used for offset in range(count))
+
+    exact_runs = [
+        start
+        for start in range(len(pool) - count + 1)
+        if pool_keys[start : start + count] == keys and is_free(start)
+    ]
+    chosen: int | None = None
+    if exact_runs:
+        chosen = min(
+            exact_runs,
+            key=lambda start: abs(
+                pool[start][1] - sentence.source_start_sec
+            ),
+        )
+    else:
+        occurrences = sum(
+            1
+            for start in range(len(pool) - count + 1)
+            if pool_keys[start : start + count] == keys
+        )
+        unique_long = count >= 4 and occurrences == 1
+        best_ratio = 0.0
+        best_distance = 0.0
+        for start in range(len(pool) - count + 1):
+            if not is_free(start):
+                continue
+            distance = abs(pool[start][1] - sentence.source_start_sec)
+            if distance > 15.0 and not unique_long:
+                continue
+            ratio = SequenceMatcher(
+                None, keys, pool_keys[start : start + count]
+            ).ratio()
+            if ratio >= 0.85 and (
+                ratio > best_ratio
+                or (ratio == best_ratio and distance < best_distance)
+            ):
+                best_ratio = ratio
+                best_distance = distance
+                chosen = start
+    if chosen is None:
+        return None
+    shift = sentence.words[0].source_start_sec - pool[chosen][1]
+    spans = [
+        (
+            pool[chosen + offset][1] + shift - window_start,
+            pool[chosen + offset][2] + shift - window_start,
+        )
+        for offset in range(count)
+    ]
+    used.update(range(chosen, chosen + count))
     return spans
 
 
@@ -844,6 +926,75 @@ def _clamp_words_to_speech_end(
         )
     return result
 
+
+def clamp_chunks_to_edited_audio(
+    chunks: Sequence[CaptionChunk],
+    audio_16k: Any,
+    sample_rate: int = 16000,
+    *,
+    tail_linger_sec: float = 0.14,
+) -> list[CaptionChunk]:
+    """Pull chunk-final words out of trailing silence (edited clock).
+
+    RMS 10 ms envelope over the edited audio: when the last word of
+    a chunk ends in >= 100 ms of continuous silence (at/below the
+    local floor + 8 dB), its end (and the chunk end) recedes to the
+    last active bin plus ``min(tail_linger_sec, 0.14)`` (minimum
+    word duration 0.08 s). Uniform audio (silence or steady tone)
+    has no contrast and leaves timings untouched.
+    """
+    result = list(chunks)
+    if not result:
+        return result
+    try:
+        audio = np.asarray(audio_16k, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return result
+    if audio.size == 0 or sample_rate <= 0:
+        return result
+    bin_len = max(1, int(round(sample_rate * 0.010)))
+    usable = (audio.size // bin_len) * bin_len
+    if usable <= 0:
+        return result
+    frames = audio[:usable].reshape(-1, bin_len)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    db = np.maximum(20.0 * np.log10(np.maximum(rms, 1e-9)), -120.0)
+    floor_db = float(np.percentile(db, 10))
+    threshold_db = floor_db + 8.0
+    bin_sec = bin_len / float(sample_rate)
+    linger = min(float(tail_linger_sec), 0.14)
+    for chunk in result:
+        if not chunk.words:
+            continue
+        word = chunk.words[-1]
+        if word.end_sec - word.start_sec <= 0.08:
+            continue
+        first_bin = max(
+            0, int(math.floor(word.start_sec / bin_sec))
+        )
+        end_bin = min(len(db), int(math.ceil(word.end_sec / bin_sec)))
+        if end_bin - first_bin < 1:
+            continue
+        tail_bins = 0
+        cursor = end_bin - 1
+        while cursor >= first_bin and db[cursor] <= threshold_db:
+            tail_bins += 1
+            cursor -= 1
+        if tail_bins < 10 or cursor < first_bin:
+            continue
+        last_active_end = (cursor + 1) * bin_sec
+        new_end = min(
+            word.end_sec,
+            max(word.start_sec + 0.08, last_active_end + linger),
+        )
+        if new_end >= word.end_sec:
+            continue
+        word.end_sec = round(new_end, 6)
+        chunk.end_sec = round(
+            max(word.start_sec + 0.08, min(chunk.end_sec, new_end)),
+            6,
+        )
+    return result
 
 def align_transcript_ranges(
     transcript: EditedTranscript,

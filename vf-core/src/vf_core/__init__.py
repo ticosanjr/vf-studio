@@ -1,6 +1,6 @@
 """vf-core: shared media, transcript and review primitives."""
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 from .env import (
     configure_clean_cli,

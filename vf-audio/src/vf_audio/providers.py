@@ -28,6 +28,7 @@ from vf_core.ffmpeg import (
 from vf_core.progress import compute_task_timeout
 from vf_core.workspace import SearchCache
 
+from .cues import SFX_TAXONOMY
 from .models import AudioCandidate, AudioKind, AudioProvider
 
 USER_AGENT = (
@@ -1485,6 +1486,29 @@ def search_audio(
                     results[index] = results[index].model_copy(
                         update={"query": query}
                     )
+                if results:
+                    break
+        if kind == "sfx" and not results:
+            folded_query = query.casefold()
+            matched: list[str] = []
+            for category, spec in SFX_TAXONOMY.items():
+                terms = [category, *spec["queries"]]
+                if any(
+                    term.casefold() in folded_query for term in terms
+                ):
+                    matched.append(category)
+            for category in matched:
+                for short_query in SFX_TAXONOMY[category]["queries"]:
+                    if short_query.casefold() == folded_query:
+                        continue
+                    before = len(results)
+                    collect(short_query, client)
+                    for index in range(before, len(results)):
+                        results[index] = results[index].model_copy(
+                            update={"query": query}
+                        )
+                    if results:
+                        break
                 if results:
                     break
     if cache is not None and results:

@@ -770,7 +770,13 @@ def _append_playlist(
             and clip.source_in_frame + clip.duration_frames
             > asset.duration_frames
         ):
-            raise ValueError("clip_exceeds_asset_duration")
+            raise ValueError(
+                "clip_exceeds_asset_duration: "
+                f"asset_id={clip.asset_id} path={asset.path} "
+                f"source_in={clip.source_in_frame} "
+                f"duration={clip.duration_frames} "
+                f"asset_duration={asset.duration_frames}"
+            )
         gap = clip.timeline_in_frame - cursor
         if gap > 0:
             ET.SubElement(

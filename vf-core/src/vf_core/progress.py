@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 from datetime import UTC, datetime
@@ -66,16 +67,27 @@ class TaskProgress:
             "updated_at_utc": datetime.now(UTC).isoformat(),
             "elapsed_sec": round(time.monotonic() - self._started, 3),
         }
-        target = self.work_dir / self.filename
-        temporary = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
-        try:
-            temporary.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
+        payload_text = (
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        )
+        targets = [self.work_dir / self.filename]
+        if self.filename == "progress.json":
+            safe_stage = (
+                re.sub(r"[^A-Za-z0-9_-]+", "_", self.stage).strip("_")
+                or "stage"
             )
-            os.replace(temporary, target)
-        finally:
-            temporary.unlink(missing_ok=True)
+            targets.append(
+                self.work_dir / f"progress_{safe_stage}.json"
+            )
+        for target in targets:
+            temporary = target.with_name(
+                f".{target.name}.{uuid4().hex}.tmp"
+            )
+            try:
+                temporary.write_text(payload_text, encoding="utf-8")
+                os.replace(temporary, target)
+            finally:
+                temporary.unlink(missing_ok=True)
 
     def update(self, current: int, message: str = "") -> None:
         self._write(current, message)

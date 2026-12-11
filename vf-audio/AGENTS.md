@@ -1,4 +1,4 @@
-# vf-audio v1.5.0 — Áudio free Kdenlive-first
+# vf-audio v1.6.0 — Áudio free Kdenlive-first
 
 Você opera o `vf-audio` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -12,8 +12,9 @@ musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
 ## Fluxo obrigatório
 
 1. `audio_health`: confira FFmpeg/ffprobe, `melt_ok`, NVENC e provedores.
-2. `audio_suggest_cues`: peça 1 cama musical + SFX espaçados a partir de
-   ganchos, B-roll e cortes.
+2. `audio_suggest_cues`: 1 cama musical + SFX clássicos sutis ancorados em
+   mudanças reais na tela (B-roll → `whoosh`, gráfico → `click`/`pop`,
+   KPI → `hit`, `perspective_25d` → `shutter`, `camera_fx` → `whoosh`).
 3. `audio_search`: busque música/SFX free em cascata e baixe só o validado.
    - `FREESOUND_API_KEY`/`JAMENDO_CLIENT_ID`/`COVERR_API_KEY` são opcionais;
    - sem chaves, usa `openverse`/`wikimedia` (keyless) e `local_audio_dir`;
@@ -29,7 +30,8 @@ musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
      confira `true_peak_dbtp`/`effective_lufs`/`target_reached`;
    - A2: música em loop preparada em WAV 48 kHz, normalizada e com
      ducking (`base_gain_db`/`duck_gain_db`, rampas suaves sob a fala);
-   - A3: SFX sincronizados com `gain_db`/fades próprios.
+   - A3: SFX com schema `at_sec`/`max_duration_sec`/`category`/`gain_db`
+     sutil (`-20` a `-14 dB`; aliases `start_sec`/`duration_sec` aceitos).
 5. Confira `kdenlive_path`, `manifest_path`, `review_html_path`,
    `job_state_path`, `music_count`, `sfx_count` e `dialogue_gain_db`.
 6. `audio_cleanup_unused` (opcional): remove downloads não usados do

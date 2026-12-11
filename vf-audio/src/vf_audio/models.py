@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -12,6 +12,19 @@ from pydantic import (
 )
 
 AudioKind = Literal["music", "sfx"]
+SfxCategory = Literal[
+    "whoosh",
+    "riser",
+    "hit",
+    "click",
+    "pop",
+    "typewriter",
+    "shutter",
+    "sub_drop",
+    "ding",
+    "glitch",
+    "ambience",
+]
 AudioProvider = Literal[
     "local",
     "freesound",
@@ -85,13 +98,37 @@ class SfxPlacement(BaseModel):
     local_path: str = ""
     at_sec: float = Field(ge=0.0)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _apply_aliases(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        merged = dict(data)
+        if "start_sec" in merged:
+            if "at_sec" not in merged:
+                merged["at_sec"] = merged.pop("start_sec")
+            else:
+                merged.pop("start_sec")
+        if "max_duration_sec" not in merged:
+            if "duration_sec" in merged:
+                merged["max_duration_sec"] = merged.pop("duration_sec")
+            elif "end_sec" in merged:
+                merged["max_duration_sec"] = float(merged["end_sec"]) - float(
+                    merged.get("at_sec") or 0.0
+                )
+        else:
+            merged.pop("duration_sec", None)
+        merged.pop("end_sec", None)
+        return merged
+
     @model_validator(mode="after")
     def _check_path(self) -> SfxPlacement:
         if not self.local_path and not self.candidate_id:
             raise ValueError("missing_audio_path")
         return self
     max_duration_sec: float = Field(default=2.5, gt=0.05, le=15.0)
-    gain_db: float = Field(default=-10.0, ge=-48.0, le=6.0)
+    category: SfxCategory = "whoosh"
+    gain_db: float = Field(default=-18.0, ge=-48.0, le=6.0)
     fade_in_sec: float = Field(default=0.01, ge=0.0, le=0.5)
     fade_out_sec: float = Field(default=0.08, ge=0.0, le=1.0)
     approved: bool = True
@@ -118,6 +155,8 @@ class AudioCueSuggestion(BaseModel):
     reason: str = ""
     score: float = 0.0
     signals: list[str] = Field(default_factory=list)
+    category: SfxCategory = "whoosh"
+    gain_db: float = -18.0
 
     @model_validator(mode="after")
     def _check_bounds(self) -> AudioCueSuggestion:

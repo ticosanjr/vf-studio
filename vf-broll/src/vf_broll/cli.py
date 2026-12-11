@@ -16,6 +16,7 @@ from .mcp_server import (  # noqa: E402
     broll_cleanup_unused_impl,
     broll_health_impl,
     broll_render_impl,
+    broll_search_batch_impl,
     broll_search_impl,
     broll_suggest_slots_impl,
 )
@@ -57,6 +58,9 @@ def main(argv: list[str] | None = None) -> int:
         default=True,
         dest="pair_video_and_image",
     )
+    slots_parser.add_argument(
+        "--pre-roll", type=float, default=0.75, dest="pre_roll_sec"
+    )
 
     search_parser = subparsers.add_parser("search")
     search_parser.add_argument("--query", required=True)
@@ -78,6 +82,27 @@ def main(argv: list[str] | None = None) -> int:
         "--allow-ai-generated", action="store_true"
     )
     search_parser.add_argument("--no-cache", action="store_true")
+
+    batch_parser = subparsers.add_parser("search-batch")
+    batch_parser.add_argument("--queries-file", required=True)
+    batch_parser.add_argument("--output-dir", required=True)
+    batch_parser.add_argument(
+        "--kind",
+        choices=("any", "video", "image"),
+        default="any",
+    )
+    batch_parser.add_argument(
+        "--orientation",
+        choices=("landscape", "portrait", "any"),
+        default="landscape",
+    )
+    batch_parser.add_argument("--limit", type=int, default=2)
+    batch_parser.add_argument("--local-media-dir", default="")
+    batch_parser.add_argument("--providers", default="")
+    batch_parser.add_argument(
+        "--allow-ai-generated", action="store_true"
+    )
+    batch_parser.add_argument("--no-cache", action="store_true")
 
     apply_parser = subparsers.add_parser("apply")
     apply_parser.add_argument("--output-dir", required=True)
@@ -139,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
                 slot_duration_sec=args.slot_duration,
                 density_sec=args.density,
                 pair_video_and_image=args.pair_video_and_image,
+                pre_roll_sec=args.pre_roll_sec,
             )
         )
     if args.command == "search":
@@ -150,6 +176,47 @@ def main(argv: list[str] | None = None) -> int:
         return _print(
             broll_search_impl(
                 query=args.query,
+                output_dir=args.output_dir,
+                kind=args.kind,
+                orientation=args.orientation,
+                limit=args.limit,
+                local_media_dir=args.local_media_dir,
+                providers=providers or None,
+                allow_ai_generated=args.allow_ai_generated,
+                use_cache=not args.no_cache,
+            )
+        )
+    if args.command == "search-batch":
+        providers = [
+            item.strip()
+            for item in args.providers.split(",")
+            if item.strip()
+        ]
+        try:
+            queries = json.loads(
+                Path(args.queries_file)
+                .expanduser()
+                .read_text(encoding="utf-8-sig")
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return _print(
+                {
+                    "ok": False,
+                    "error_code": "validation_error",
+                    "message": f"invalid queries file: {exc}",
+                }
+            )
+        if not isinstance(queries, list):
+            return _print(
+                {
+                    "ok": False,
+                    "error_code": "validation_error",
+                    "message": "queries file must be a JSON list",
+                }
+            )
+        return _print(
+            broll_search_batch_impl(
+                queries=queries,
                 output_dir=args.output_dir,
                 kind=args.kind,
                 orientation=args.orientation,

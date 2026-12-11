@@ -91,7 +91,9 @@ def test_last_word_extends_to_sentence_end() -> None:
     )
     rows = _dialogue_rows(render_ass(chunks))
     last_end = _ass_seconds(rows[-1][2])
-    assert 2.20 <= last_end <= 2.62
+    # v2.6 hard ceiling: "ultima" (6 chars) caps at 0.91 s from 1.0 s,
+    # so the extended tail no longer reaches the sentence end.
+    assert 1.85 <= last_end <= 1.97
 
 
 def test_active_word_slots_have_zero_flicker() -> None:
@@ -947,3 +949,130 @@ def test_aligner_partial_cut_cache_reason_trimmed_clips(
     assert info["reuse_reason"] == (
         "cut_cache_only_covers_trimmed_clips"
     )
+
+
+def test_clamp_chunks_to_edited_audio_stretched_word() -> None:
+    from vf_captions.aligner import clamp_chunks_to_edited_audio
+    from vf_captions.models import CaptionChunk, CaptionWordTiming
+    from vf_captions.presets import resolve_preset
+
+    sample_rate = 16000
+    tone = (
+        np.sin(
+            2 * np.pi * 440 * np.arange(int(1.2 * sample_rate))
+            / sample_rate
+        )
+        * 0.5
+    )
+    audio = np.concatenate(
+        [tone, np.zeros(int(3.8 * sample_rate))]
+    ).astype(np.float32)
+    preset = resolve_preset("editorial_gold", 1920, 1080)
+    chunk = CaptionChunk(
+        words=[
+            CaptionWordTiming(
+                text="final",
+                start_sec=1.0,
+                end_sec=4.5,
+                line_index=0,
+            )
+        ],
+        start_sec=1.0,
+        end_sec=4.5,
+        preset=preset,
+    )
+    clamped = clamp_chunks_to_edited_audio([chunk], audio, sample_rate)
+    assert clamped[0].words[-1].end_sec <= 1.40
+    assert clamped[0].words[-1].end_sec >= 1.28
+    assert clamped[0].end_sec == clamped[0].words[-1].end_sec
+
+    muted = CaptionChunk(
+        words=[
+            CaptionWordTiming(
+                text="final",
+                start_sec=1.0,
+                end_sec=4.5,
+                line_index=0,
+            )
+        ],
+        start_sec=1.0,
+        end_sec=4.5,
+        preset=preset,
+    )
+    untouched = clamp_chunks_to_edited_audio(
+        [muted], np.zeros_like(audio), sample_rate
+    )
+    assert untouched[0].words[-1].end_sec == pytest.approx(4.5)
+
+
+def test_chunker_last_word_ceiling_without_audio() -> None:
+    transcript = _transcript(
+        [
+            ("sol", 0.0, 0.3),
+            ("brilha", 0.3, 3.3),
+        ],
+        sentence_start=0.0,
+        sentence_end=3.3,
+        duration=3.4,
+    )
+    chunks = build_caption_chunks(
+        transcript,
+        [{"start_sec": 0.0, "end_sec": 3.4}],
+        preset="yt_clean",
+        tail_linger_sec=0.0,
+    )
+    last = chunks[-1].words[-1]
+    assert last.text == "brilha"
+    assert last.end_sec - last.start_sec <= 0.95
+    assert chunks[-1].end_sec == last.end_sec
+
+
+def test_aligner_textual_reuse_with_temporal_shift(
+    tmp_path: Path,
+) -> None:
+    source = _make_mp4(tmp_path / "source.mp4")
+    transcript = _transcript(
+        [
+            ("um", 6.05, 6.25),
+            ("dois", 6.25, 6.45),
+        ],
+        sentence_start=6.0,
+        sentence_end=6.6,
+        duration=8.0,
+    )
+    cut_file = _cut_words_file(
+        tmp_path / "aligned_words.json",
+        [
+            {
+                "index": 0,
+                "text": "um",
+                "start_sample": 50400,
+                "end_sample": 60000,
+            },
+            {
+                "index": 1,
+                "text": "dois",
+                "start_sample": 60000,
+                "end_sample": 69600,
+            },
+        ],
+    )
+
+    def exploding_loader(model_id: str, *, device: str):
+        raise AssertionError("CTC model must not be loaded on reuse")
+
+    aligned, info = align_transcript_ranges(
+        transcript,
+        source,
+        [(0.0, 8.0)],
+        mode="ctc",
+        model_loader=exploding_loader,
+        cache_dir=tmp_path / "aligner-cache",
+        cut_aligned_words_path=cut_file,
+    )
+    assert info["applied"] is True
+    assert info["reused_cut_alignments"] == 1
+    sentence = aligned.sentences[0]
+    assert sentence.words[0].source_start_sec == pytest.approx(6.05)
+    assert sentence.words[-1].source_end_sec == pytest.approx(6.45)
+    assert sentence.words[-1].edited_end_sec == pytest.approx(6.45)

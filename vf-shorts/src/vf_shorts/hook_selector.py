@@ -88,6 +88,50 @@ _DANGLING_END_TOKENS = frozenset(
 )
 
 
+_PREPOSITIONAL_STARTERS = frozenset(
+    {
+        "com",
+        "para",
+        "de",
+        "em",
+        "por",
+        "sobre",
+        "no",
+        "na",
+        "do",
+        "da",
+    }
+)
+_CONTINUATION_STARTERS = frozenset(
+    {"que", "mas", "porque", "entao"}
+)
+
+
+def _fold_token(token: str) -> str:
+    folded = unicodedata.normalize("NFKD", token.casefold())
+    folded = "".join(
+        character
+        for character in folded
+        if not unicodedata.combining(character)
+    )
+    return folded.strip('.,;:!?()[]{}"\'…')
+
+
+def _is_prepositional_fragment(text: str) -> bool:
+    tokens = [tok for tok in map(_fold_token, text.split()) if tok]
+    return (
+        1 <= len(tokens) <= 3
+        and tokens[0] in _PREPOSITIONAL_STARTERS
+    )
+
+
+def _starts_with_continuation(text: str) -> bool:
+    tokens = text.split()
+    return bool(tokens) and (
+        _fold_token(tokens[0]) in _CONTINUATION_STARTERS
+    )
+
+
 def _ends_with_dangling_token(text: str) -> bool:
     tokens = text.split()
     if not tokens:
@@ -183,10 +227,17 @@ def suggest_short_hooks(
         if duration < 8.0:
             return []
         kept = list(sentences)
-        while len(kept) > 1 and _ends_with_dangling_token(
-            " ".join(_sentence_text(item) for item in kept)
+        while len(kept) > 1 and (
+            _ends_with_dangling_token(
+                " ".join(_sentence_text(item) for item in kept)
+            )
+            or _is_prepositional_fragment(_sentence_text(kept[-1]))
         ):
             kept.pop()
+        while len(kept) > 1 and _starts_with_continuation(
+            _sentence_text(kept[0])
+        ):
+            kept.pop(0)
         if not kept:
             return []
         text = " ".join(_sentence_text(item) for item in kept)
@@ -215,6 +266,10 @@ def suggest_short_hooks(
                 continue
             text = " ".join(_sentence_text(item) for item in group)
             if _ends_with_dangling_token(text):
+                continue
+            if _is_prepositional_fragment(_sentence_text(group[-1])):
+                continue
+            if _starts_with_continuation(_sentence_text(group[0])):
                 continue
             key = (start_sec, end_sec)
             if key in seen:

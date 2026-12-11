@@ -1584,3 +1584,199 @@ def test_parallel_prepare_order_duration_and_failure(
     assert not list(fail_output.rglob("*.tmp.*"))
     assert not (fail_output / "manifests" / "broll.json").exists()
     read_json_model(job_path, JobState)
+
+
+def test_slot_anchor_word_preroll_and_covered() -> None:
+    from vf_broll.slot_selector import suggest_broll_slots
+
+    words = [
+        ("hoje", 8.0, 8.4),
+        ("eu", 8.4, 8.6),
+        ("joguei", 8.6, 9.0),
+        ("xadrez", 10.0, 10.5),
+        ("com", 10.5, 10.7),
+        ("meu", 10.7, 11.0),
+        ("irmao", 11.0, 11.5),
+    ]
+    sentence = EditedSentence(
+        id=0,
+        edited_start_sec=8.0,
+        edited_end_sec=11.5,
+        source_start_sec=8.0,
+        source_end_sec=11.5,
+        text=" ".join(word for word, _s, _e in words),
+        words=[
+            EditedWord(
+                word=word,
+                edited_start_sec=start,
+                edited_end_sec=end,
+                source_start_sec=start,
+                source_end_sec=end,
+            )
+            for word, start, end in words
+        ],
+    )
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=12.0,
+        sentences=[sentence],
+    )
+    slots = suggest_broll_slots(
+        transcript,
+        pair_video_and_image=False,
+        skip_initial_sec=0.0,
+    )
+    assert len(slots) == 1
+    slot = slots[0]
+    assert slot.anchor_word == "xadrez"
+    assert slot.anchor_word_sec == pytest.approx(10.0)
+    assert slot.start_sec == pytest.approx(9.25)
+    assert slot.end_sec >= 11.5
+    assert slot.covered_text == "xadrez com meu irmao"
+
+
+def _catalog_fixture(
+    tmp_path: Path,
+    output: Path,
+) -> tuple[Path, Path]:
+    pool = output / "broll_pool"
+    pool.mkdir(parents=True, exist_ok=True)
+    clip_a = _make_video(pool / "clip_a.mp4", seconds=3.0, color="red")
+    clip_b = _make_video(pool / "clip_b.mp4", seconds=3.0, color="green")
+    catalog = {
+        "cand-1": {
+            "local_path": str(clip_a),
+            "kind": "video",
+            "title": "Clipe um",
+            "creator": "Ada Lovelace",
+            "license": "CC-BY",
+            "license_version": "4.0",
+            "source_url": "https://example.test/um",
+            "provider": "pixabay",
+            "query": "xadrez jogo",
+            "width": WIDTH,
+            "height": HEIGHT,
+            "duration_sec": 3.0,
+        },
+        "cand-2": {
+            "local_path": str(clip_b),
+            "kind": "video",
+            "title": "Clipe dois",
+            "creator": "Grace Hopper",
+            "license": "CC-BY",
+            "license_version": "4.0",
+            "source_url": "https://example.test/dois",
+            "provider": "pexels",
+            "query": "xadrez jogo",
+            "width": WIDTH,
+            "height": HEIGHT,
+            "duration_sec": 3.0,
+        },
+    }
+    (output / "broll_catalog.json").write_text(
+        json.dumps(catalog), encoding="utf-8"
+    )
+    return clip_a, clip_b
+
+
+def test_apply_candidate_id_pure_propagates_credits(
+    tmp_path: Path,
+) -> None:
+    base_video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    job_path = _job_fixture(tmp_path, base_video, duration_sec=6.0)
+    output = tmp_path / "candidate out"
+    _catalog_fixture(tmp_path, output)
+
+    result = apply_broll_project(
+        output_dir=output,
+        job_state_path=job_path,
+        placements=[
+            {
+                "candidate_id": "cand-1",
+                "kind": "video",
+                "start_sec": 0.5,
+                "end_sec": 2.0,
+            }
+        ],
+    )
+    manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    assert len(manifest.assets) == 1
+    asset = manifest.assets[0]
+    assert asset.asset_id == "cand-1"
+    assert asset.path.endswith(".mkv")
+    assert asset.creator == "Ada Lovelace"
+    assert asset.license == "CC-BY"
+    assert asset.license_version == "4.0"
+    assert asset.source_url == "https://example.test/um"
+    assert asset.provider == "pixabay"
+    assert asset.license != "unknown"
+    review_text = Path(result.review_html_path).read_text(
+        encoding="utf-8"
+    )
+    assert 'class="alternative-picker"' in review_text
+    assert "cand-2" in review_text
+
+
+def test_apply_overrides_candidate_swap(tmp_path: Path) -> None:
+    base_video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    job_path = _job_fixture(tmp_path, base_video, duration_sec=6.0)
+    output = tmp_path / "swap out"
+    _catalog_fixture(tmp_path, output)
+    overrides = tmp_path / "review_overrides.json"
+    overrides.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "items": [
+                    {
+                        "asset_id": "clip",
+                        "slot_index": 0,
+                        "start_sec": 0.5,
+                        "end_sec": 2.0,
+                        "approved": True,
+                        "motion": "static",
+                        "candidate_id": "cand-2",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = apply_broll_project(
+        output_dir=output,
+        job_state_path=job_path,
+        placements=[
+            {
+                "asset_id": "clip",
+                "candidate_id": "cand-1",
+                "kind": "video",
+                "start_sec": 0.5,
+                "end_sec": 2.0,
+                "motion": "static",
+                "fit_mode": "cover",
+            }
+        ],
+        overrides_path=overrides,
+    )
+    manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    asset = manifest.assets[0]
+    assert asset.creator == "Grace Hopper"
+    assert asset.provider == "pexels"
+    assert asset.source_url == "https://example.test/dois"
+    assert asset.path.endswith(".mkv")

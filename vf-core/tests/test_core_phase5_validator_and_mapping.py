@@ -594,7 +594,7 @@ def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
 
 
 def test_public_phase5_api() -> None:
-    assert vf_core.__version__ == "1.4.0"
+    assert vf_core.__version__ == "1.5.0"
     assert callable(vf_core.configure_clean_cli)
     assert callable(vf_core.map_edited_window_to_source)
     assert callable(vf_core.canonical_final_kdenlive_path)
@@ -1243,3 +1243,131 @@ def test_qa_sheet_parallel_order_and_timeout(tmp_path: Path) -> None:
     )
     assert timed_out["ok"] is False
     assert timed_out["error_code"] == "qa_sheet_timeout"
+
+
+def test_attribution_unknown_license_incomplete() -> None:
+    def manifest_with(asset: dict[str, object]) -> list:
+        return [
+            (
+                "broll",
+                Path("/tmp/manifests/broll.json"),
+                {"assets": [asset]},
+            )
+        ]
+
+    for license_value in ("unknown", "", "UNKNOWN"):
+        _entries, incomplete = _collect_attributions(
+            manifest_with(
+                {
+                    "asset_id": "mystery",
+                    "path": "/tmp/mystery.mp4",
+                    "creator": "Someone",
+                    "license": license_value,
+                    "provider": "openverse",
+                }
+            )
+        )
+        assert incomplete == ["mystery"], license_value
+
+    _entries, exempt = _collect_attributions(
+        manifest_with(
+            {
+                "asset_id": "owned",
+                "path": "/tmp/owned.mp4",
+                "creator": "",
+                "license": "unknown",
+                "provider": "local",
+            }
+        )
+    )
+    assert exempt == []
+
+
+def test_task_progress_dual_write_per_stage(tmp_path: Path) -> None:
+    from vf_core.progress import TaskProgress
+
+    progress = TaskProgress(tmp_path, "motion apply!", 4)
+    progress.update(2, "halfway")
+    default_payload = json.loads(
+        (tmp_path / "progress.json").read_text(encoding="utf-8")
+    )
+    stage_payload = json.loads(
+        (tmp_path / "progress_motion_apply.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert default_payload == stage_payload
+    assert stage_payload["current"] == 2
+    assert stage_payload["stage"] == "motion apply!"
+    other = TaskProgress(tmp_path, "broll_apply", 4)
+    other.update(1, "first")
+    assert json.loads(
+        (tmp_path / "progress_motion_apply.json").read_text(
+            encoding="utf-8"
+        )
+    )["current"] == 2
+    assert json.loads(
+        (tmp_path / "progress_broll_apply.json").read_text(
+            encoding="utf-8"
+        )
+    )["current"] == 1
+
+
+def test_review_html_anchor_covered_and_alternatives(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import ReviewItem
+    from vf_core.review import build_review_html
+
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"clip")
+    alternative = tmp_path / "alt.mp4"
+    alternative.write_bytes(b"alt")
+    item = ReviewItem(
+        asset_id="one",
+        kind="video",
+        local_path=str(video),
+        start_sec=9.25,
+        end_sec=13.25,
+        spoken_context="hoje eu joguei xadrez com meu irmao",
+        covered_text="joguei xadrez com",
+        anchor_word="xadrez",
+        anchor_word_sec=10.0,
+        candidate_id="cand-1",
+        motion="zoom_in",
+        alternatives=[
+            {
+                "candidate_id": "cand-2",
+                "local_path": str(alternative),
+                "title": "Alternativa",
+            }
+        ],
+    )
+    document = build_review_html(tmp_path, [item]).read_text(
+        encoding="utf-8"
+    )
+    assert '<mark class="anchor-word">xadrez</mark>' in document
+    assert 'class="covered-text"' in document
+    assert "alternative-picker" in document
+    assert 'data-candidate-id="cand-1"' in document
+    assert 'data-local-path="' in document
+    assert "candidate_id: card.dataset.candidateId" in document
+    assert "local_path: card.dataset.localPath" in document
+    assert "[00:10]" in document
+
+    unsafe = item.model_copy(
+        update={
+            "asset_id": "two",
+            "spoken_context": "texto qualquer",
+            "covered_text": "",
+            "anchor_word": "<script>x</script>",
+            "alternatives": [],
+        }
+    )
+    unsafe_doc = build_review_html(
+        tmp_path, [unsafe], output_name="unsafe.html"
+    ).read_text(encoding="utf-8")
+    assert "anchor-badge" in unsafe_doc
+    assert "&lt;script&gt;x&lt;/script&gt;" in unsafe_doc
+    assert "<script>x</script>" not in unsafe_doc
+    assert 'class="alternative-picker"' not in unsafe_doc

@@ -366,6 +366,10 @@ def _clip_from_entry(
     meta = entry.meta
     source_in = max(0, _meta_int(meta, "source_in_frame", 0))
     asset_duration = _meta_int(meta, "asset_duration_frames", 0)
+    if asset_duration > 0 and kind in {"audio", "video"}:
+        excess = source_in + duration - asset_duration
+        if 0 < excess <= 2:
+            duration = max(1, asset_duration - source_in)
     if asset_duration > 0:
         source_in = min(
             source_in, max(0, asset_duration - duration)

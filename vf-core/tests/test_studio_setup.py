@@ -419,7 +419,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-audio-mcp.exe",
         "taskkill /f /im vf-shorts-mcp.exe",
         "taskkill /f /im vf-motion-mcp.exe",
-        "vf-studio v2.5.0",
+        "vf-studio v2.6.0",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -439,16 +439,16 @@ def test_unified_bats_and_wrappers_contract() -> None:
     assert "pause" in prepared
     assert "--profile" in preparer
     assert "PROFILE" in preparer
-    assert "vf-studio v2.5.0" in preparer
+    assert "vf-studio v2.6.0" in preparer
 
     for package, version, root_bat, root_prepare in (
-        ("vf-core", "v1.4.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-core", "v1.5.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-cut", "v4.4.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-captions", "v1.5.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-broll", "v1.5.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-audio", "v1.5.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-shorts", "v1.3.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-motion", "v1.4.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-captions", "v1.6.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-broll", "v1.6.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-audio", "v1.6.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-shorts", "v1.4.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-motion", "v1.5.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
     ):
         install_wrapper = (
             REPO_ROOT / package / f"instalar_{package.replace('-', '_')}.bat"
@@ -464,7 +464,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
-    assert "vf-studio v2.5.0" in preparer
+    assert "vf-studio v2.6.0" in preparer
 
 
 def test_register_recipes_preserve_custom_agents_and_commands(
@@ -766,5 +766,23 @@ def test_v24_root_organization_artifacts() -> None:
         "theme=\"bernardes_ai\"",
         "broll_pool",
         "audio_pool",
+        # v2.6.0 consolidation guards.
+        "broll_search_batch",
+        "anchor_word",
+        "at_sec",
+        "max_duration_sec",
+        "5 animações HTML",
+        "lower_third",
+        "kpi_counter",
+        "comparison_table",
+        "timeline_steps",
+        "attributions_complete",
+        "has_alpha == true",
+        "no máximo 2 passadas de ASR",
+        "matte_model_not_cached_sign_only_fallback",
     ):
         assert fragment in recipe_text, fragment
+    # Cache cleanup only after the Shorts stage.
+    assert recipe_text.index("clean-cache") > recipe_text.index(
+        "shorts_create"
+    )

@@ -44,6 +44,28 @@ vf-studio/
 └── releases/                       # uma pasta por versão, no máximo 3
 ```
 
+## Novidades v2.6.0
+
+- **Motion sem travar**: cada gráfico HTML roda em subprocesso isolado
+  matável (watchdog + `stderr` em arquivo), com
+  `motion_apply_result.json` incremental, `has_alpha` real e fallback
+  de letreiro no `text_behind` sem o modelo de matte.
+- **Legendas sem travar**: clamp acústico incondicional sobre o áudio
+  editado + teto físico por palavra + reuso de `aligned_words.json`
+  por similaridade textual.
+- **B-roll sincronizado à palavra-chave**: pré-roll de 0,5–1,0 s antes
+  da `anchor_word`, créditos propagados ao `.mkv`, `candidate_id` puro,
+  `broll_search_batch` e `review.html` com âncora destacada, palavras
+  cobertas e seletor de alternativas.
+- **SFX clássicos sutis**: taxonomia testada (`-20` a `-14 dB`)
+  ancorada em mudanças reais na tela, aliases de schema
+  (`at_sec`/`max_duration_sec`), licença do catálogo preservada e
+  loop com margem de frame.
+- **Shorts/cut cirúrgicos**: `.mkv` em `bottom_media_path`, face
+  tracking com fallback FFmpeg + pele + diagnóstico por segmento,
+  hooks sem fragmentos; `prefer_trim_tail` aceito no plano, anáfora
+  retórica liberada e glossário limpo também no `sample_only`.
+
 ## Novidades v2.5.0
 
 - **Refatoração técnica pura** (sem funcionalidade nova e sem tocar
@@ -208,8 +230,8 @@ são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe o bundle único `vf-studio-v2.5.0-windows.zip` em
-   [`releases/v2.5.0/`](releases/v2.5.0/) e extraia.
+1. Baixe o bundle único `vf-studio-v2.6.0-windows.zip` em
+   [`releases/v2.6.0/`](releases/v2.6.0/) e extraia.
 2. Execute **`instalar_vf_studio.bat`** uma única vez.
    Ele instala `vf-core[asr]`, `vf-cut[align]`, `vf-captions[asr,align]`,
    `vf-broll`, `vf-audio`, `vf-shorts` e `vf-motion[matte]`, valida
@@ -269,15 +291,16 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v2.5.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.5.0):
-**vf-studio v2.5.0 — Refatoração técnica: Windows sem bugs
-silenciosos, paralelismo em qa_sheet/broll e setups MCP
-unificados**, com
-`vf-core` 1.4.0, `vf-cut` 4.4.1, `vf-captions` 1.5.0,
-`vf-broll` 1.5.0, `vf-audio` 1.5.0, `vf-shorts` 1.3.0 e
-`vf-motion` 1.4.0. Assets e checksums em
-[`releases/v2.4.0/`](releases/v2.4.0/); o histórico fica nas pastas
-por versão em [`releases/`](releases/). O `v2.4.0` trouxe
+O release atual é [`v2.6.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.6.0):
+**vf-studio v2.6.0 — Produção sem travamentos: motion isolado,
+legendas com clamp acústico, B-roll na palavra-chave, SFX sutis e
+correções em shorts/cut**, com
+`vf-core` 1.5.0, `vf-cut` 4.4.1, `vf-captions` 1.6.0,
+`vf-broll` 1.6.0, `vf-audio` 1.6.0, `vf-shorts` 1.4.0 e
+`vf-motion` 1.5.0. Assets e checksums em
+[`releases/v2.6.0/`](releases/v2.6.0/); o histórico fica nas pastas
+por versão em [`releases/`](releases/). O `v2.5.0` foi a refatoração
+técnica (Windows, paralelismo e setups unificados); o `v2.4.0` trouxe
 Coverr/Unsplash, 10 movimentos, 12 templates, 9 `camera_fx`,
 BrandTheme e configuração trivial de APIs; o `v2.3.0` eliminou os
 hangs do matte, a sincronia física das legendas e os defeitos do

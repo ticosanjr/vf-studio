@@ -6,7 +6,11 @@ import math
 import re
 import unicodedata
 
-from vf_core.contracts import EditedSentence, EditedTranscript
+from vf_core.contracts import (
+    EditedSentence,
+    EditedTranscript,
+    EditedWord,
+)
 
 from .models import BrollKind, BrollSlotSuggestion, KenBurnsMotion
 
@@ -272,6 +276,76 @@ def _fold(text: str) -> str:
     )
 
 
+_STOPWORDS_FOLDED = {_fold(term) for term in _STOPWORDS}
+_VISUAL_FOLDED = {_fold(term) for term in _VISUAL_TERMS}
+
+
+def _clean_token(word: str) -> str:
+    return word.strip(".,;:!?\"'()[]{}")
+
+
+def _pick_anchor_word(sentence: EditedSentence) -> EditedWord | None:
+    """Best visual/entity anchor word (never a stopword), or None."""
+    best: EditedWord | None = None
+    best_key: tuple[int, int, int, int, int] | None = None
+    for index, word in enumerate(sentence.words):
+        folded = _fold(_clean_token(word.word))
+        if not folded:
+            continue
+        if word.word.casefold() in _STOPWORDS:
+            continue
+        if folded in _STOPWORDS_FOLDED:
+            continue
+        if len(folded) < 2 and not folded.isdigit():
+            continue
+        visual = 1 if folded in _VISUAL_FOLDED else 0
+        digit = 1 if folded.isdigit() else 0
+        entity = 1 if (
+            index > 0 and word.word[:1].isupper()
+        ) or _UPPER_ENTITY_RE.fullmatch(_clean_token(word.word)) else 0
+        key = (visual, digit, entity, len(folded), index)
+        if best_key is None or key > best_key:
+            best_key = key
+            best = word
+    return best
+
+
+def _covered_text(
+    transcript: EditedTranscript,
+    start: float,
+    end: float,
+) -> str:
+    words: list[str] = []
+    for sentence in transcript.sentences:
+        for word in sentence.words:
+            if (
+                word.edited_start_sec < end
+                and word.edited_end_sec > start
+            ):
+                words.append(word.word)
+    return " ".join(words)
+
+
+def _anchor_fields(
+    transcript: EditedTranscript,
+    sentence: EditedSentence,
+    start: float,
+    end: float,
+) -> tuple[str, float, str]:
+    covered = _covered_text(transcript, start, end)
+    anchor = _pick_anchor_word(sentence)
+    if anchor is not None:
+        return anchor.word, float(anchor.edited_start_sec), covered
+    terms = _content_terms(_sentence_text(sentence))
+    midpoint = (start + end) / 2.0
+    fallback_sec = midpoint
+    for word in sentence.words:
+        if word.edited_start_sec <= midpoint < word.edited_end_sec:
+            fallback_sec = float(word.edited_start_sec)
+            break
+    return (terms[0] if terms else ""), fallback_sec, covered
+
+
 _PT_EN_TERMS: dict[str, str] = {
     "academia": "gym",
     "agua": "water",
@@ -397,12 +471,11 @@ def _queries(terms: list[str], text: str) -> list[str]:
             query = " ".join(translated[:size])
             if query not in queries:
                 queries.append(query)
-    if translated and translated[0] not in queries:
-        queries.append(translated[0])
     queries = [
         query
         for query in queries
         if query.casefold() not in _BLOCKED_QUERIES
+        and len(query.split()) >= 2
     ]
     if len(queries) < 2 and "stock footage" not in queries:
         queries.append("stock footage")
@@ -455,6 +528,9 @@ def _make_slot(
     terms: list[str],
     score: float,
     signals: list[str],
+    anchor_word: str = "",
+    anchor_word_sec: float = 0.0,
+    covered_text: str = "",
 ) -> BrollSlotSuggestion:
     return BrollSlotSuggestion(
         start_sec=start,
@@ -465,6 +541,9 @@ def _make_slot(
         suggested_motion=motion,
         score=score,
         signals=signals,
+        anchor_word=anchor_word,
+        anchor_word_sec=anchor_word_sec,
+        covered_text=covered_text,
     )
 
 
@@ -477,6 +556,7 @@ def _best_slot_in_half(
     motion: KenBurnsMotion,
     slot_duration_sec: float,
     skip_initial_sec: float,
+    pre_roll_sec: float = 0.75,
 ) -> BrollSlotSuggestion | None:
     allow_start = max(half_start, min(skip_initial_sec, half_end))
     best: tuple[float, EditedSentence, list[str], list[str]] | None = None
@@ -495,15 +575,27 @@ def _best_slot_in_half(
     if best is None:
         return None
     score, sentence, terms, signals = best
+    anchor = _pick_anchor_word(sentence)
+    wanted = (
+        anchor.edited_start_sec - pre_roll_sec
+        if anchor is not None
+        else sentence.edited_start_sec
+    )
     start = _clamp_start(
-        max(sentence.edited_start_sec, allow_start),
+        max(wanted, allow_start),
         half_start=allow_start,
         half_end=half_end,
         slot_duration_sec=slot_duration_sec,
     )
-    end = min(start + slot_duration_sec, half_end)
+    end = max(start + slot_duration_sec, start)
+    if anchor is not None:
+        end = max(end, anchor.edited_end_sec + 1.0)
+    end = min(end, half_end)
     if end <= start:
         return None
+    anchor_word, anchor_sec, covered = _anchor_fields(
+        transcript, sentence, start, end
+    )
     return _make_slot(
         start=start,
         end=end,
@@ -513,6 +605,9 @@ def _best_slot_in_half(
         terms=terms,
         score=score,
         signals=signals,
+        anchor_word=anchor_word,
+        anchor_word_sec=anchor_sec,
+        covered_text=covered,
     )
 
 
@@ -525,27 +620,44 @@ def _anchor_slot(
     motion: KenBurnsMotion,
     slot_duration_sec: float,
     skip_initial_sec: float,
+    pre_roll_sec: float = 0.75,
 ) -> BrollSlotSuggestion | None:
     allow_start = max(half_start, min(skip_initial_sec, half_end))
     if half_end <= allow_start:
         return None
     center = (half_start + half_end) / 2.0
-    start = _clamp_start(
-        center - slot_duration_sec / 2.0,
-        half_start=allow_start,
-        half_end=half_end,
-        slot_duration_sec=slot_duration_sec,
-    )
-    end = min(start + slot_duration_sec, half_end)
-    if end <= start:
-        return None
     overlapping = [
         sentence
         for sentence in transcript.sentences
         if sentence.edited_start_sec <= center < sentence.edited_end_sec
     ]
-    text = _sentence_text(overlapping[0]) if overlapping else ""
+    sentence = overlapping[0] if overlapping else None
+    anchor = _pick_anchor_word(sentence) if sentence else None
+    wanted = (
+        anchor.edited_start_sec - pre_roll_sec
+        if anchor is not None
+        else center - slot_duration_sec / 2.0
+    )
+    start = _clamp_start(
+        max(wanted, allow_start),
+        half_start=allow_start,
+        half_end=half_end,
+        slot_duration_sec=slot_duration_sec,
+    )
+    end = start + slot_duration_sec
+    if anchor is not None:
+        end = max(end, anchor.edited_end_sec + 1.0)
+    end = min(end, half_end)
+    if end <= start:
+        return None
+    text = _sentence_text(sentence) if sentence else ""
     terms = _content_terms(text)
+    if sentence is not None:
+        anchor_word, anchor_sec, covered = _anchor_fields(
+            transcript, sentence, start, end
+        )
+    else:
+        anchor_word, anchor_sec, covered = "", center, ""
     return _make_slot(
         start=start,
         end=end,
@@ -555,6 +667,9 @@ def _anchor_slot(
         terms=terms,
         score=0.5,
         signals=["density_anchor"],
+        anchor_word=anchor_word,
+        anchor_word_sec=anchor_sec,
+        covered_text=covered,
     )
 
 
@@ -593,6 +708,7 @@ def _paired_slots(
     min_gap_sec: float,
     slot_duration_sec: float,
     skip_initial_sec: float,
+    pre_roll_sec: float = 0.75,
 ) -> list[BrollSlotSuggestion]:
     if duration >= density_sec:
         full_windows = int(math.floor(duration / density_sec))
@@ -633,6 +749,7 @@ def _paired_slots(
                 motion=motion,
                 slot_duration_sec=slot_duration_sec,
                 skip_initial_sec=skip_initial_sec,
+                pre_roll_sec=pre_roll_sec,
             )
             if slot is None:
                 slot = _anchor_slot(
@@ -643,6 +760,7 @@ def _paired_slots(
                     motion=motion,
                     slot_duration_sec=slot_duration_sec,
                     skip_initial_sec=skip_initial_sec,
+                    pre_roll_sec=pre_roll_sec,
                 )
             if slot is None:
                 continue
@@ -664,6 +782,9 @@ def _paired_slots(
                             update={
                                 "start_sec": shifted_start,
                                 "end_sec": shifted_end,
+                                "covered_text": _covered_text(
+                                    transcript, shifted_start, shifted_end
+                                ),
                             }
                         )
             paired.append(slot)
@@ -677,14 +798,24 @@ def _legacy_slots(
     min_gap_sec: float,
     slot_duration_sec: float,
     skip_initial_sec: float,
+    pre_roll_sec: float = 0.75,
 ) -> list[BrollSlotSuggestion]:
     duration = transcript.edited_duration_sec
     candidates: list[BrollSlotSuggestion] = []
     for sentence in transcript.sentences:
         if sentence.edited_start_sec < skip_initial_sec:
             continue
-        start = min(sentence.edited_start_sec, duration)
-        end = min(start + slot_duration_sec, duration)
+        anchor = _pick_anchor_word(sentence)
+        wanted = (
+            anchor.edited_start_sec - pre_roll_sec
+            if anchor is not None
+            else sentence.edited_start_sec
+        )
+        start = max(0.0, min(wanted, duration))
+        end = start + slot_duration_sec
+        if anchor is not None:
+            end = max(end, anchor.edited_end_sec + 1.0)
+        end = min(end, duration)
         if end <= start:
             continue
         text = _sentence_text(sentence)
@@ -693,6 +824,9 @@ def _legacy_slots(
             "video"
             if "visual_term" in signals or score >= 3.0
             else "image"
+        )
+        anchor_word, anchor_sec, covered = _anchor_fields(
+            transcript, sentence, start, end
         )
         candidates.append(
             _make_slot(
@@ -704,6 +838,9 @@ def _legacy_slots(
                 terms=terms,
                 score=score,
                 signals=signals,
+                anchor_word=anchor_word,
+                anchor_word_sec=anchor_sec,
+                covered_text=covered,
             )
         )
     cap = max_slots if max_slots > 0 else len(candidates)
@@ -746,6 +883,7 @@ def suggest_broll_slots(
     skip_initial_sec: float = 2.0,
     density_sec: float = 45.0,
     pair_video_and_image: bool = True,
+    pre_roll_sec: float = 0.75,
 ) -> list[BrollSlotSuggestion]:
     """Suggest deterministic B-roll windows from edited sentences.
 
@@ -763,6 +901,7 @@ def suggest_broll_slots(
         raise ValueError("invalid_min_gap")
     if density_sec <= 0:
         raise ValueError("invalid_density")
+    pre_roll_sec = max(0.5, min(1.0, float(pre_roll_sec)))
     duration = float(transcript.edited_duration_sec)
     if duration <= 0:
         return []
@@ -774,6 +913,7 @@ def suggest_broll_slots(
             min_gap_sec=min_gap_sec,
             slot_duration_sec=slot_duration_sec,
             skip_initial_sec=skip_initial_sec,
+            pre_roll_sec=pre_roll_sec,
         )
         return _truncate_balanced(slots, max_slots)
     return _legacy_slots(
@@ -782,4 +922,5 @@ def suggest_broll_slots(
         min_gap_sec=min_gap_sec,
         slot_duration_sec=slot_duration_sec,
         skip_initial_sec=skip_initial_sec,
+        pre_roll_sec=pre_roll_sec,
     )

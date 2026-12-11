@@ -1,4 +1,4 @@
-# vf-core v1.4.0
+# vf-core v1.5.0
 
 Biblioteca compartilhada de primitivas de mídia, contratos de transcrição e
 revisão para as ferramentas VF.

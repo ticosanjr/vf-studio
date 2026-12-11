@@ -793,3 +793,29 @@ def test_short_qa_sheet_generated_vertical(tmp_path: Path) -> None:
     with Image.open(sheet) as image:
         width, height = image.size
     assert height > width
+
+
+def test_split_screen_bottom_media_mkv(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    green_mkv = _make_video(
+        tmp_path / "green.mkv", color="green"
+    )
+    job_path = _job(tmp_path, video)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts mkv out",
+        start_sec=1.0,
+        end_sec=7.0,
+        job_state_path=job_path,
+        layout="split_screen",
+        bottom_media_path=str(green_mkv),
+        track_face=False,
+        split_ratio=0.5,
+        short_name="short_mkv",
+        target_width=720,
+        target_height=1280,
+    )
+    short_dir = tmp_path / "shorts mkv out" / "short_mkv"
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    assert report["video_tracks"] == 2
+    assert not list(short_dir.rglob("*.mp4"))

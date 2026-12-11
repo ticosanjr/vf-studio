@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -75,6 +75,9 @@ class BrollSlotSuggestion(BaseModel):
     suggested_motion: KenBurnsMotion = "zoom_in"
     score: float = 0.0
     signals: list[str] = Field(default_factory=list)
+    anchor_word: str = ""
+    anchor_word_sec: float = 0.0
+    covered_text: str = ""
 
     @model_validator(mode="after")
     def _check_bounds(self) -> BrollSlotSuggestion:
@@ -86,7 +89,9 @@ class BrollSlotSuggestion(BaseModel):
 class BrollPlacement(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    asset_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    asset_id: str = Field(
+        default="", pattern=r"^[a-zA-Z0-9_-]{0,64}$"
+    )
     candidate_id: str = ""
     local_path: str = ""
     kind: BrollKind
@@ -108,6 +113,10 @@ class BrollPlacement(BaseModel):
     source_url: str = ""
     fit_mode: FitMode = "auto"
     background_image_path: str = ""
+    anchor_word: str = ""
+    anchor_word_sec: float | None = None
+    covered_text: str = ""
+    alternatives: list[dict[str, Any]] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check_bounds(self) -> BrollPlacement:

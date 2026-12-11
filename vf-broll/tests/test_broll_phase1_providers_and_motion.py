@@ -1592,3 +1592,74 @@ def test_all_ten_motion_presets_cover_canvas() -> None:
         assert int(last["y"]) <= 0
         assert int(last["x"]) + int(last["width"]) >= 1280
         assert int(last["y"]) + int(last["height"]) >= 720
+
+
+def test_search_broll_batch_one_client_and_fullhd(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vf_broll.providers as providers_module
+    from vf_broll.providers import search_broll_batch
+
+    monkeypatch.setenv("PIXABAY_API_KEY", "test-key")
+    image_bytes = _png_bytes(1280, 720)
+    client_builds = {"count": 0}
+    original_build = providers_module._build_client
+
+    def counting_build(transport=None):
+        client_builds["count"] += 1
+        return original_build(transport)
+
+    monkeypatch.setattr(
+        providers_module, "_build_client", counting_build
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://pixabay.com/api/"):
+            query = request.url.params.get("q", "")
+            return httpx.Response(
+                200,
+                json={
+                    "hits": [
+                        {
+                            "id": 7,
+                            "tags": f"{query} scene",
+                            "user": "Ada",
+                            "pageURL": "https://pixabay.test/p/7",
+                            "fullHDURL": (
+                                f"https://cdn.test/full-{query}.png"
+                            ),
+                            "largeImageURL": (
+                                f"https://cdn.test/large-{query}.png"
+                            ),
+                            "imageWidth": 1280,
+                            "imageHeight": 720,
+                        }
+                    ]
+                },
+            )
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=image_bytes)
+        return httpx.Response(404)
+
+    results, warnings = search_broll_batch(
+        ["alpha scene", "beta scene", ""],
+        tmp_path / "out",
+        kind="image",
+        limit=1,
+        providers=["pixabay"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+    )
+    assert client_builds["count"] == 1
+    assert warnings == ["missing_broll_query"]
+    assert len(results) == 3
+    assert results[2]["items"] == []
+    for entry in results[:2]:
+        assert len(entry["items"]) == 1
+        candidate = entry["items"][0]
+        assert candidate.download_url.endswith(
+            f"full-{entry['query']}.png"
+        )
+        assert Path(candidate.local_path).is_file()

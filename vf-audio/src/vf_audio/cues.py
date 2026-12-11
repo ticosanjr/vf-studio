@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 from vf_core.contracts import EditedSentence, EditedTranscript, StageManifest
 from vf_core.envelope import BaseTimeline
 
-from .models import AudioCueSuggestion
+from .models import AudioCueSuggestion, SfxCategory
 
 _NUMBER_RE = re.compile(r"\d")
 _EDITORIAL_TERMS = {
@@ -33,6 +34,105 @@ _EDITORIAL_TERMS = {
 }
 
 
+SFX_TAXONOMY: dict[SfxCategory, dict[str, Any]] = {
+    "whoosh": {
+        "gain_db": -18.0,
+        "queries": ["whoosh", "swoosh", "swish"],
+    },
+    "riser": {
+        "gain_db": -18.0,
+        "queries": ["riser", "swell", "sweep"],
+    },
+    "hit": {
+        "gain_db": -14.0,
+        "queries": ["impact", "boom", "hit"],
+    },
+    "click": {
+        "gain_db": -20.0,
+        "queries": ["click", "mouse click", "button"],
+    },
+    "pop": {
+        "gain_db": -18.0,
+        "queries": ["pop", "bubble", "blip"],
+    },
+    "typewriter": {
+        "gain_db": -20.0,
+        "queries": ["keyboard", "typing", "typewriter"],
+    },
+    "shutter": {
+        "gain_db": -18.0,
+        "queries": ["shutter", "camera click"],
+    },
+    "sub_drop": {
+        "gain_db": -16.0,
+        "queries": ["bass drop", "sub drop", "boom"],
+    },
+    "ding": {
+        "gain_db": -18.0,
+        "queries": ["bell", "chime", "ding"],
+    },
+    "glitch": {
+        "gain_db": -18.0,
+        "queries": ["glitch", "static"],
+    },
+    "ambience": {
+        "gain_db": -28.0,
+        "queries": ["room tone", "ambience"],
+    },
+}
+
+def _motion_visual_anchors(
+    motion_manifest: StageManifest | None,
+) -> list[tuple[float, float, SfxCategory, str, list[str]]]:
+    """SFX anchors on real screen changes from the motion manifest."""
+    if motion_manifest is None:
+        return []
+    anchors: list[tuple[float, float, SfxCategory, str, list[str]]] = []
+    last_end: float | None = None
+    for asset in motion_manifest.assets:
+        if not asset.approved:
+            continue
+        meta = asset.meta or {}
+        start = float(asset.start_sec)
+        template = str(meta.get("template") or "")
+        if "corners" in meta:
+            category: SfxCategory = "shutter"
+            reason = "motion_perspective"
+        elif template == "kpi_counter":
+            category = "hit"
+            reason = "motion_kpi"
+        elif meta.get("text_behind"):
+            category = "pop"
+            reason = "motion_graphic"
+        else:
+            category = "click"
+            reason = "motion_graphic"
+        anchors.append((start, 4.0, category, reason, ["motion"]))
+        end_sec = float(asset.end_sec)
+        last_end = end_sec if last_end is None else max(last_end, end_sec)
+    fx_items = (motion_manifest.meta or {}).get("v1_camera_fx")
+    if isinstance(fx_items, list):
+        for item in fx_items:
+            if not isinstance(item, dict):
+                continue
+            effect = str(item.get("effect") or "")
+            if "punch" in effect or "snap" in effect:
+                anchors.append(
+                    (
+                        float(item.get("start_sec") or 0.0),
+                        4.0,
+                        "whoosh",
+                        "motion_camera_fx",
+                        ["camera_fx"],
+                    )
+                )
+    if last_end is not None:
+        anchors.append(
+            (last_end, 3.0, "sub_drop", "motion_block_end", ["motion"])
+        )
+    return anchors
+
+
 def _sentence_text(sentence: EditedSentence) -> str:
     return sentence.text.strip() or " ".join(
         word.word for word in sentence.words
@@ -52,7 +152,7 @@ def _captions_plan_anchors(
         return []
     if not isinstance(payload, dict):
         return []
-    anchors: list[tuple[float, float, str, str, list[str]]] = []
+    anchors: list[tuple[float, float, SfxCategory, str, list[str]]] = []
     moments = payload.get("selected_moments")
     if isinstance(moments, list):
         for moment in moments:
@@ -99,6 +199,7 @@ def suggest_audio_cues(
     *,
     base_timeline: BaseTimeline | None = None,
     broll_manifest: StageManifest | None = None,
+    motion_manifest: StageManifest | None = None,
     captions_plan_path: Path | None = None,
     max_sfx: int = 10,
     min_sfx_gap_sec: float = 6.0,
@@ -121,6 +222,8 @@ def suggest_audio_cues(
         reason="background_bed",
         score=10.0,
         signals=["background_music"],
+        category="ambience",
+        gain_db=-18.0,
     )
     if max_sfx <= 0:
         return [music]
@@ -148,7 +251,7 @@ def suggest_audio_cues(
                 (
                     start,
                     3.0,
-                    "click",
+                    "hit",
                     "metric_moment",
                     ["metric"],
                 )
@@ -162,13 +265,15 @@ def suggest_audio_cues(
                 (
                     start,
                     3.0,
-                    "chime",
+                    "ding",
                     "editorial_turn",
                     ["editorial_turn"],
                 )
             )
     if broll_manifest is not None:
         for asset in broll_manifest.assets:
+            if not asset.approved:
+                continue
             anchors.append(
                 (
                     float(asset.start_sec),
@@ -178,6 +283,7 @@ def suggest_audio_cues(
                     ["broll"],
                 )
             )
+    anchors.extend(_motion_visual_anchors(motion_manifest))
     anchors.extend(_captions_plan_anchors(captions_plan_path))
     if base_timeline is not None:
         video_track = next(
@@ -214,8 +320,13 @@ def suggest_audio_cues(
         for anchor in anchors
         if 0 <= anchor[0] < duration
     ]
-    accepted: list[tuple[float, float, str, str, list[str]]] = []
-    fallback_queries = ("whoosh", "click", "chime", "bell")
+    accepted: list[tuple[float, float, SfxCategory, str, list[str]]] = []
+    fallback_categories: tuple[SfxCategory, ...] = (
+        "whoosh",
+        "click",
+        "ding",
+        "hit",
+    )
     for bucket in range(max_sfx):
         bucket_start = duration * bucket / max_sfx
         bucket_end = duration * (bucket + 1) / max_sfx
@@ -226,7 +337,7 @@ def suggest_audio_cues(
             or (bucket == max_sfx - 1 and anchor[0] == bucket_end)
         ]
         in_bucket.sort(key=lambda item: (-item[1], item[0]))
-        chosen: tuple[float, float, str, str, list[str]] | None = None
+        chosen: tuple[float, float, SfxCategory, str, list[str]] | None = None
         for anchor in in_bucket:
             if accepted and (
                 anchor[0] - accepted[-1][0] < min_sfx_gap_sec
@@ -246,7 +357,9 @@ def suggest_audio_cues(
             chosen = (
                 midpoint,
                 1.0,
-                fallback_queries[bucket % len(fallback_queries)],
+                fallback_categories[
+                    bucket % len(fallback_categories)
+                ],
                 "uniform_distribution",
                 ["uniform"],
             )
@@ -257,12 +370,16 @@ def suggest_audio_cues(
             start_sec=start,
             end_sec=min(duration, start + 1.5),
             kind="sfx",
-            suggested_queries=[query],
+            suggested_queries=list(
+                SFX_TAXONOMY[category]["queries"]
+            ),
             reason=reason,
             score=score,
             signals=signals,
+            category=category,
+            gain_db=float(SFX_TAXONOMY[category]["gain_db"]),
         )
-        for start, score, query, reason, signals in sorted(
+        for start, score, category, reason, signals in sorted(
             accepted,
             key=lambda item: item[0],
         )
