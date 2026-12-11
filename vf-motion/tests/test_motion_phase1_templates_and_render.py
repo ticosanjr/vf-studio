@@ -1290,3 +1290,93 @@ def test_render_template_rejects_nan_and_inf_values() -> None:
     )
     assert "NaN" not in donut_html
     assert "Infinity" not in donut_html
+
+
+def test_suggest_camera_fx_snaps_to_v1_cut() -> None:
+    from vf_core.envelope import BaseTimeline
+    from vf_core.kdenlive import (
+        KdenliveAsset,
+        KdenliveClipItem,
+        KdenliveProfile,
+        KdenliveTrackSpec,
+    )
+
+    from vf_motion.camera_fx import suggest_camera_fx
+
+    def _sentence(sid: int, start: float, end: float, text: str):
+        words = text.split()
+        step = (end - start) / len(words)
+        return EditedSentence(
+            id=sid,
+            edited_start_sec=start,
+            edited_end_sec=end,
+            source_start_sec=start,
+            source_end_sec=end,
+            text=text,
+            words=[
+                EditedWord(
+                    word=word,
+                    edited_start_sec=start + i * step,
+                    edited_end_sec=start + (i + 1) * step,
+                    source_start_sec=start + i * step,
+                    source_end_sec=start + (i + 1) * step,
+                )
+                for i, word in enumerate(words)
+            ],
+        )
+
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1280,
+        height=720,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=20.0,
+        sentences=[
+            _sentence(0, 10.15, 12.0, "voce ja viu isso aqui?"),
+        ],
+    )
+    clips = [
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=0,
+            source_in_frame=0,
+            duration_frames=300,
+            av_group_key="cut-1",
+        ),
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=300,
+            source_in_frame=300,
+            duration_frames=300,
+            av_group_key="cut-2",
+        ),
+    ]
+    base = BaseTimeline(
+        source_video="/tmp/source.mp4",
+        edited_duration_sec=20.0,
+        profile=KdenliveProfile(
+            width=1280, height=720, fps_num=30, fps_den=1
+        ),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path="/tmp/source.mp4",
+                kind="video",
+                duration_frames=600,
+                width=1280,
+                height=720,
+                fps_num=30,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(name="V1", kind="video", clips=clips),
+            KdenliveTrackSpec(name="A1", kind="audio", clips=clips),
+        ],
+    )
+    suggestions = suggest_camera_fx(
+        transcript, base_timeline=base
+    )
+    assert suggestions
+    assert suggestions[0].start_sec == pytest.approx(10.0)

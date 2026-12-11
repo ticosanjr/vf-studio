@@ -1,4 +1,4 @@
-# vf-motion v1.5.0 — Web Animation Kdenlive-first
+# vf-motion v1.6.0 — Web Animation Kdenlive-first
 
 Você opera o `vf-motion` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -25,8 +25,10 @@ local para perspectiva.
    `motion_suggest_camera_fx`: sugira efeitos de câmera na V1 a partir
    da fala, desviando de janelas com B-roll aprovado.
 4. `motion_apply`: aplique os itens ao envelope cumulativo:
-   - `kind="graphic"`: Web Animation transparente (`z_hint=20`, sobre V1);
-   - `kind="perspective_25d"`: mídia com `corners` 2.5D (`z_hint=15`);
+   - `kind="graphic"`: Web Animation transparente (`z_hint=20`, sobre V1;
+     `screen_zone` + anticolisão com legendas via `--vf-bottom-safe`);
+   - `kind="perspective_25d"`: mídia com `corners` 2.5D (`z_hint=15`),
+     polida por padrão (`polish=True`: PNG emoldurado + `qtblend` suave);
    - `kind="web_scroll"`: captura rolando (`url`, `z_hint=20`);
    - `kind="text_behind"`: letreiro (`z_hint=20`) + apresentador recortado
      com alfa (`z_hint=30`) — janela de no máximo 8 s, exige `[matte]`;

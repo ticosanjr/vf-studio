@@ -1,4 +1,4 @@
-# vf-audio v1.6.0 — Áudio free Kdenlive-first
+# vf-audio v1.7.0 — Áudio free Kdenlive-first
 
 Você opera o `vf-audio` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -28,10 +28,14 @@ musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
    do catálogo (ou só `normalize_dialogue`).
    - A1: ganho de diálogo para `-16 LUFS` (com teto de true peak);
      confira `true_peak_dbtp`/`effective_lufs`/`target_reached`;
+     `voice_polish` (`clean`/`broadcast`) limpa a voz antes do loudnorm;
    - A2: música em loop preparada em WAV 48 kHz, normalizada e com
      ducking (`base_gain_db`/`duck_gain_db`, rampas suaves sob a fala);
+     `music_tracks` alterna trilhas com crossfade e
+     `ducking_mode="tight_adaptive"` faz a cama respirar nos cortes;
    - A3: SFX com schema `at_sec`/`max_duration_sec`/`category`/`gain_db`
-     sutil (`-20` a `-14 dB`; aliases `start_sec`/`duration_sec` aceitos).
+     sutil (`-20` a `-14 dB`; aliases `start_sec`/`duration_sec` aceitos);
+     `align_peak` apara o silêncio inicial e alinha o pico ao corte.
 5. Confira `kdenlive_path`, `manifest_path`, `review_html_path`,
    `job_state_path`, `music_count`, `sfx_count` e `dialogue_gain_db`.
 6. `audio_cleanup_unused` (opcional): remove downloads não usados do

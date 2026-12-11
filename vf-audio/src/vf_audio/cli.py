@@ -61,6 +61,9 @@ def main(argv: list[str] | None = None) -> int:
         default="music",
     )
     search_parser.add_argument("--limit", type=int, default=5)
+    search_parser.add_argument(
+        "--min-duration", type=float, default=60.0, dest="min_duration_sec"
+    )
     search_parser.add_argument("--local-audio-dir", default="")
     search_parser.add_argument(
         "--prefer-local",
@@ -123,6 +126,16 @@ def main(argv: list[str] | None = None) -> int:
         dest="generate_review_html",
     )
     apply_parser.add_argument("--project-name", default="")
+    apply_parser.add_argument("--music-tracks", default="")
+    apply_parser.add_argument(
+        "--crossfade", type=float, default=2.0, dest="crossfade_sec"
+    )
+    apply_parser.add_argument(
+        "--voice-polish", default="clean", dest="voice_polish"
+    )
+    apply_parser.add_argument(
+        "--ducking-mode", default="tight_adaptive", dest="ducking_mode"
+    )
 
     cleanup_parser = subparsers.add_parser("cleanup-unused")
     cleanup_parser.add_argument("--output-dir", required=True)
@@ -172,11 +185,17 @@ def main(argv: list[str] | None = None) -> int:
                 providers=providers or None,
                 allow_vocals=args.allow_vocals,
                 use_cache=not args.no_cache,
+                min_duration_sec=args.min_duration_sec,
             )
         )
     if args.command == "apply":
         try:
             music = _read_items(args.music)
+            music_tracks = (
+                _read_items(args.music_tracks)
+                if args.music_tracks
+                else None
+            )
             sfx = _read_items(args.sfx)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             return _print(
@@ -194,7 +213,11 @@ def main(argv: list[str] | None = None) -> int:
                 video_path=args.video,
                 transcript_path=args.transcript,
                 music=music,
+                music_tracks=music_tracks,
+                crossfade_sec=args.crossfade_sec,
                 sfx=sfx,
+                voice_polish=args.voice_polish,
+                ducking_mode=args.ducking_mode,
                 normalize_dialogue=args.normalize_dialogue,
                 dialogue_target_lufs=args.target_lufs,
                 dialogue_mode=args.dialogue_mode,

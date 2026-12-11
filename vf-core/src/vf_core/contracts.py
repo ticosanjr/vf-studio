@@ -101,6 +101,9 @@ class AssetEntry(BaseModel):
     license_version: str = ""
     source_url: str = ""
     approved: bool = True
+    screen_zone: Literal[
+        "bottom", "top", "left", "right", "center", "fullscreen", ""
+    ] = ""
     meta: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -169,6 +172,17 @@ class ReviewItem(BaseModel):
     def _check_source_url(self) -> ReviewItem:
         validate_source_url(self.source_url)
         return self
+
+
+
+class KdenliveGuide(BaseModel):
+    """Native Kdenlive timeline guide marker."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pos: int = Field(ge=0)
+    comment: str = Field(min_length=1)
+    type: int = Field(default=0, ge=0, le=8)
 
 
 def write_json_atomic(

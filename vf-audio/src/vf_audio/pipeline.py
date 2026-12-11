@@ -32,6 +32,7 @@ from vf_core.envelope import (
     stage_kdenlive_path,
     upsert_stage_manifest,
 )
+from vf_core.ffmpeg import find_ffmpeg, probe_media, run_ffmpeg_safe
 from vf_core.kdenlive import KdenliveProfile
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.review import build_review_html
@@ -39,15 +40,19 @@ from vf_core.transcript import resolve_transcript
 
 from .dialogue import build_normalized_dialogue_wav, measure_dialogue_gain_db
 from .ducking import (
+    analyze_sfx_envelope,
     build_ducking_keyframes,
     build_looped_music_segments,
+    build_playlist_music_segments,
     build_speech_intervals,
 )
 from .models import (
     AudioApplyResult,
     DialogueNormMode,
+    DuckingMode,
     MusicPlacement,
     SfxPlacement,
+    VoicePolishPreset,
 )
 from .providers import prepare_audio_wav
 
@@ -336,7 +341,11 @@ def apply_audio_project(
     video_path: Path | None = None,
     transcript_path: Path | None = None,
     music: Sequence[MusicPlacement | dict[str, Any]] = (),
+    music_tracks: Sequence[MusicPlacement | dict[str, Any]] | None = None,
+    crossfade_sec: float = 2.0,
     sfx: Sequence[SfxPlacement | dict[str, Any]] = (),
+    voice_polish: VoicePolishPreset = "clean",
+    ducking_mode: DuckingMode = "tight_adaptive",
     normalize_dialogue: bool = True,
     dialogue_target_lufs: float = -16.0,
     dialogue_mode: DialogueNormMode = "auto",
@@ -354,6 +363,13 @@ def apply_audio_project(
         else MusicPlacement.model_validate(item)
         for item in music
     ]
+    if music_tracks is not None:
+        parsed_music = [
+            item
+            if isinstance(item, MusicPlacement)
+            else MusicPlacement.model_validate(item)
+            for item in music_tracks
+        ]
     parsed_sfx = [
         item
         if isinstance(item, SfxPlacement)
@@ -465,7 +481,19 @@ def apply_audio_project(
         if placement.start_sec >= edited_duration:
             raise ValueError("music_out_of_bounds")
 
-    speech_intervals = build_speech_intervals(transcript)
+    speech_intervals = build_speech_intervals(
+        transcript,
+        merge_pause_sec=(
+            0.22 if ducking_mode == "tight_adaptive" else 0.40
+        ),
+    )
+    breath_points_sec: list[float] = []
+    if ducking_mode == "tight_adaptive":
+        breath_points_sec = [0.0, max(0.0, edited_duration - 0.8)]
+        grid = 90.0
+        while grid < edited_duration:
+            breath_points_sec.append(grid)
+            grid += 90.0
     assets_dir = output / "assets" / "audio"
     assets_dir.mkdir(parents=True, exist_ok=True)
 
@@ -477,6 +505,7 @@ def apply_audio_project(
             dialogue_dest,
             target_lufs=dialogue_target_lufs,
             true_peak_dbtp=-1.5,
+            voice_polish=voice_polish,
         )
         dialogue_wav_path_str = str(dialogue_dest.resolve())
         raw_measured = built.get("measured_lufs")
@@ -511,7 +540,31 @@ def apply_audio_project(
     review_items: list[ReviewItem] = []
     used_ids: set[str] = set()
 
-    for placement, local in resolved_music:
+    playlist_spans: dict[int, list[tuple[int, float, float, float, float]]] = {}
+    if music_tracks is not None and len(resolved_music) >= 2:
+        _durations = [
+            float(probe_media(local).duration_sec)
+            for _placement, local in resolved_music
+        ]
+        _total_start = min(
+            float(pl.start_sec) for pl, _loc in resolved_music
+        )
+        _total_end = max(
+            float(pl.end_sec) if pl.end_sec != 0.0 else edited_duration
+            for pl, _loc in resolved_music
+        )
+        _total_end = min(_total_end, edited_duration)
+        for _seg in build_playlist_music_segments(
+            _durations,
+            _total_start,
+            _total_end,
+            crossfade_sec=float(crossfade_sec),
+            fps_num=profile.fps_num,
+            fps_den=profile.fps_den,
+        ):
+            playlist_spans.setdefault(_seg[0], []).append(_seg)
+
+    for music_index, (placement, local) in enumerate(resolved_music):
         uid = _unique_id(placement.asset_id, used_ids)
         prepared, probe = _prepare_music_file(
             local,
@@ -525,15 +578,21 @@ def apply_audio_project(
             else edited_duration
         )
         end_sec = min(end_sec, edited_duration)
-        segments = build_looped_music_segments(
-            start_sec,
-            end_sec,
-            float(probe.duration_sec),
-            loop=placement.loop,
-            loop_fade_sec=0.40,
-            fps_num=profile.fps_num,
-            fps_den=profile.fps_den,
-        )
+        if music_index in playlist_spans:
+            raw_segments = playlist_spans[music_index]
+            segments = [
+                (seg[1], seg[2], seg[3], seg[4]) for seg in raw_segments
+            ]
+        else:
+            segments = build_looped_music_segments(
+                start_sec,
+                end_sec,
+                float(probe.duration_sec),
+                loop=placement.loop,
+                loop_fade_sec=0.40,
+                fps_num=profile.fps_num,
+                fps_den=profile.fps_den,
+            )
         for index, segment in enumerate(segments):
             seg_start, seg_end, seg_fade_in, seg_fade_out = segment
             is_first = index == 0
@@ -550,6 +609,8 @@ def apply_audio_project(
                 fps_den=profile.fps_den,
                 base_gain_db=float(placement.base_gain_db),
                 duck_gain_db=float(placement.duck_gain_db),
+                ducking_mode=ducking_mode,
+                breath_points_sec=breath_points_sec,
             )
             entries.append(
                 AssetEntry(
@@ -629,13 +690,47 @@ def apply_audio_project(
 
     def _prepare_sfx_job(
         item: tuple[tuple[str, float], tuple[Path, Path]],
-    ) -> tuple[Path, Any]:
+    ) -> tuple[Path, Any, float, float]:
         if sfx_cancel.is_set():
             raise RuntimeError("sfx_prepare_cancelled")
         _key, (src_path, dest_path) = item
-        return prepare_audio_wav(src_path, dest_path, kind="sfx")
+        prepared_path, _probe = prepare_audio_wav(
+            src_path, dest_path, kind="sfx"
+        )
+        leading_silence, peak_offset = analyze_sfx_envelope(
+            prepared_path
+        )
+        trim_start = 0.0
+        if leading_silence > 0.02:
+            trim_start = max(0.0, leading_silence - 0.015)
+            trimmed = dest_path.with_name(
+                dest_path.stem + ".trimmed.wav"
+            )
+            run_ffmpeg_safe(
+                [
+                    find_ffmpeg(),
+                    "-y",
+                    "-i",
+                    str(prepared_path),
+                    "-af",
+                    f"atrim=start={trim_start:.6f},"
+                    "asetpts=PTS-STARTPTS",
+                    "-c:a",
+                    "pcm_s16le",
+                    str(trimmed),
+                ],
+                timeout=180.0,
+                stage="vf_audio_sfx_trim",
+            )
+            trimmed.replace(dest_path)
+        return (
+            prepared_path,
+            probe_media(dest_path),
+            round(float(trim_start), 6),
+            round(float(peak_offset), 6),
+        )
 
-    sfx_prepared: dict[tuple[str, float], tuple[Path, Any]] = {}
+    sfx_prepared: dict[tuple[str, float], tuple[Path, Any, float, float]] = {}
     if len(sfx_jobs) <= 1:
         for item in sfx_jobs.items():
             sfx_prepared[item[0]] = _prepare_sfx_job(item)
@@ -672,8 +767,22 @@ def apply_audio_project(
     for (placement, _local), uid, sfx_key in zip(
         resolved_sfx, sfx_uids, sfx_keys, strict=True
     ):
-        prepared, probe = sfx_prepared[sfx_key]
-        room = edited_duration - placement.at_sec
+        prepared, probe, leading_trimmed, peak_offset = sfx_prepared[
+            sfx_key
+        ]
+        timeline_at = float(placement.at_sec)
+        if placement.align_peak and placement.category in {
+            "whoosh",
+            "riser",
+            "hit",
+            "shutter",
+            "sub_drop",
+        }:
+            timeline_at = max(
+                0.0,
+                placement.at_sec - min(float(peak_offset), 0.60),
+            )
+        room = edited_duration - timeline_at
         duration_sec = max(
             0.05,
             min(
@@ -682,14 +791,14 @@ def apply_audio_project(
                 room,
             ),
         )
-        end_sec = placement.at_sec + duration_sec
+        end_sec = timeline_at + duration_sec
         entries.append(
             AssetEntry(
                 asset_id=uid,
                 stage="audio",
                 kind="sfx",
                 path=str(prepared),
-                start_sec=float(placement.at_sec),
+                start_sec=float(timeline_at),
                 end_sec=end_sec,
                 duration_sec=duration_sec,
                 provider=placement.provider,
@@ -707,6 +816,8 @@ def apply_audio_project(
                     "sample_rate": probe.sample_rate,
                     "channels": probe.channels,
                     "gain_db": placement.gain_db,
+                    "leading_silence_trimmed_sec": leading_trimmed,
+                    "peak_offset_sec": peak_offset,
                     "fade_in_frames": _frames(
                         placement.fade_in_sec,
                         profile,
@@ -723,7 +834,7 @@ def apply_audio_project(
                 asset_id=uid,
                 kind="audio",
                 local_path=str(prepared),
-                start_sec=float(placement.at_sec),
+                start_sec=float(timeline_at),
                 end_sec=end_sec,
                 spoken_context=placement.reason,
                 title=placement.title or uid,
@@ -806,6 +917,8 @@ def apply_audio_project(
         dialogue_mode_used=dialogue_mode_used,
         dialogue_wav_path=dialogue_wav_path_str,
         warnings=warnings,
+        voice_polish=voice_polish,
+        ducking_mode=ducking_mode,
     )
 
 

@@ -202,10 +202,13 @@ def _document(
     width: int = 1920,
     height: int = 1080,
     theme_css: str = "",
+    bottom_safe_px: int = 72,
 ) -> str:
     portrait = height > width
     stage_class = "stage portrait" if portrait else "stage"
     extra_css = _PORTRAIT_CSS if portrait else ""
+    if bottom_safe_px != 72:
+        extra_css += f":root{{--vf-bottom-safe: {int(bottom_safe_px)}px}}"
     return (
         "<!doctype html>\n<html><head><meta charset=\"utf-8\">"
         "<style>" + _BASE_CSS + theme_css + extra_css + "</style></head><body>"
@@ -691,6 +694,34 @@ def _bullet_checklist(
     return body, script
 
 
+TEMPLATE_SCREEN_ZONES: dict[str, str] = {
+    "lower_third": "bottom",
+    "callout_box": "top",
+    "bullet_checklist": "right",
+    "news_card": "center",
+    "kpi_counter": "center",
+    "bar_chart": "center",
+    "line_chart": "center",
+    "donut_chart": "center",
+    "comparison_table": "center",
+    "timeline_steps": "center",
+    "quote_card": "center",
+    "kinetic_title": "center",
+}
+
+
+def resolve_screen_zone(template: str, params: dict[str, Any] | None = None) -> str:
+    """Effective screen zone for a template + params."""
+    values = params or {}
+    position = str(values.get("position") or "").casefold()
+    if template == "callout_box":
+        if "bottom" in position:
+            return "bottom"
+        return "top"
+    if template == "bullet_checklist":
+        return "left" if "left" in position else "right"
+    return TEMPLATE_SCREEN_ZONES.get(template, "center")
+
 def render_template(
     template: MotionTemplateKind,
     params: dict[str, Any] | None = None,
@@ -700,6 +731,7 @@ def render_template(
     duration_sec: float = 3.5,
     theme: str = "default",
     theme_path: str = "",
+    bottom_safe_px: int = 72,
 ) -> str:
     """Render one deterministic offline HTML template document."""
     values: dict[str, Any] = dict(params or {})
@@ -739,6 +771,7 @@ def render_template(
         width=width,
         height=height,
         theme_css=_theme_css(brand_theme),
+        bottom_safe_px=int(bottom_safe_px),
     )
 
 

@@ -136,6 +136,8 @@ def _active_word_events(
             event_text = "\\N".join(rendered_lines)
             if index == 0 and animate and chunk.preset.animate_pop:
                 event_text = "{\\fad(50,30)}" + event_text
+            if chunk.avoid_bottom_overlap:
+                event_text = "{\\an8}" + event_text
             events.append(
                 (
                     start,
@@ -166,6 +168,8 @@ def _karaoke_events(
         event_text = "\\N".join(lines)
         if animate and chunk.preset.animate_pop:
             event_text = "{\\fad(50,30)}" + event_text
+        if chunk.avoid_bottom_overlap:
+            event_text = "{\\an8}" + event_text
         events.append(
             (
                 chunk.start_sec,

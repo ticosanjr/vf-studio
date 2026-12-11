@@ -594,7 +594,7 @@ def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
 
 
 def test_public_phase5_api() -> None:
-    assert vf_core.__version__ == "1.5.0"
+    assert vf_core.__version__ == "1.6.0"
     assert callable(vf_core.configure_clean_cli)
     assert callable(vf_core.map_edited_window_to_source)
     assert callable(vf_core.canonical_final_kdenlive_path)

@@ -1496,3 +1496,50 @@ def test_envelope_clip_rounding_clamp(tmp_path: Path) -> None:
         _entry(50), asset_id="clip", kind="video", profile=profile
     )
     assert real_excess.duration_frames == 60
+
+
+def test_camera_fx_sliver_snap_absorbs_tiny_remainders() -> None:
+    from vf_core.envelope import _apply_v1_camera_fx
+    from vf_core.kdenlive import (
+        KdenliveClipItem,
+        KdenliveTrackSpec,
+    )
+
+    profile = _profile()
+
+    def _clip(start: int, duration: int, source: int) -> KdenliveClipItem:
+        return KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=start,
+            source_in_frame=source,
+            duration_frames=duration,
+            av_group_key="cut",
+        )
+
+    track = KdenliveTrackSpec(
+        name="V1",
+        kind="video",
+        clips=[_clip(0, 90, 0), _clip(90, 90, 90)],
+    )
+    # fx starts 3 frames into clip 0 and ends 1 frame before its end:
+    # both remainders snap into the fx window -> single 90f clip.
+    fx = [
+        {
+            "start_sec": 3 / 30,
+            "end_sec": 89 / 30,
+            "effect": "zoom_in",
+            "keyframes": [],
+        }
+    ]
+    result = _apply_v1_camera_fx(track, fx, profile)
+    durations = [
+        clip.duration_frames
+        for clip in result.clips
+        if clip.timeline_in_frame < 90
+    ]
+    assert durations == [90]
+    assert all(
+        clip.duration_frames >= 12 or clip.duration_frames == 90
+        for clip in result.clips
+    )
+    assert sum(clip.duration_frames for clip in result.clips) == 180

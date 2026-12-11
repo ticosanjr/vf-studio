@@ -27,6 +27,7 @@ from vf_core.transcript import resolve_transcript
 from . import __version__
 from .pipeline import (
     apply_broll_project,
+    apply_broll_review_overrides,
     cleanup_unused_broll_pool,
     render_broll_kdenlive,
 )
@@ -231,6 +232,9 @@ def broll_suggest_slots_impl(
     density_sec: float = 45.0,
     pair_video_and_image: bool = True,
     pre_roll_sec: float = 0.75,
+    variable_pacing: bool = True,
+    min_slot_duration_sec: float = 2.5,
+    max_slot_duration_sec: float = 5.5,
 ) -> dict[str, Any]:
     """Suggest B-roll slots from the edited transcript."""
     transcript = _load_transcript(
@@ -246,6 +250,9 @@ def broll_suggest_slots_impl(
         density_sec=density_sec,
         pair_video_and_image=pair_video_and_image,
         pre_roll_sec=pre_roll_sec,
+        variable_pacing=variable_pacing,
+        min_slot_duration_sec=min_slot_duration_sec,
+        max_slot_duration_sec=max_slot_duration_sec,
     )
     return {
         "ok": True,
@@ -276,6 +283,9 @@ def broll_suggest_slots(
     density_sec: float = 45.0,
     pair_video_and_image: bool = True,
     pre_roll_sec: float = 0.75,
+    variable_pacing: bool = True,
+    min_slot_duration_sec: float = 2.5,
+    max_slot_duration_sec: float = 5.5,
 ) -> dict[str, Any]:
     """Suggest B-roll slots from the edited transcript."""
     return broll_suggest_slots_impl(
@@ -288,6 +298,9 @@ def broll_suggest_slots(
         density_sec=density_sec,
         pair_video_and_image=pair_video_and_image,
         pre_roll_sec=pre_roll_sec,
+        variable_pacing=variable_pacing,
+        min_slot_duration_sec=min_slot_duration_sec,
+        max_slot_duration_sec=max_slot_duration_sec,
     )
 
 
@@ -501,6 +514,38 @@ def broll_apply(
         overrides_path=overrides_path,
         background_image_path=background_image_path,
         default_fit_mode=default_fit_mode,
+    )
+
+
+@tool_guard
+def broll_apply_review_impl(
+    job_state_path: str,
+    overrides_path: str,
+    output_dir: str,
+    compile_kdenlive: bool = True,
+) -> dict[str, Any]:
+    """Reapply review overrides, recompile, validate and dashboard."""
+    return apply_broll_review_overrides(
+        job_state_path,
+        overrides_path,
+        output_dir,
+        compile_kdenlive=compile_kdenlive,
+    )
+
+
+@mcp.tool
+def broll_apply_review(
+    job_state_path: str,
+    overrides_path: str,
+    output_dir: str,
+    compile_kdenlive: bool = True,
+) -> dict[str, Any]:
+    """Reapply review overrides, recompile, validate and dashboard."""
+    return broll_apply_review_impl(
+        job_state_path=job_state_path,
+        overrides_path=overrides_path,
+        output_dir=output_dir,
+        compile_kdenlive=compile_kdenlive,
     )
 
 

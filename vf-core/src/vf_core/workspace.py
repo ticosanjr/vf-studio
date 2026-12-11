@@ -163,6 +163,100 @@ def _relative_link(output_dir: Path, path: Path) -> str:
         return path.name
 
 
+def _youtube_chapters(
+    job_state_path: Path | None,
+    output: Path,
+) -> tuple[list[tuple[str, str]], float]:
+    """(timestamp, title) chapters spaced from the edited transcript."""
+    transcript_path: Path | None = None
+    duration = 0.0
+    if job_state_path is not None:
+        try:
+            job_payload = json.loads(
+                Path(job_state_path).read_text(encoding="utf-8-sig")
+            )
+        except (OSError, ValueError):
+            job_payload = {}
+        raw = (
+            str(job_payload.get("edited_transcript_path") or "")
+            if isinstance(job_payload, dict)
+            else ""
+        )
+        if raw:
+            candidate = Path(raw).expanduser()
+            if not candidate.is_absolute():
+                candidate = Path(job_state_path).parent / candidate
+            if candidate.is_file():
+                transcript_path = candidate
+    if transcript_path is not None:
+        try:
+            transcript = json.loads(
+                transcript_path.read_text(encoding="utf-8-sig")
+            )
+        except (OSError, ValueError):
+            transcript = {}
+        if isinstance(transcript, dict):
+            try:
+                duration = float(transcript.get("edited_duration_sec") or 0.0)
+            except (TypeError, ValueError):
+                duration = 0.0
+            sentences = transcript.get("sentences")
+            if isinstance(sentences, list) and duration > 0:
+                chapters: list[tuple[str, str]] = [
+                    ("00:00", "Início")
+                ]
+                last_chapter_at = 0.0
+                spacing = max(60.0, duration / 8.0)
+                for sentence in sentences:
+                    if not isinstance(sentence, dict):
+                        continue
+                    try:
+                        start = float(sentence.get("edited_start_sec") or 0.0)
+                    except (TypeError, ValueError):
+                        continue
+                    if start - last_chapter_at < spacing or start <= 0:
+                        continue
+                    text = str(sentence.get("text") or "").strip()
+                    title = " ".join(text.split())[:60] or "Capítulo"
+                    chapters.append((f"{int(start // 60):02d}:{int(start % 60):02d}", title))
+                    last_chapter_at = start
+                return chapters, duration
+    return [("00:00", "Início")], duration
+
+
+def build_youtube_upload_md(
+    output_dir: Path,
+    *,
+    job_state_path: Path | None = None,
+) -> Path:
+    """Write ``YOUTUBE_UPLOAD.md`` (chapters + credits + summary)."""
+    output = Path(output_dir).expanduser()
+    output.mkdir(parents=True, exist_ok=True)
+    chapters, duration = _youtube_chapters(job_state_path, output)
+    lines = ["# Upload — YouTube", ""]
+    lines.append("## Capítulos")
+    lines.append("")
+    for stamp, title in chapters:
+        lines.append(f"- {stamp} {title}")
+    lines.append("")
+    credits_path = output / "CREDITS.md"
+    if credits_path.is_file():
+        credits = credits_path.read_text(
+            encoding="utf-8-sig", errors="replace"
+        ).strip()
+        lines.append("## Créditos")
+        lines.append("")
+        lines.append(credits)
+        lines.append("")
+    lines.append("## Resumo técnico")
+    lines.append("")
+    lines.append(f"- Duração editada: {duration:.1f} s" if duration else "- Duração editada: —")
+    lines.append(f"- Projeto: `{output.name}`")
+    lines.append("- Formato: Kdenlive (.kdenlive) — render via melt quando solicitado")
+    target = output / "YOUTUBE_UPLOAD.md"
+    write_text_atomic(target, "\n".join(lines) + "\n")
+    return target
+
 def build_project_dashboard_html(
     output_dir: Path,
     *,
@@ -247,6 +341,7 @@ def build_project_dashboard_html(
 
     optional_files = [
         ("CREDITS.md", output / "CREDITS.md"),
+        ("YOUTUBE_UPLOAD.md", output / "YOUTUBE_UPLOAD.md"),
         (
             "final_validation_report.json",
             output / "final_validation_report.json",

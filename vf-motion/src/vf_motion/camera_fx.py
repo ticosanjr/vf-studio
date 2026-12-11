@@ -290,10 +290,64 @@ def _continuous_runs(
     return runs
 
 
+def _snap_to_v1_boundaries(
+    suggestions: list[CameraFxSuggestion],
+    base_timeline: Any,
+) -> list[CameraFxSuggestion]:
+    """Snap fx edges to nearest V1 cut within 0.25 s."""
+    profile = getattr(base_timeline, "profile", None)
+    fps_num = int(getattr(profile, "fps_num", 0) or 0)
+    fps_den = int(getattr(profile, "fps_den", 0) or 1)
+    if fps_num <= 0 or fps_den <= 0:
+        return suggestions
+    fps = fps_num / fps_den
+    boundaries: set[float] = {0.0}
+    for track in getattr(base_timeline, "tracks", []) or []:
+        if getattr(track, "kind", "") != "video":
+            continue
+        for clip in getattr(track, "clips", []) or []:
+            start = clip.timeline_in_frame / fps
+            boundaries.add(round(float(start), 6))
+            boundaries.add(
+                round(
+                    float(
+                        clip.timeline_in_frame
+                        + clip.duration_frames
+                    )
+                    / fps,
+                    6,
+                )
+            )
+        break
+    if not boundaries:
+        return suggestions
+
+    def snap(value: float) -> float:
+        nearest = min(boundaries, key=lambda b: abs(b - value))
+        return nearest if abs(nearest - value) <= 0.25 else value
+
+    snapped: list[CameraFxSuggestion] = []
+    for suggestion in suggestions:
+        new_start = snap(float(suggestion.start_sec))
+        new_end = snap(float(suggestion.end_sec))
+        if new_end <= new_start:
+            snapped.append(suggestion)
+        else:
+            snapped.append(
+                suggestion.model_copy(
+                    update={
+                        "start_sec": round(new_start, 6),
+                        "end_sec": round(new_end, 6),
+                    }
+                )
+            )
+    return snapped
+
 def suggest_camera_fx(
     transcript: EditedTranscript,
     *,
     broll_manifest: StageManifest | None = None,
+    base_timeline: Any = None,
     max_effects: int = 12,
     min_gap_sec: float = 18.0,
 ) -> list[CameraFxSuggestion]:
@@ -410,4 +464,7 @@ def suggest_camera_fx(
         last_start = float(start)
 
     suggestions.sort(key=lambda item: item.start_sec)
-    return suggestions[:max_effects]
+    selected = suggestions[:max_effects]
+    if base_timeline is not None:
+        selected = _snap_to_v1_boundaries(selected, base_timeline)
+    return selected

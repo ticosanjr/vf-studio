@@ -1247,6 +1247,7 @@ def search_audio(
     transport: httpx.BaseTransport | None = None,
     allow_vocals: bool = False,
     use_cache: bool = True,
+    min_duration_sec: float = 60.0,
 ) -> tuple[list[AudioCandidate], list[str]]:
     """Cascade free providers, download valid audio and return warnings."""
     load_workspace_env()
@@ -1281,6 +1282,7 @@ def search_audio(
             f"prefer={prefer_local}",
             f"limit={limit}",
             f"local={local_audio_dir}",
+            f"mindur={min_duration_sec}",
             query,
         ]
     )
@@ -1511,6 +1513,17 @@ def search_audio(
                         break
                 if results:
                     break
+    if kind == "music" and results and min_duration_sec > 0:
+        long_tracks = [
+            c for c in results if c.duration_sec >= min_duration_sec
+        ]
+        if long_tracks:
+            results = long_tracks
+        else:
+            results = sorted(
+                results, key=lambda c: -c.duration_sec
+            )
+            warnings.append("music_short_track_fallback")
     if cache is not None and results:
         cache.set(
             "audio",

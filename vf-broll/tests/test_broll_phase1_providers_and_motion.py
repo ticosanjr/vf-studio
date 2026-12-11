@@ -1736,3 +1736,95 @@ def test_search_broll_batch_dedup_and_single_catalog_write(
         )
     )
     assert catalog
+
+
+def test_suggest_slots_variable_pacing_varies() -> None:
+    from vf_core.contracts import (
+        EditedSentence,
+        EditedTranscript,
+        EditedWord,
+    )
+
+    from vf_broll.slot_selector import suggest_broll_slots
+
+    def sentence(
+        sid: int,
+        words: list[tuple[str, float, float]],
+    ) -> EditedSentence:
+        return EditedSentence(
+            id=sid,
+            edited_start_sec=words[0][1],
+            edited_end_sec=words[-1][2],
+            source_start_sec=words[0][1],
+            source_end_sec=words[-1][2],
+            text=" ".join(word for word, _s, _e in words),
+            words=[
+                EditedWord(
+                    word=word,
+                    edited_start_sec=start,
+                    edited_end_sec=end,
+                    source_start_sec=start,
+                    source_end_sec=end,
+                )
+                for word, start, end in words
+            ],
+        )
+
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=60.0,
+        sentences=[
+            sentence(0, [("hoje", 0.0, 0.5), ("gato", 0.5, 2.5)]),
+            sentence(
+                1,
+                [
+                    ("o", 20.0, 20.3),
+                    ("xadrez", 20.3, 20.6),
+                    ("final", 20.6, 22.6),
+                ],
+            ),
+            sentence(2, [("casa", 45.0, 45.3)]),
+        ],
+    )
+    slots = suggest_broll_slots(
+        transcript,
+        pair_video_and_image=False,
+        skip_initial_sec=0.0,
+        min_gap_sec=0.0,
+        variable_pacing=True,
+    )
+    assert len(slots) == 3
+    durations = [slot.end_sec - slot.start_sec for slot in slots]
+    assert all(2.5 - 1e-9 <= d <= 5.5 + 1e-9 for d in durations)
+    assert len({round(d, 3) for d in durations}) > 1
+    for slot in slots:
+        assert slot.start_sec <= slot.anchor_word_sec <= slot.end_sec
+    for prev, nxt in zip(slots, slots[1:], strict=False):
+        assert nxt.start_sec >= prev.end_sec
+
+    fixed = suggest_broll_slots(
+        transcript,
+        pair_video_and_image=False,
+        skip_initial_sec=0.0,
+        min_gap_sec=0.0,
+        variable_pacing=False,
+        slot_duration_sec=4.0,
+    )
+    assert fixed
+    assert all(
+        abs((s.end_sec - s.start_sec) - 4.0) < 1e-6
+        or s.end_sec >= 55.0
+        for s in fixed
+    )
+
+    with pytest.raises(ValueError, match="invalid_slot_duration_bounds"):
+        suggest_broll_slots(
+            transcript,
+            variable_pacing=True,
+            min_slot_duration_sec=6.0,
+            max_slot_duration_sec=2.0,
+        )

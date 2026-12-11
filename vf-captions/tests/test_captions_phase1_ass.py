@@ -435,3 +435,27 @@ def test_ass_events_centisecond_monotonic() -> None:
     assert spans[0][1] - spans[0][0] >= 1
     assert spans[1][0] >= spans[0][1]
     assert spans[1][1] - spans[1][0] >= 1
+
+
+def test_ass_avoid_bottom_overlap_emits_an8_with_highlight() -> None:
+    from vf_captions.models import CaptionChunk, CaptionWordTiming
+
+    preset = resolve_preset("editorial_gold", 1920, 1080)
+    chunk = CaptionChunk(
+        words=[
+            CaptionWordTiming(
+                text="aa", start_sec=0.0, end_sec=0.5, line_index=0
+            ),
+            CaptionWordTiming(
+                text="bb", start_sec=0.5, end_sec=1.0, line_index=0
+            ),
+        ],
+        start_sec=0.0,
+        end_sec=1.0,
+        preset=preset,
+        avoid_bottom_overlap=True,
+    )
+    document = render_ass([chunk])
+    assert "\\an8" in document
+    assert "\\c" in document
+    assert preset.active_ass_color in document

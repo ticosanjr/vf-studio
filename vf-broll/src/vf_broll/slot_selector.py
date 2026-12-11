@@ -541,6 +541,24 @@ def _make_slot(
     )
 
 
+def _effective_slot_duration(
+    start: float,
+    anchor: EditedWord | None,
+    *,
+    slot_duration_sec: float,
+    variable_pacing: bool,
+    min_slot_duration_sec: float,
+    max_slot_duration_sec: float,
+) -> float:
+    """Sentence-arc duration clamped to the pacing bounds."""
+    if not variable_pacing or anchor is None:
+        return slot_duration_sec
+    raw = anchor.edited_end_sec + 1.4 - start
+    return max(
+        float(min_slot_duration_sec),
+        min(float(max_slot_duration_sec), raw),
+    )
+
 def _best_slot_in_half(
     transcript: EditedTranscript,
     *,
@@ -551,6 +569,9 @@ def _best_slot_in_half(
     slot_duration_sec: float,
     skip_initial_sec: float,
     pre_roll_sec: float = 0.75,
+    variable_pacing: bool = True,
+    min_slot_duration_sec: float = 2.5,
+    max_slot_duration_sec: float = 5.5,
 ) -> BrollSlotSuggestion | None:
     allow_start = max(half_start, min(skip_initial_sec, half_end))
     best: tuple[float, EditedSentence, list[str], list[str]] | None = None
@@ -581,7 +602,15 @@ def _best_slot_in_half(
         half_end=half_end,
         slot_duration_sec=slot_duration_sec,
     )
-    end = max(start + slot_duration_sec, start)
+    effective = _effective_slot_duration(
+        start,
+        anchor,
+        slot_duration_sec=slot_duration_sec,
+        variable_pacing=variable_pacing,
+        min_slot_duration_sec=min_slot_duration_sec,
+        max_slot_duration_sec=max_slot_duration_sec,
+    )
+    end = max(start + effective, start)
     if anchor is not None:
         end = max(end, anchor.edited_end_sec + 1.0)
     end = min(end, half_end)
@@ -615,6 +644,9 @@ def _anchor_slot(
     slot_duration_sec: float,
     skip_initial_sec: float,
     pre_roll_sec: float = 0.75,
+    variable_pacing: bool = True,
+    min_slot_duration_sec: float = 2.5,
+    max_slot_duration_sec: float = 5.5,
 ) -> BrollSlotSuggestion | None:
     allow_start = max(half_start, min(skip_initial_sec, half_end))
     if half_end <= allow_start:
@@ -638,7 +670,15 @@ def _anchor_slot(
         half_end=half_end,
         slot_duration_sec=slot_duration_sec,
     )
-    end = start + slot_duration_sec
+    effective = _effective_slot_duration(
+        start,
+        anchor,
+        slot_duration_sec=slot_duration_sec,
+        variable_pacing=variable_pacing,
+        min_slot_duration_sec=min_slot_duration_sec,
+        max_slot_duration_sec=max_slot_duration_sec,
+    )
+    end = start + effective
     if anchor is not None:
         end = max(end, anchor.edited_end_sec + 1.0)
     end = min(end, half_end)
@@ -703,6 +743,9 @@ def _paired_slots(
     slot_duration_sec: float,
     skip_initial_sec: float,
     pre_roll_sec: float = 0.75,
+    variable_pacing: bool = True,
+    min_slot_duration_sec: float = 2.5,
+    max_slot_duration_sec: float = 5.5,
 ) -> list[BrollSlotSuggestion]:
     if duration >= density_sec:
         full_windows = int(math.floor(duration / density_sec))
@@ -744,6 +787,9 @@ def _paired_slots(
                 slot_duration_sec=slot_duration_sec,
                 skip_initial_sec=skip_initial_sec,
                 pre_roll_sec=pre_roll_sec,
+                variable_pacing=variable_pacing,
+                min_slot_duration_sec=min_slot_duration_sec,
+                max_slot_duration_sec=max_slot_duration_sec,
             )
             if slot is None:
                 slot = _anchor_slot(
@@ -793,6 +839,9 @@ def _legacy_slots(
     slot_duration_sec: float,
     skip_initial_sec: float,
     pre_roll_sec: float = 0.75,
+    variable_pacing: bool = True,
+    min_slot_duration_sec: float = 2.5,
+    max_slot_duration_sec: float = 5.5,
 ) -> list[BrollSlotSuggestion]:
     duration = transcript.edited_duration_sec
     candidates: list[BrollSlotSuggestion] = []
@@ -806,7 +855,15 @@ def _legacy_slots(
             else sentence.edited_start_sec
         )
         start = max(0.0, min(wanted, duration))
-        end = start + slot_duration_sec
+        effective = _effective_slot_duration(
+            start,
+            anchor,
+            slot_duration_sec=slot_duration_sec,
+            variable_pacing=variable_pacing,
+            min_slot_duration_sec=min_slot_duration_sec,
+            max_slot_duration_sec=max_slot_duration_sec,
+        )
+        end = start + effective
         if anchor is not None:
             end = max(end, anchor.edited_end_sec + 1.0)
         end = min(end, duration)
@@ -878,6 +935,9 @@ def suggest_broll_slots(
     density_sec: float = 45.0,
     pair_video_and_image: bool = True,
     pre_roll_sec: float = 0.75,
+    variable_pacing: bool = True,
+    min_slot_duration_sec: float = 2.5,
+    max_slot_duration_sec: float = 5.5,
 ) -> list[BrollSlotSuggestion]:
     """Suggest deterministic B-roll windows from edited sentences.
 
@@ -896,6 +956,11 @@ def suggest_broll_slots(
     if density_sec <= 0:
         raise ValueError("invalid_density")
     pre_roll_sec = max(0.5, min(1.0, float(pre_roll_sec)))
+    if (
+        min_slot_duration_sec < 0
+        or max_slot_duration_sec < min_slot_duration_sec
+    ):
+        raise ValueError("invalid_slot_duration_bounds")
     duration = float(transcript.edited_duration_sec)
     if duration <= 0:
         return []
@@ -908,6 +973,9 @@ def suggest_broll_slots(
             slot_duration_sec=slot_duration_sec,
             skip_initial_sec=skip_initial_sec,
             pre_roll_sec=pre_roll_sec,
+            variable_pacing=variable_pacing,
+            min_slot_duration_sec=min_slot_duration_sec,
+            max_slot_duration_sec=max_slot_duration_sec,
         )
         return _truncate_balanced(slots, max_slots)
     return _legacy_slots(
@@ -917,4 +985,7 @@ def suggest_broll_slots(
         slot_duration_sec=slot_duration_sec,
         skip_initial_sec=skip_initial_sec,
         pre_roll_sec=pre_roll_sec,
+        variable_pacing=variable_pacing,
+        min_slot_duration_sec=min_slot_duration_sec,
+        max_slot_duration_sec=max_slot_duration_sec,
     )

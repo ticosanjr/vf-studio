@@ -161,6 +161,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
                 "broll_search",
                 "broll_search_batch",
                 "broll_apply",
+                "broll_apply_review",
                 "broll_render",
                 "broll_cleanup_unused",
             }
@@ -216,7 +217,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
 
     health, slots, search, applied = asyncio.run(_run())
     assert health["ok"] is True
-    assert health["version"] == "1.6.0"
+    assert health["version"] == "1.7.0"
     assert health["providers"]["openverse"]["configured"] is True
     assert health["providers"]["wikimedia"]["configured"] is True
     assert slots["ok"] is True
@@ -321,7 +322,7 @@ def test_cli_health_subprocess() -> None:
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["ok"] is True
-    assert payload["version"] == "1.6.0"
+    assert payload["version"] == "1.7.0"
     assert "providers" in payload
     assert "melt_ok" in payload
 
@@ -406,7 +407,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.6.0" in wrapper
+        assert "v1.7.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -414,8 +415,8 @@ def test_wrappers_agents_and_readme_contract() -> None:
         unified_install.lower()
     )
     assert "vf-broll" in unified_install.lower()
-    assert "v2.7.0" in unified_install
-    assert "v2.7.0" in unified_prepare
+    assert "v2.8.0" in unified_install
+    assert "v2.8.0" in unified_prepare
     assert "chcp 65001" in unified_install.lower()
     assert 'set "pythonutf8=1"' in unified_install.lower()
     assert 'set "pythonioencoding=utf-8"' in unified_install.lower()

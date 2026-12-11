@@ -31,6 +31,7 @@ from vf_core.envelope import (
     upsert_stage_manifest,
 )
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
+from vf_core.profiles import load_channel_profile
 from vf_core.themes import load_brand_theme
 from vf_core.transcript import resolve_transcript
 
@@ -344,6 +345,28 @@ def _load_edited_audio_16k(
     except Exception:  # noqa: BLE001 - acoustic clamp is best-effort
         return None
 
+def _motion_bottom_windows(
+    job: JobState,
+    job_path: Path,
+) -> list[tuple[float, float]]:
+    """Windows of motion assets sitting in the bottom screen zone."""
+    raw = (job.manifests or {}).get("motion")
+    if not raw:
+        return []
+    manifest_path = _resolve_path(job_path.parent, raw)
+    if not manifest_path.is_file():
+        return []
+    try:
+        manifest = read_json_model(manifest_path, StageManifest)
+    except ValueError:
+        return []
+    return [
+        (float(asset.start_sec), float(asset.end_sec))
+        for asset in manifest.assets
+        if asset.screen_zone == "bottom"
+        and asset.end_sec > asset.start_sec
+    ]
+
 def generate_captions_project(
     *,
     output_dir: Path,
@@ -375,6 +398,7 @@ def generate_captions_project(
     exclude_terms: Sequence[str] | None = None,
     theme: str = "",
     theme_path: str = "",
+    channel_profile: str = "",
 ) -> CaptionGenerateResult:
     configure_clean_cli()
     if job_state_path is None and video_path is None:
@@ -457,6 +481,14 @@ def generate_captions_project(
             for item in selected_moments
         ]
 
+    if channel_profile:
+        _profile = load_channel_profile(
+            channel_profile, search_from=job_path.parent
+        )
+        if not theme:
+            theme = _profile.theme
+        if preset == "auto":
+            preset = _profile.caption_preset
     source_video = _resolve_path(job_path.parent, job.source_video)
     range_windows = [
         (item.start_sec, item.end_sec)
@@ -545,6 +577,16 @@ def generate_captions_project(
             audio_sample_rate,
             tail_linger_sec=float(tail_linger_sec),
         )
+    collision_shifts = 0
+    for _start, _end in _motion_bottom_windows(job, job_path):
+        for chunk in chunks:
+            if (
+                not chunk.avoid_bottom_overlap
+                and chunk.start_sec < _end
+                and chunk.end_sec > _start
+            ):
+                chunk.avoid_bottom_overlap = True
+                collision_shifts += 1
     range_presets = _range_presets(computed_ranges, selected_moments)
     source_stem = Path(job.source_video).stem
     stage_path: Path | None = None
@@ -600,6 +642,7 @@ def generate_captions_project(
         selected_moments=selected_moments,
         range_presets=range_presets,
         reused_cut_alignments=reused_cut_alignments,
+        collision_shifts=int(collision_shifts),
         chunks=chunks,
         dialogue_count=total_dialogues,
     )
@@ -659,6 +702,7 @@ def generate_captions_project(
             alignment.get("aligned_sentences", 0)
         ),
         reused_cut_alignments=reused_cut_alignments,
+        collision_shifts=int(collision_shifts),
         reuse_reason=str(alignment.get("reuse_reason", "")),
         effective_tail_linger_sec=float(effective_tail_linger_sec),
         tail_linger_note=tail_linger_notes[0] if tail_linger_notes else "",

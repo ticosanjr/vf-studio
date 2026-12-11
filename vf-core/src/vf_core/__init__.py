@@ -1,7 +1,8 @@
 """vf-core: shared media, transcript and review primitives."""
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
+from .contracts import KdenliveGuide
 from .env import (
     configure_clean_cli,
     load_workspace_env,
@@ -27,6 +28,11 @@ from .kdenlive import (
     validate_kdenlive_file,
 )
 from .melt import render_kdenlive_mp4
+from .profiles import (
+    ChannelProfile,
+    list_channel_profiles,
+    load_channel_profile,
+)
 from .progress import TaskProgress, compute_task_timeout
 from .qa_sheet import generate_qa_contact_sheet
 from .review import build_review_html, build_transcript_check_html
@@ -42,12 +48,18 @@ from .validator import validate_final_project
 from .workspace import (
     SearchCache,
     build_project_dashboard_html,
+    build_youtube_upload_md,
     clean_project_cache,
     write_text_atomic,
 )
 
 __all__ = [
     "__version__",
+    "load_channel_profile",
+    "list_channel_profiles",
+    "build_youtube_upload_md",
+    "KdenliveGuide",
+    "ChannelProfile",
     "fold_text",
     "write_text_atomic",
     "register_mcp_package",

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from pathlib import Path
 
+import numpy as np
+from vf_core.audio import read_wav_mono_float32
 from vf_core.contracts import EditedTranscript
 
 
@@ -53,6 +56,42 @@ def _merge_relative_intervals(
     return merged
 
 
+def analyze_sfx_envelope(wav_path: Path) -> tuple[float, float]:
+    """Return (leading_silence_sec, peak_offset_after_trim_sec).
+
+    RMS 10 ms bins over the mono signal; silence floor is the 10th
+    percentile + 8 dB. Silent input (peak <= -70 dBFS) returns
+    ``(0.0, 0.0)``. Peak offset is measured from the trim point
+    ``max(0, leading - 0.015)``.
+    """
+    try:
+        audio, sample_rate = read_wav_mono_float32(wav_path)
+    except Exception:  # noqa: BLE001 - envelope is best-effort
+        return 0.0, 0.0
+    audio = np.asarray(audio, dtype=np.float64).reshape(-1)
+    if audio.size == 0 or sample_rate <= 0:
+        return 0.0, 0.0
+    bin_len = max(1, int(round(sample_rate * 0.010)))
+    usable = (audio.size // bin_len) * bin_len
+    if usable <= 0:
+        return 0.0, 0.0
+    frames = audio[:usable].reshape(-1, bin_len)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    db = np.maximum(20.0 * np.log10(np.maximum(rms, 1e-9)), -120.0)
+    if float(db.max()) <= -70.0:
+        return 0.0, 0.0
+    floor_db = float(np.percentile(db, 10))
+    threshold_db = floor_db + 8.0
+    bin_sec = bin_len / float(sample_rate)
+    active = [i for i, value in enumerate(db) if value > threshold_db]
+    if not active:
+        return 0.0, 0.0
+    leading = active[0] * bin_sec
+    peak_bin = int(np.argmax(db))
+    trim_start = max(0.0, leading - 0.015)
+    peak_offset = max(0.0, peak_bin * bin_sec - trim_start)
+    return round(float(leading), 6), round(float(peak_offset), 6)
+
 def build_ducking_keyframes(
     clip_timeline_start_sec: float,
     clip_duration_sec: float,
@@ -64,6 +103,8 @@ def build_ducking_keyframes(
     duck_gain_db: float = -30.0,
     ramp_down_sec: float = 0.18,
     ramp_up_sec: float = 0.45,
+    ducking_mode: str = "standard",
+    breath_points_sec: Sequence[float] = (),
 ) -> list[dict[str, object]]:
     """Build strictly increasing MLT volume keyframes for one clip."""
     if fps_num <= 0 or fps_den <= 0:
@@ -115,6 +156,19 @@ def build_ducking_keyframes(
             up_end = min(up_end, clip_duration_sec)
             if up_end > end:
                 add(up_end, base_gain_db)
+
+    if ducking_mode == "tight_adaptive":
+        elevated = min(float(base_gain_db), float(duck_gain_db) + 4.5)
+        for breath in breath_points_sec:
+            rel = float(breath) - clip_timeline_start_sec
+            if not (0.0 <= rel < clip_duration_sec):
+                continue
+            for iv_start, iv_end in intervals:
+                if iv_start <= rel < iv_end:
+                    add(rel, elevated)
+                    if rel + 0.8 <= iv_end:
+                        add(rel + 0.8, duck_gain_db)
+                    break
 
     keyframes: list[dict[str, object]] = []
     for moment, db in sorted(points, key=lambda item: item[0]):
@@ -178,4 +232,50 @@ def build_looped_music_segments(
         segments.append((cursor, segment_end, fade_in, fade_out))
         cursor = segment_end
         index += 1
+    return segments
+
+
+def build_playlist_music_segments(
+    track_durations_sec: Sequence[float],
+    total_start_sec: float,
+    total_end_sec: float,
+    *,
+    crossfade_sec: float = 2.0,
+    fps_num: int | None = None,
+    fps_den: int | None = None,
+) -> list[tuple[int, float, float, float, float]]:
+    """Alternate >=2 tracks across a window with crossfade joints.
+
+    Returns ``(track_index, seg_start, seg_end, fade_in, fade_out)``
+    tuples: strictly sequential, non-overlapping; the joint between
+    tracks gets ``crossfade_sec / 2`` fade-out + fade-in. Within a
+    track span the audio loops at its (frame-floored) duration.
+    """
+    durations = [max(0.21, float(d)) for d in track_durations_sec]
+    if not durations or total_end_sec <= total_start_sec:
+        return []
+    total = total_end_sec - total_start_sec
+    span = total / len(durations)
+    half_fade = max(0.0, float(crossfade_sec)) / 2.0
+    segments: list[tuple[int, float, float, float, float]] = []
+    for track_index, duration in enumerate(durations):
+        span_start = total_start_sec + track_index * span
+        span_end = total_end_sec if track_index == len(durations) - 1 else span_start + span
+        effective = duration
+        if fps_num and fps_den and fps_num > 0 and fps_den > 0:
+            fps = fps_num / fps_den
+            effective = max(0.2, math.floor(duration * fps) / fps)
+        cursor = span_start
+        while cursor < span_end - 1e-9:
+            seg_end = min(span_end, cursor + effective)
+            fade_in = half_fade if (
+                track_index > 0 and cursor == span_start
+            ) else 0.0
+            fade_out = half_fade if (
+                track_index < len(durations) - 1 and seg_end >= span_end
+            ) else 0.0
+            segments.append(
+                (track_index, cursor, seg_end, fade_in, fade_out)
+            )
+            cursor = seg_end
     return segments

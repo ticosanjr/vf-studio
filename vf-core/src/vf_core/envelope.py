@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .contracts import (
     AssetEntry,
     JobState,
+    KdenliveGuide,
     StageManifest,
     read_json_model,
     write_json_atomic,
@@ -728,6 +729,8 @@ def _apply_v1_camera_fx(
         return v1_track
     accepted.sort(key=lambda item: item[0])
 
+    fps_value = profile.fps_num / max(1, profile.fps_den)
+    min_sliver_frames = max(12, int(round(0.20 * fps_value)))
     new_clips: list[KdenliveClipItem] = []
     ordered = sorted(
         v1_track.clips, key=lambda clip: clip.timeline_in_frame
@@ -735,9 +738,22 @@ def _apply_v1_camera_fx(
     for clip in ordered:
         clip_start = clip.timeline_in_frame
         clip_end = clip_start + clip.duration_frames
+        # Snap fx edges that would leave < min_sliver orphan frames
+        # on either side of this clip into the clip edges.
+        clip_windows: list[tuple[int, int, int, list[dict[str, Any]]]] = []
+        for fx_start, fx_end, kfs in accepted:
+            if fx_end <= clip_start or fx_start >= clip_end:
+                continue
+            adj_start = fx_start
+            adj_end = fx_end
+            if fx_start - clip_start < min_sliver_frames:
+                adj_start = clip_start
+            if clip_end - fx_end < min_sliver_frames:
+                adj_end = clip_end
+            clip_windows.append((adj_start, adj_end, fx_start, kfs))
         boundaries = {clip_start, clip_end}
-        for fx_start, fx_end, _kfs in accepted:
-            for boundary in (fx_start, fx_end):
+        for adj_start, adj_end, _orig, _kfs in clip_windows:
+            for boundary in (adj_start, adj_end):
                 if clip_start < boundary < clip_end:
                     boundaries.add(boundary)
         ordered_bounds = sorted(boundaries)
@@ -749,7 +765,7 @@ def _apply_v1_camera_fx(
             fx = next(
                 (
                     item
-                    for item in accepted
+                    for item in clip_windows
                     if item[0] <= seg_start and seg_end <= item[1]
                 ),
                 None,
@@ -763,10 +779,10 @@ def _apply_v1_camera_fx(
             }
             if clear_group_key:
                 update["av_group_key"] = ""
-            if fx is not None and fx[2]:
+            if fx is not None and fx[3]:
                 update["transform_keyframes"] = (
                     _fx_segment_keyframes(
-                        fx[0], fx[2], seg_start, seg_end
+                        fx[2], fx[3], seg_start, seg_end
                     )
                 )
             elif clip.transform_keyframes:
@@ -787,6 +803,44 @@ def _video_z_band(z_hint: int) -> str:
         return "V3"
     return "V4"
 
+
+def _envelope_guides(
+    video_entries: Sequence[tuple[str, AssetEntry]],
+    camera_fx_items: Sequence[Any],
+    profile: KdenliveProfile,
+    *,
+    max_guides: int = 80,
+) -> list[KdenliveGuide]:
+    """Native guides from manifests, capped prioritizing motion."""
+    typed: list[tuple[int, int, str]] = []
+    typed.append((0, 0, "00:00 Início"))
+    for stage, entry in video_entries:
+        if not entry.approved:
+            continue
+        pos = _frame_at(float(entry.start_sec), profile)
+        if stage == "broll":
+            typed.append((pos, 1, f"B-roll {entry.asset_id}"))
+        elif stage == "motion":
+            typed.append((pos, 2, f"Motion {entry.asset_id}"))
+    for raw in camera_fx_items:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            start_sec = float(raw.get("start_sec") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        effect = str(raw.get("effect") or "fx")
+        typed.append(
+            (_frame_at(start_sec, profile), 3, f"camera_fx {effect}")
+        )
+    priority = {0: 0, 2: 1, 3: 2, 1: 3}
+    ordered = sorted(typed, key=lambda item: (priority[item[1]], item[0]))
+    kept = ordered[:max_guides]
+    guides = [
+        KdenliveGuide(pos=pos, comment=comment, type=guide_type)
+        for pos, guide_type, comment in kept
+    ]
+    return sorted(guides, key=lambda guide: guide.pos)
 
 def compile_envelope_kdenlive(
     job_state_path: Path,
@@ -984,6 +1038,9 @@ def compile_envelope_kdenlive(
         tracks=tracks,
         subtitle_ass_path=subtitle_ass_path,
         sequence_name=sequence_name,
+        guides=_envelope_guides(
+            video_entries, camera_fx_items, base.profile
+        ),
     )
     return compile_kdenlive_project(
         spec,

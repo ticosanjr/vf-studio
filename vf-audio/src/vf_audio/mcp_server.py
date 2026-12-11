@@ -357,6 +357,7 @@ def audio_search_impl(
     providers: list[str] | None = None,
     allow_vocals: bool = False,
     use_cache: bool = True,
+    min_duration_sec: float = 60.0,
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid audio."""
     candidates, warnings = search_audio(
@@ -369,6 +370,7 @@ def audio_search_impl(
         allow_attribution=allow_attribution,
         providers=providers,
         allow_vocals=allow_vocals,
+        min_duration_sec=min_duration_sec,
         use_cache=use_cache,
     )
     return {
@@ -396,6 +398,7 @@ def audio_search(
     providers: list[str] | None = None,
     allow_vocals: bool = False,
     use_cache: bool = True,
+    min_duration_sec: float = 60.0,
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid audio."""
     return audio_search_impl(
@@ -409,6 +412,7 @@ def audio_search(
         providers=providers,
         allow_vocals=allow_vocals,
         use_cache=use_cache,
+        min_duration_sec=min_duration_sec,
     )
 
 
@@ -419,7 +423,11 @@ def audio_apply_impl(
     video_path: str = "",
     transcript_path: str = "",
     music: list[dict[str, Any]] | None = None,
+    music_tracks: list[dict[str, Any]] | None = None,
+    crossfade_sec: float = 2.0,
     sfx: list[dict[str, Any]] | None = None,
+    voice_polish: str = "clean",
+    ducking_mode: str = "tight_adaptive",
     normalize_dialogue: bool = True,
     dialogue_target_lufs: float = -16.0,
     dialogue_mode: Literal["auto", "track_gain", "normalized_wav"] = "auto",
@@ -440,7 +448,11 @@ def audio_apply_impl(
             Path(transcript_path) if transcript_path else None
         ),
         music=music or (),
+        music_tracks=music_tracks,
+        crossfade_sec=crossfade_sec,
         sfx=sfx or (),
+        voice_polish=voice_polish,  # type: ignore[arg-type]
+        ducking_mode=ducking_mode,  # type: ignore[arg-type]
         normalize_dialogue=normalize_dialogue,
         dialogue_target_lufs=dialogue_target_lufs,
         dialogue_mode=dialogue_mode,
@@ -458,7 +470,11 @@ def audio_apply(
     video_path: str = "",
     transcript_path: str = "",
     music: list[dict[str, Any]] | None = None,
+    music_tracks: list[dict[str, Any]] | None = None,
+    crossfade_sec: float = 2.0,
     sfx: list[dict[str, Any]] | None = None,
+    voice_polish: str = "clean",
+    ducking_mode: str = "tight_adaptive",
     normalize_dialogue: bool = True,
     dialogue_target_lufs: float = -16.0,
     dialogue_mode: Literal["auto", "track_gain", "normalized_wav"] = "auto",
@@ -473,7 +489,11 @@ def audio_apply(
         video_path=video_path,
         transcript_path=transcript_path,
         music=music,
+        music_tracks=music_tracks,
+        crossfade_sec=crossfade_sec,
         sfx=sfx,
+        voice_polish=voice_polish,
+        ducking_mode=ducking_mode,
         normalize_dialogue=normalize_dialogue,
         dialogue_target_lufs=dialogue_target_lufs,
         dialogue_mode=dialogue_mode,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -420,7 +421,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-audio-mcp.exe",
         "taskkill /f /im vf-shorts-mcp.exe",
         "taskkill /f /im vf-motion-mcp.exe",
-        "vf-studio v2.7.0",
+        "vf-studio v2.8.0",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -440,16 +441,16 @@ def test_unified_bats_and_wrappers_contract() -> None:
     assert "pause" in prepared
     assert "--profile" in preparer
     assert "PROFILE" in preparer
-    assert "vf-studio v2.7.0" in preparer
+    assert "vf-studio v2.8.0" in preparer
 
     for package, version, root_bat, root_prepare in (
-        ("vf-core", "v1.5.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-core", "v1.6.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-cut", "v4.4.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-captions", "v1.6.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-broll", "v1.6.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-audio", "v1.6.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-captions", "v1.7.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-broll", "v1.7.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-audio", "v1.7.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-shorts", "v1.4.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-motion", "v1.5.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-motion", "v1.6.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
     ):
         install_wrapper = (
             REPO_ROOT / package / f"instalar_{package.replace('-', '_')}.bat"
@@ -465,7 +466,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
-    assert "vf-studio v2.7.0" in preparer
+    assert "vf-studio v2.8.0" in preparer
 
 
 def test_register_recipes_preserve_custom_agents_and_commands(
@@ -787,6 +788,33 @@ def test_v24_root_organization_artifacts() -> None:
     assert recipe_text.index("clean-cache") > recipe_text.index(
         "shorts_create"
     )
+    # v2.8.0 consolidation guards.
+    for fragment in (
+        "voice_polish",
+        "tight_adaptive",
+        "variable_pacing",
+        "broll_apply_review",
+        "youtube-pack",
+        "channel_profile",
+        "align_peak",
+        "music_tracks",
+    ):
+        assert fragment in recipe_text, fragment
+    for recipe_name in (
+        "teste_completo.md",
+        "youtube.md",
+        "shorts.md",
+        "decupar.md",
+    ):
+        lowered = (
+            REPO_ROOT / "recipes" / recipe_name
+        ).read_text(encoding="utf-8").casefold()
+        assert not re.search(r"\bresolve\b", lowered), recipe_name
+        assert "premiere" not in lowered, recipe_name
+        assert "recut" not in lowered, recipe_name
+    assert (REPO_ROOT / "channels" / "bernardes_ai.json").is_file()
+    assert (REPO_ROOT / "channels" / "canal_principal.json").is_file()
+    assert (REPO_ROOT / "docs" / "CHANNELS.md").is_file()
 
 
 def test_studio_setup_write_config_preserves_bom_no_tmp(

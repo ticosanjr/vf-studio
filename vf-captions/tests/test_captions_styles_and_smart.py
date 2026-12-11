@@ -1217,3 +1217,89 @@ def test_ass_last_word_end_capped_by_word_plus_linger() -> None:
 
     assert _seconds(rows[-1][2]) == pytest.approx(1.14, abs=0.02)
     assert _seconds(rows[-1][2]) < 3.0
+
+
+def test_generate_motion_bottom_collision_shifts_captions(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import (
+        AssetEntry,
+        StageManifest,
+        read_json_model,
+        write_json_atomic,
+    )
+
+    transcript = _transcript_from_texts(_LONG_TEXTS)
+    job_path = _pipeline_case(tmp_path, transcript, name="job")
+    work = job_path.parent
+    manifests_dir = work / "manifests"
+    manifests_dir.mkdir(exist_ok=True)
+    motion_manifest = StageManifest(
+        stage="motion",
+        base_video=str(transcript.source_video),
+        assets=[
+            AssetEntry(
+                asset_id="lower_collide",
+                stage="motion",
+                kind="video",
+                path="/tmp/lower.webm",
+                start_sec=0.0,
+                end_sec=10.0,
+                duration_sec=10.0,
+                z_hint=20,
+                screen_zone="bottom",
+            )
+        ],
+        kdenlive_path="",
+        created_at_utc="2026-01-01T00:00:00Z",
+    )
+    motion_path = manifests_dir / "motion.json"
+    write_json_atomic(motion_path, motion_manifest)
+    job = read_json_model(job_path, JobState)
+    job = job.model_copy(
+        update={"manifests": {"motion": str(motion_path)}}
+    )
+    write_json_atomic(job_path, job)
+
+    result = generate_captions_project(
+        output_dir=tmp_path / "collision out",
+        job_state_path=job_path,
+        caption_mode="full",
+    )
+    assert result.collision_shifts >= 1
+    ass_text = Path(result.ass_path).read_text(encoding="utf-8")
+    assert "\\an8" in ass_text
+    plan = read_json_model(
+        Path(result.caption_plan_path), CaptionPlan
+    )
+    assert plan.collision_shifts == result.collision_shifts
+    assert any(
+        chunk.avoid_bottom_overlap for chunk in plan.chunks
+    )
+    assert all(
+        not chunk.avoid_bottom_overlap
+        for chunk in plan.chunks
+        if chunk.start_sec >= 10.0
+    )
+
+
+def test_generate_channel_profile_applies_theme_and_preset(
+    tmp_path: Path,
+) -> None:
+    from vf_core.themes import hex_to_ass_color, load_brand_theme
+
+    transcript = _transcript_from_texts(_LONG_TEXTS[:6])
+    job_path = _pipeline_case(tmp_path, transcript, name="job")
+    result = generate_captions_project(
+        output_dir=tmp_path / "profile out",
+        job_state_path=job_path,
+        caption_mode="full",
+        channel_profile="bernardes_ai",
+    )
+    assert "editorial_gold" in result.preset_used
+    expected_color = hex_to_ass_color(
+        load_brand_theme("bernardes_ai").caption_active_hex
+    )
+    ass_text = Path(result.ass_path).read_text(encoding="utf-8")
+    assert expected_color in ass_text
+    assert result.collision_shifts == 0

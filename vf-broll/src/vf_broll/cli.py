@@ -13,6 +13,7 @@ configure_clean_cli()
 
 from .mcp_server import (  # noqa: E402
     broll_apply_impl,
+    broll_apply_review_impl,
     broll_cleanup_unused_impl,
     broll_health_impl,
     broll_render_impl,
@@ -60,6 +61,24 @@ def main(argv: list[str] | None = None) -> int:
     )
     slots_parser.add_argument(
         "--pre-roll", type=float, default=0.75, dest="pre_roll_sec"
+    )
+    slots_parser.add_argument(
+        "--variable-pacing",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        dest="variable_pacing",
+    )
+    slots_parser.add_argument(
+        "--min-slot-duration",
+        type=float,
+        default=2.5,
+        dest="min_slot_duration_sec",
+    )
+    slots_parser.add_argument(
+        "--max-slot-duration",
+        type=float,
+        default=5.5,
+        dest="max_slot_duration_sec",
     )
 
     search_parser = subparsers.add_parser("search")
@@ -129,6 +148,16 @@ def main(argv: list[str] | None = None) -> int:
         default="auto",
     )
 
+    review_parser = subparsers.add_parser("apply-review")
+    review_parser.add_argument("--job-state", required=True)
+    review_parser.add_argument("--overrides", required=True)
+    review_parser.add_argument("--output-dir", required=True)
+    review_parser.add_argument(
+        "--no-compile",
+        action="store_true",
+        dest="no_compile",
+    )
+
     cleanup_parser = subparsers.add_parser("cleanup-unused")
     cleanup_parser.add_argument("--output-dir", required=True)
 
@@ -147,6 +176,15 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    if args.command == "apply-review":
+        return _print(
+            broll_apply_review_impl(
+                job_state_path=args.job_state,
+                overrides_path=args.overrides,
+                output_dir=args.output_dir,
+                compile_kdenlive=not args.no_compile,
+            )
+        )
     if args.command == "cleanup-unused":
         return _print(
             broll_cleanup_unused_impl(output_dir=args.output_dir)
@@ -165,6 +203,9 @@ def main(argv: list[str] | None = None) -> int:
                 density_sec=args.density,
                 pair_video_and_image=args.pair_video_and_image,
                 pre_roll_sec=args.pre_roll_sec,
+                variable_pacing=args.variable_pacing,
+                min_slot_duration_sec=args.min_slot_duration_sec,
+                max_slot_duration_sec=args.max_slot_duration_sec,
             )
         )
     if args.command == "search":

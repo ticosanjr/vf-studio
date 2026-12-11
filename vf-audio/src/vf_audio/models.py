@@ -12,6 +12,8 @@ from pydantic import (
 )
 
 AudioKind = Literal["music", "sfx"]
+VoicePolishPreset = Literal["off", "clean", "broadcast"]
+DuckingMode = Literal["standard", "tight_adaptive"]
 SfxCategory = Literal[
     "whoosh",
     "riser",
@@ -128,6 +130,7 @@ class SfxPlacement(BaseModel):
         return self
     max_duration_sec: float = Field(default=2.5, gt=0.05, le=15.0)
     category: SfxCategory = "whoosh"
+    align_peak: bool = True
     gain_db: float = Field(default=-18.0, ge=-48.0, le=6.0)
     fade_in_sec: float = Field(default=0.01, ge=0.0, le=0.5)
     fade_out_sec: float = Field(default=0.08, ge=0.0, le=1.0)
@@ -184,3 +187,5 @@ class AudioApplyResult(BaseModel):
     dialogue_mode_used: str = ""
     dialogue_wav_path: str = ""
     warnings: list[str] = Field(default_factory=list)
+    voice_polish: VoicePolishPreset = "clean"
+    ducking_mode: DuckingMode = "tight_adaptive"

@@ -496,9 +496,23 @@ def motion_suggest_camera_fx_impl(
         video_path,
         transcript_path,
     )
+    base_timeline = None
+    if job_state_path:
+        try:
+            from .pipeline import _load_base_timeline as _load_base
+
+            _job = read_json_model(
+                Path(job_state_path).expanduser(), JobState
+            )
+            base_timeline = _load_base(
+                _job, Path(job_state_path).expanduser()
+            )
+        except Exception:  # noqa: BLE001 - snap is best-effort here
+            base_timeline = None
     suggestions = suggest_camera_fx(
         transcript,
         broll_manifest=broll_manifest,
+        base_timeline=base_timeline,
         max_effects=max_effects,
         min_gap_sec=min_gap_sec,
     )

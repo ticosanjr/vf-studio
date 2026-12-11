@@ -30,7 +30,8 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
    (`reason`, `mean_luma`, `frames_decoded`, `suggested_speaker_x_hint`).
 4. Para cada Short, rode `captions_generate(..., caption_mode="full",
    preset="opus_punch", align_words="auto"` e, opcionalmente,
-   `theme="bernardes_ai"`) sobre o `job_state_path`
+   `theme="bernardes_ai"` ou `channel_profile="bernardes_ai"`) sobre o
+   `job_state_path`
    daquele Short, atualizando cada `short_0X.kdenlive` **no lugar**
    (in-place) com legendas 9:16.
 

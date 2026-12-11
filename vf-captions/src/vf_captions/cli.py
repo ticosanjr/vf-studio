@@ -161,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     generate_parser.add_argument("--exclude-terms", default="")
     generate_parser.add_argument("--theme", default="")
     generate_parser.add_argument("--theme-path", default="")
+    generate_parser.add_argument("--channel-profile", default="")
     generate_parser.add_argument(
         "--text-corrections",
         default="",
@@ -277,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
                 ] if args.exclude_terms else None),
                 theme=args.theme,
                 theme_path=args.theme_path,
+        channel_profile=args.channel_profile,
                 style_rotation=[
                     item.strip()
                     for item in args.style_rotation.split(",")

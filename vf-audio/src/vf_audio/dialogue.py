@@ -334,6 +334,7 @@ def build_normalized_dialogue_wav(
     target_lufs: float = -16.0,
     true_peak_dbtp: float = -1.5,
     timeout_sec: float | None = None,
+    voice_polish: str = "clean",
 ) -> dict[str, Any]:
     """Stitch the full A1 audio in frame sync and normalize it.
 
@@ -478,8 +479,44 @@ def build_normalized_dialogue_wav(
                 timeout=_remaining(),
             )
             _remaining()
+            polish_source = stitched
+            polish_graphs = {
+                "clean": (
+                    "highpass=f=80,"
+                    "acompressor=threshold=-20dB:ratio=2.0:"
+                    "attack=12:release=120:makeup=1"
+                ),
+                "broadcast": (
+                    "highpass=f=85,afftdn=nf=-25,"
+                    "acompressor=threshold=-18dB:ratio=2.5:"
+                    "attack=10:release=110:makeup=2,"
+                    "alimiter=limit=-1.5dB"
+                ),
+            }
+            if voice_polish != "off":
+                if voice_polish not in polish_graphs:
+                    raise ValueError("invalid_voice_polish")
+                polished = work_dir / "polished.wav"
+                run_ffmpeg_safe(
+                    [
+                        ffmpeg,
+                        "-y",
+                        "-i",
+                        str(stitched),
+                        "-af",
+                        polish_graphs[voice_polish],
+                        "-c:a",
+                        "pcm_s16le",
+                        "-ar",
+                        "48000",
+                        str(polished),
+                    ],
+                    timeout=_remaining(),
+                    stage="vf_audio_voice_polish",
+                )
+                polish_source = polished
             normalize_loudness_2pass(
-                stitched,
+                polish_source,
                 temporary,
                 target_lufs=float(target_lufs),
                 true_peak_dbtp=float(true_peak_dbtp),
@@ -518,4 +555,5 @@ def build_normalized_dialogue_wav(
             else None
         ),
         "target_lufs": target_lufs,
+        "voice_polish": voice_polish,
     }

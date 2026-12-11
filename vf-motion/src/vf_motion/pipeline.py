@@ -45,6 +45,7 @@ from vf_core.kdenlive import KdenliveProfile
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.progress import TaskProgress
 from vf_core.review import build_review_html
+from vf_core.themes import load_brand_theme
 from vf_core.transcript import resolve_transcript
 
 from .camera_fx import build_camera_fx_keyframes
@@ -65,7 +66,7 @@ from .subject_matte import (
     matte_model_cached,
     render_foreground_alpha_webm_from_segments,
 )
-from .templates import render_template
+from .templates import render_template, resolve_screen_zone
 
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 _VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
@@ -221,6 +222,7 @@ def _render_graphic(
     theme: str = "default",
     theme_path: str = "",
     browser: Any = None,
+    bottom_safe_px: int = 72,
 ) -> tuple[Path, Any]:
     spec = MotionGraphicSpec(
         template=template,  # type: ignore[arg-type]
@@ -238,6 +240,7 @@ def _render_graphic(
         duration_sec=spec.duration_sec,
         theme=theme,
         theme_path=theme_path,
+        bottom_safe_px=int(bottom_safe_px),
     )
     try:
         return render_html_alpha_webm_isolated(
@@ -260,10 +263,159 @@ def _render_graphic(
         )
 
 
+def _effective_screen_zone(placement: MotionPlacement) -> str:
+    if placement.screen_zone:
+        return str(placement.screen_zone)
+    if placement.kind == "graphic":
+        return resolve_screen_zone(
+            placement.template or "", placement.params
+        )
+    if placement.kind == "web_scroll":
+        return "fullscreen"
+    return "center"
+
+
+def _caption_windows(
+    job: JobState,
+    job_path: Path,
+    output: Path,
+) -> list[tuple[float, float]]:
+    """Active caption windows from captions_plan.json (best-effort)."""
+    candidates = [
+        output / "captions_plan.json",
+        job_path.parent / "captions_plan.json",
+        _resolve_path(job_path.parent, job.project_dir or ".")
+        / "captions_plan.json",
+    ]
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            payload = json.loads(
+                candidate.read_text(encoding="utf-8-sig")
+            )
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        windows: list[tuple[float, float]] = []
+        for key in ("chunks", "selected_moments"):
+            items = payload.get(key)
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    start = float(item.get("start_sec") or 0.0)
+                    end = float(item.get("end_sec") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if end > start:
+                    windows.append((start, end))
+        if windows:
+            return windows
+    return []
+
+
+def _opacity_ramp_keyframes(
+    duration_frames: int,
+    profile: KdenliveProfile,
+) -> list[dict[str, Any]]:
+    """Soft 0.25 s fade-in/out opacity ramp for polished clips."""
+    fps = profile.fps_num / max(1, profile.fps_den)
+    total = max(1, int(duration_frames))
+    fade = min(
+        max(1, int(round(0.25 * fps))),
+        max(1, (total - 1) // 2),
+    )
+
+    def kf(offset: int, opacity: float) -> dict[str, Any]:
+        return {
+            "frame_offset": int(offset),
+            "x": 0,
+            "y": 0,
+            "width": int(profile.width),
+            "height": int(profile.height),
+            "opacity": float(opacity),
+            "rotation": 0.0,
+        }
+
+    by_offset: dict[int, dict[str, Any]] = {}
+    for entry in (
+        kf(0, 0.0),
+        kf(fade, 1.0),
+        kf(max(fade, total - 1 - fade), 1.0),
+        kf(total - 1, 0.0),
+    ):
+        by_offset[int(entry["frame_offset"])] = entry
+    return [by_offset[key] for key in sorted(by_offset)]
+
+
+def _polish_perspective_image(
+    source: Path,
+    dest: Path,
+    *,
+    accent_hex: str,
+) -> Path:
+    """Rounded-corner framed card with soft shadow on transparency."""
+    from PIL import ImageDraw, ImageFilter
+
+    with Image.open(source) as image:
+        rgba = image.convert("RGBA")
+        width, height = rgba.size
+        radius = max(8, int(min(width, height) * 0.04))
+        mask = Image.new("L", (width, height), 0)
+        draw = ImageDraw.Draw(mask)
+        draw.rounded_rectangle(
+            [0, 0, width - 1, height - 1], radius=radius, fill=255
+        )
+        rounded = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        rounded.paste(rgba, (0, 0), mask)
+        accent = (
+            int(accent_hex[1:3], 16),
+            int(accent_hex[3:5], 16),
+            int(accent_hex[5:7], 16),
+            255,
+        ) if accent_hex.startswith("#") and len(accent_hex) == 7 else (
+            255, 214, 10, 255,
+        )
+        border_w = max(3, int(min(width, height) * 0.008))
+        border_draw = ImageDraw.Draw(rounded)
+        border_draw.rounded_rectangle(
+            [
+                border_w // 2,
+                border_w // 2,
+                width - 1 - border_w // 2,
+                height - 1 - border_w // 2,
+            ],
+            radius=radius,
+            outline=accent,
+            width=border_w,
+        )
+        pad = max(12, int(min(width, height) * 0.03))
+        shadow_alpha = mask.point(lambda value: int(value * 0.45))
+        shadow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        shadow.paste(
+            Image.new("RGBA", (width, height), (0, 0, 0, 110)),
+            (0, 0),
+            shadow_alpha,
+        )
+        shadow = shadow.filter(ImageFilter.GaussianBlur(8))
+        canvas = Image.new(
+            "RGBA", (width + 2 * pad, height + 2 * pad), (0, 0, 0, 0)
+        )
+        canvas.paste(shadow, (pad + 10, pad + 14), shadow)
+        canvas.paste(rounded, (pad, pad), rounded)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(dest, format="PNG")
+    return dest
+
 def _html_render_jobs(
     resolved: Sequence[tuple[MotionPlacement, Path | None]],
     uids: Sequence[str],
     assets_dir: Path,
+    bottom_safe_by_index: dict[int, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Independent HTML renders (graphic + text_behind signs)."""
     jobs: list[dict[str, Any]] = []
@@ -286,6 +438,9 @@ def _html_render_jobs(
                     "dest": assets_dir / f"{uid}.webm",
                     "theme": placement.theme,
                     "theme_path": placement.theme_path,
+                    "bottom_safe_px": (bottom_safe_by_index or {}).get(
+                        index, 72
+                    ),
                 }
             )
         elif placement.kind == "text_behind":
@@ -302,6 +457,9 @@ def _html_render_jobs(
                     "dest": assets_dir / f"{uid}_sign.webm",
                     "theme": placement.theme,
                     "theme_path": placement.theme_path,
+                    "bottom_safe_px": (bottom_safe_by_index or {}).get(
+                        index, 72
+                    ),
                 }
             )
     return jobs
@@ -601,7 +759,24 @@ def apply_motion_project(
             browser_session = MotionBrowserSession()
             browser_session.__enter__()
             shared_browser = browser_session.browser
-        html_jobs = _html_render_jobs(resolved, uids, assets_dir)
+        caption_windows = _caption_windows(job, job_path, output)
+        bottom_safe_by_index: dict[int, int] = {}
+        caption_collisions_avoided = 0
+        for _idx, (_placement, _local) in enumerate(resolved):
+            if _placement.kind != "graphic":
+                continue
+            if _effective_screen_zone(_placement) != "bottom":
+                continue
+            if any(
+                float(_placement.start_sec) < c_end
+                and float(_placement.end_sec) > c_start
+                for c_start, c_end in caption_windows
+            ):
+                bottom_safe_by_index[_idx] = 210
+                caption_collisions_avoided += 1
+        html_jobs = _html_render_jobs(
+            resolved, uids, assets_dir, bottom_safe_by_index
+        )
         if len(html_jobs) >= 2:
 
             def _run_html_job(job: dict[str, Any]) -> Any:
@@ -616,6 +791,7 @@ def apply_motion_project(
                     theme=job["theme"],
                     theme_path=job["theme_path"],
                     browser=None,
+                    bottom_safe_px=int(job.get("bottom_safe_px", 72)),
                 )
 
             with ThreadPoolExecutor(max_workers=2) as executor:
@@ -672,6 +848,9 @@ def apply_motion_project(
                         theme=placement.theme,
                         theme_path=placement.theme_path,
                         browser=shared_browser,
+                        bottom_safe_px=bottom_safe_by_index.get(
+                            item_index, 72
+                        ),
                     )
                 entries.append(
                     AssetEntry(
@@ -689,10 +868,16 @@ def apply_motion_project(
                         license_version=placement.license_version,
                         source_url=_clean_source_url(placement.source_url),
                         approved=placement.approved,
+                        screen_zone=_effective_screen_zone(placement),
                         meta={
                             **_video_entry_meta(probe, profile),
                             "has_alpha": probe_webm_has_alpha(dest),
                             "template": placement.template,
+                            **(
+                                {"caption_collision_avoided": True}
+                                if item_index in bottom_safe_by_index
+                                else {}
+                            ),
                         },
                     )
                 )
@@ -761,6 +946,17 @@ def apply_motion_project(
                         width, height = _image_size(asset_path)
                         blur_bg = True
                     kind: Literal["image", "video"] = "image"
+                    if placement.polish:
+                        _accent = load_brand_theme(
+                            placement.theme or "default",
+                            theme_path=placement.theme_path or None,
+                        ).accent_color
+                        asset_path = _polish_perspective_image(
+                            asset_path,
+                            assets_dir / f"{uid}_polished.png",
+                            accent_hex=_accent,
+                        )
+                        width, height = _image_size(asset_path)
                     meta: dict[str, Any] = {
                         "width": width,
                         "height": height,
@@ -769,6 +965,14 @@ def apply_motion_project(
                         ),
                         "corners": corners.model_dump(mode="json"),
                         "blur_bg": blur_bg,
+                        "transform_keyframes": (
+                            _opacity_ramp_keyframes(
+                                _frame_at(duration, profile), profile
+                            )
+                            if placement.polish
+                            else []
+                        ),
+                        "polished": bool(placement.polish),
                     }
                     review_kind: Literal["video", "image"] = "image"
                 elif suffix in _VIDEO_EXTENSIONS:
@@ -803,6 +1007,18 @@ def apply_motion_project(
                         "corners": corners.model_dump(mode="json"),
                         "blur_bg": blur_bg,
                         "source_in_frame": source_in_frame,
+                        **(
+                            {
+                                "transform_keyframes": (
+                                    _opacity_ramp_keyframes(
+                                        _frame_at(duration, profile),
+                                        profile,
+                                    )
+                                )
+                            }
+                            if placement.polish
+                            else {}
+                        ),
                     }
                 else:
                     raise ValueError("invalid_motion_media")
@@ -822,6 +1038,7 @@ def apply_motion_project(
                         license_version=eff_license_version,
                         source_url=_clean_source_url(eff_source_url),
                         approved=placement.approved,
+                        screen_zone=_effective_screen_zone(placement),
                         meta=meta,
                     )
                 )
@@ -869,6 +1086,7 @@ def apply_motion_project(
                         license_version=placement.license_version,
                         source_url=_clean_source_url(placement.url),
                         approved=placement.approved,
+                        screen_zone=_effective_screen_zone(placement),
                         meta={
                             **_video_entry_meta(scroll_probe, profile),
                             "has_alpha": probe_webm_has_alpha(scroll_dest),
@@ -1044,6 +1262,7 @@ def apply_motion_project(
                             "template": "kinetic_title",
                             "text_behind": True,
                         },
+                        screen_zone=_effective_screen_zone(placement),
                     )
                 )
                 if presenter_probe is not None:
@@ -1180,6 +1399,7 @@ def apply_motion_project(
         warnings=warnings,
         status="completed",
         items_status=list(items_status),
+        caption_collisions_avoided=int(caption_collisions_avoided),
     )
     write_json_atomic(output / "motion_apply_result.json", result)
     return result

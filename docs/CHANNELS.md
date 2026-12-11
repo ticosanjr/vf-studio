@@ -1,0 +1,60 @@
+# Perfis de canal (`ChannelProfile`)
+
+Um `ChannelProfile` reúne os defaults editoriais de um canal:
+tema visual, preset/modo de legendas, polimento de voz, ducking,
+durações mínimas de música/B-roll, hint de posição do apresentador,
+pastas locais de mídia e glossário padrão.
+
+## Uso
+
+```python
+from vf_core import load_channel_profile
+
+profile = load_channel_profile("bernardes_ai")
+# profile.theme -> "bernardes_ai"
+# profile.caption_preset -> "editorial_gold"
+# profile.voice_polish -> "broadcast"
+```
+
+```bash
+uv run vf-core profiles   # lista os perfis embutidos
+```
+
+## Precedência de carregamento
+
+`load_channel_profile(name, profile_path=None, search_from=None)`:
+
+1. `profile_path` explícito;
+2. `<search_from>/channel_profile.json` (perfil do projeto);
+3. `<raiz>/channels/<name>.json` (desta pasta);
+4. preset embutido (`default`, `bernardes_ai`, `canal_principal`).
+
+Nome desconhecido levanta `ValueError("unknown_channel_profile")`.
+`broll_min_duration_sec > broll_max_duration_sec` levanta
+`ValueError("invalid_broll_duration_bounds")`.
+
+## Campos
+
+| Campo | Default | Significado |
+| --- | --- | --- |
+| `theme` | `"default"` | `BrandTheme` do canal |
+| `caption_preset` | `"yt_bold_karaoke"` | preset base de legendas |
+| `caption_mode` | `"smart"` | modo de legendas |
+| `voice_polish` | `"clean"` | `"off"`, `"clean"` ou `"broadcast"` |
+| `ducking_mode` | `"tight_adaptive"` | `"standard"` ou `"tight_adaptive"` |
+| `music_min_duration_sec` | `60.0` | duração mínima preferida da cama |
+| `broll_min/max_duration_sec` | `2.5` / `5.5` | pacing do B-roll |
+| `speaker_x_hint` | `None` | posição inicial do apresentador (Shorts) |
+| `local_music_dir` / `local_sfx_dir` | `""` | pastas locais curadas |
+| `default_glossary` | `[]` | glossário padrão do `vf-cut` |
+
+## Perfis prontos
+
+- `channels/bernardes_ai.json` — tema `bernardes_ai`, preset
+  `editorial_gold`, voz `broadcast`.
+- `channels/canal_principal.json` — tema `canal_principal`,
+  preset `opus_punch`, voz `clean`, glossário inicial.
+
+Os JSONs são espelhos dos presets embutidos em
+`vf_core.profiles` (paridade verificada por teste) e podem ser
+copiados para `channel_profile.json` na pasta do projeto.

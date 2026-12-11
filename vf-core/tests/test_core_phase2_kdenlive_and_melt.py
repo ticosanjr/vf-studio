@@ -1653,3 +1653,183 @@ def test_clip_exceeds_asset_duration_rich_message(
     assert "source_in=90" in message
     assert "duration=60" in message
     assert "asset_duration=100" in message
+
+
+def test_kdenlive_guides_serialized_and_validated(
+    tmp_path: Path,
+) -> None:
+    import json as _json
+    import xml.etree.ElementTree as ET
+
+    from vf_core.contracts import KdenliveGuide
+
+    source = _write_bytes(tmp_path / "guides.mp4")
+    spec = KdenliveProjectSpec(
+        profile=_profile(1280, 720, 30),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(source),
+                kind="video",
+                duration_frames=120,
+                width=1280,
+                height=720,
+                fps_num=30,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(
+                name="A1",
+                kind="audio",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="source",
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=120,
+                    )
+                ],
+            ),
+            KdenliveTrackSpec(
+                name="V1",
+                kind="video",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="source",
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=120,
+                    )
+                ],
+            ),
+        ],
+        guides=[
+            KdenliveGuide(pos=60, comment="Motion m1", type=2),
+            KdenliveGuide(pos=0, comment="00:00 Início", type=0),
+            KdenliveGuide(pos=60, comment="Motion m1", type=2),
+            KdenliveGuide(pos=30, comment="B-roll b1", type=1),
+        ],
+    )
+    project = tmp_path / "guides.kdenlive"
+    compile_kdenlive_project(spec, project)
+    root = ET.parse(project).getroot()
+    guide_prop = root.find(
+        ".//property[@name='kdenlive:sequenceproperties.guides']"
+    )
+    assert guide_prop is not None
+    guides = _json.loads(guide_prop.text or "[]")
+    assert guides == [
+        {"pos": 0, "comment": "00:00 Início", "type": 0},
+        {"pos": 30, "comment": "B-roll b1", "type": 1},
+        {"pos": 60, "comment": "Motion m1", "type": 2},
+    ]
+    report = validate_kdenlive_file(project)
+    assert report["ok"] is True
+
+
+def test_fade_to_black_real_melt_last_frame(tmp_path: Path) -> None:
+    if find_melt() is None:
+        pytest.skip("melt not available")
+    ffmpeg = find_ffmpeg()
+    blue = _make_real_mp4(tmp_path / "blue.mp4")
+    green = tmp_path / "green.mp4"
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=green:s=1280x720:d=4:r=30",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            str(green),
+        ],
+        timeout=120.0,
+        stage="fade_test_green",
+    )
+    profile = _profile(1280, 720, 30)
+    spec = KdenliveProjectSpec(
+        profile=profile,
+        assets=[
+            KdenliveAsset(
+                asset_id="base",
+                path=str(blue),
+                kind="video",
+                duration_frames=120,
+                width=1280,
+                height=720,
+                fps_num=30,
+                fps_den=1,
+            ),
+            KdenliveAsset(
+                asset_id="top",
+                path=str(green),
+                kind="video",
+                duration_frames=120,
+                width=1280,
+                height=720,
+                fps_num=30,
+                fps_den=1,
+            ),
+        ],
+        tracks=[
+            KdenliveTrackSpec(
+                name="A1",
+                kind="audio",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="base",
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=120,
+                    )
+                ],
+            ),
+            KdenliveTrackSpec(
+                name="V1",
+                kind="video",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="base",
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=120,
+                    )
+                ],
+            ),
+            KdenliveTrackSpec(
+                name="V2",
+                kind="video",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="top",
+                        timeline_in_frame=30,
+                        source_in_frame=0,
+                        duration_frames=60,
+                        video_fade_out_frames=15,
+                    )
+                ],
+            ),
+        ],
+    )
+    project = tmp_path / "fade.kdenlive"
+    compile_kdenlive_project(spec, project)
+    output = tmp_path / "fade.mp4"
+    result = render_kdenlive_mp4(
+        project, output, mode="preview", use_nvenc=False
+    )
+    assert Path(result.output_path).is_file()
+    solid = _extract_rgb(output, 1.2, tmp_path)
+    last = _extract_rgb(output, 2.97, tmp_path)
+    solid_center = solid[360, 640].astype(int)
+    last_center = last[360, 640].astype(int)
+    # Solid top clip dominates mid-window (green >> blue)...
+    assert solid_center[1] > solid_center[2] + 30
+    # ...and by the last faded frame V1 (blue) is back.
+    assert last_center[2] > last_center[1] + 20

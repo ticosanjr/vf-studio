@@ -1780,3 +1780,100 @@ def test_apply_overrides_candidate_swap(tmp_path: Path) -> None:
     assert asset.provider == "pexels"
     assert asset.source_url == "https://example.test/dois"
     assert asset.path.endswith(".mkv")
+
+
+def test_slide_in_zero_fade_from_black(tmp_path: Path) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    clip = _make_video(
+        tmp_path / "slide.mp4",
+        seconds=4.0,
+        color="red",
+    )
+    job_path = _job_fixture(tmp_path, video, duration_sec=6.0)
+    result = apply_broll_project(
+        output_dir=tmp_path / "slide out",
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="slide1",
+                local_path=str(clip),
+                kind="video",
+                start_sec=0.5,
+                end_sec=3.5,
+                motion="slide_in_right",
+                fit_mode="cover",
+                fade_in_sec=0.5,
+                fade_out_sec=0.5,
+            )
+        ],
+    )
+    document = Path(result.kdenlive_path).read_text(encoding="utf-8")
+    assert "fade_from_black" not in document
+    assert "fade_to_black" in document
+    assert "qtblend" in document
+
+
+def test_apply_broll_review_overrides_one_step(
+    tmp_path: Path,
+) -> None:
+    from vf_broll.pipeline import apply_broll_review_overrides
+
+    base_video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    job_path = _job_fixture(tmp_path, base_video, duration_sec=6.0)
+    output = tmp_path / "review step out"
+    _catalog_fixture(tmp_path, output)
+    first = apply_broll_project(
+        output_dir=output,
+        job_state_path=job_path,
+        placements=[
+            {
+                "candidate_id": "cand-1",
+                "kind": "video",
+                "start_sec": 0.5,
+                "end_sec": 2.0,
+            }
+        ],
+    )
+    overrides = tmp_path / "review_overrides.json"
+    overrides.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "items": [
+                    {
+                        "asset_id": "cand-1",
+                        "slot_index": 0,
+                        "start_sec": 0.5,
+                        "end_sec": 2.0,
+                        "approved": True,
+                        "motion": "static",
+                        "candidate_id": "cand-2",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    outcome = apply_broll_review_overrides(
+        Path(first.job_state_path), overrides, output
+    )
+    assert outcome["ok"] is True
+    assert outcome["validation_ok"] is True
+    assert outcome["applied_count"] == 1
+    assert Path(outcome["kdenlive_path"]).is_file()
+    assert Path(outcome["credits_path"]).is_file()
+    assert Path(outcome["dashboard_path"]).is_file()
+    manifest = read_json_model(
+        Path(first.manifest_path), StageManifest
+    )
+    assert manifest.assets[0].creator == "Grace Hopper"
+    credits = Path(outcome["credits_path"]).read_text(encoding="utf-8")
+    assert "Grace Hopper" in credits

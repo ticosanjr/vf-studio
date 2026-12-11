@@ -2,15 +2,18 @@
 
 Workspace único das ferramentas de edição VF:
 
+Foco exclusivo em **Kdenlive** (projetos `.kdenlive` cumulativos,
+sem exportadores para outros editores):
+
 | Componente | Versão | Papel |
 | --- | --- | --- |
-| [`vf-core`](vf-core/README.md) | 1.4.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
-| [`vf-cut`](vf-cut/README.md) | 4.4.1 | Motor standalone de decupagem com MCP, planner e export NLE/Recut |
-| [`vf-captions`](vf-captions/README.md) | 1.5.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
-| [`vf-broll`](vf-broll/README.md) | 1.5.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
-| [`vf-audio`](vf-audio/README.md) | 1.5.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
-| [`vf-shorts`](vf-shorts/README.md) | 1.3.0 | Shorts 9:16 com face tracking, full-face e split-screen |
-| [`vf-motion`](vf-motion/README.md) | 1.4.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
+| [`vf-core`](vf-core/README.md) | 1.6.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
+| [`vf-cut`](vf-cut/README.md) | 4.4.1 | Motor standalone de decupagem com MCP, planner e export Kdenlive-first |
+| [`vf-captions`](vf-captions/README.md) | 1.7.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
+| [`vf-broll`](vf-broll/README.md) | 1.7.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
+| [`vf-audio`](vf-audio/README.md) | 1.7.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
+| [`vf-shorts`](vf-shorts/README.md) | 1.4.0 | Shorts 9:16 com face tracking, full-face e split-screen |
+| [`vf-motion`](vf-motion/README.md) | 1.6.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
 
 ## Origem
 
@@ -43,6 +46,26 @@ vf-studio/
 ├── .env.example                    # modelo de chaves gratuitas opcionais
 └── releases/                       # uma pasta por versão, no máximo 3
 ```
+
+## Novidades v2.8.0
+
+- **100% Kdenlive-first**: micro-clipes `< 12` frames eliminados na
+  `V1`, guias nativos do Kdenlive gerados dos manifestos e
+  `fade_to_black` provado no melt; foco exclusivo em Kdenlive.
+- **Canais**: `ChannelProfile` (`bernardes_ai`, `canal_principal`)
+  com `channels/*.json` e `docs/CHANNELS.md`, atalho
+  `channel_profile` no captions e `vf-core youtube-pack` gerando
+  o `YOUTUBE_UPLOAD.md` (capítulos + créditos).
+- **B-roll editorial**: pacing variável de 2.5–5.5 s na
+  `anchor_word`, zero fade duplo em `slide_in_*` e
+  `vf-broll apply-review` em 1 passo.
+- **Áudio de canal**: `voice_polish` (`clean`/`broadcast`) na A1,
+  SFX com pico alinhado ao corte, playlist multi-trilha com
+  crossfade e ducking `tight_adaptive`.
+- **Anticolisão bidirecional**: motion eleva overlays inferiores
+  (`--vf-bottom-safe`) e legendas sobem para `\an8` quando há
+  gráfico em `screen_zone="bottom"`; `perspective_25d` polido e
+  `camera_fx` com snap nos cortes da `V1`.
 
 ## Novidades v2.7.0
 
@@ -248,8 +271,8 @@ são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe o bundle único `vf-studio-v2.7.0-windows.zip` em
-   [`releases/v2.7.0/`](releases/v2.7.0/) e extraia.
+1. Baixe o bundle único `vf-studio-v2.8.0-windows.zip` em
+   [`releases/v2.8.0/`](releases/v2.8.0/) e extraia.
 2. Execute **`instalar_vf_studio.bat`** uma única vez.
    Ele instala `vf-core[asr]`, `vf-cut[align]`, `vf-captions[asr,align]`,
    `vf-broll`, `vf-audio`, `vf-shorts` e `vf-motion[matte]`, valida
@@ -309,14 +332,16 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v2.7.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.7.0):
-**vf-studio v2.7.0 — Otimização sem funcionalidades novas:
-thread-safety, paralelismo limitado e fim dos gargalos N+1**, com
-`vf-core` 1.5.0, `vf-cut` 4.4.1, `vf-captions` 1.6.0,
-`vf-broll` 1.6.0, `vf-audio` 1.6.0, `vf-shorts` 1.4.0 e
-`vf-motion` 1.5.0. Assets e checksums em
-[`releases/v2.7.0/`](releases/v2.7.0/); o histórico fica nas pastas
-por versão em [`releases/`](releases/). O `v2.6.0` fechou a produção
+O release atual é [`v2.8.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.8.0):
+**vf-studio v2.8.0 — 100% Kdenlive com acabamento de canal:
+micro-clipes zerados, guias nativos, ChannelProfile, B-roll na
+palavra-chave e anticolisão legenda↔motion**, com
+`vf-core` 1.6.0, `vf-cut` 4.4.1, `vf-captions` 1.7.0,
+`vf-broll` 1.7.0, `vf-audio` 1.7.0, `vf-shorts` 1.4.0 e
+`vf-motion` 1.6.0. Assets e checksums em
+[`releases/v2.8.0/`](releases/v2.8.0/); o histórico fica nas pastas
+por versão em [`releases/`](releases/). O `v2.7.0` otimizou sem
+funcionalidades novas (thread-safety e fim dos N+1); o `v2.6.0` fechou a produção
 sem travamentos; o `v2.5.0` foi a refatoração
 técnica (Windows, paralelismo e setups unificados); o `v2.4.0` trouxe
 Coverr/Unsplash, 10 movimentos, 12 templates, 9 `camera_fx`,

@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.5.0"
+    assert vf_core.__version__ == "1.6.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -451,3 +451,103 @@ def test_fold_text_strips_accents_and_case() -> None:
     assert vf_core.fold_text("Ação Épica") == "acao epica"
     assert vf_core.fold_text("") == ""
     assert vf_core.fold_text(None) == ""  # type: ignore[arg-type]
+
+
+def test_channel_profile_parity_and_precedence(
+    tmp_path: Path,
+) -> None:
+    from vf_core.profiles import (
+        ChannelProfile,
+        list_channel_profiles,
+        load_channel_profile,
+    )
+
+    repo_root = Path(__file__).resolve().parents[2]
+    builtins = {p.name: p for p in list_channel_profiles()}
+    for name in ("bernardes_ai", "canal_principal"):
+        from_file = load_channel_profile(
+            name, profile_path=repo_root / "channels" / f"{name}.json"
+        )
+        assert from_file == builtins[name]
+        assert load_channel_profile(name) == from_file
+
+    custom = tmp_path / "custom.json"
+    custom.write_text(
+        json.dumps({"name": "custom", "theme": "canal_principal"}),
+        encoding="utf-8",
+    )
+    loaded = load_channel_profile(
+        "bernardes_ai", profile_path=custom
+    )
+    assert loaded.theme == "canal_principal"
+
+    local_dir = tmp_path / "proj"
+    local_dir.mkdir()
+    (local_dir / "channel_profile.json").write_text(
+        json.dumps({"name": "local", "caption_preset": "yt_clean"}),
+        encoding="utf-8",
+    )
+    local = load_channel_profile(
+        "bernardes_ai", search_from=local_dir
+    )
+    assert local.caption_preset == "yt_clean"
+
+    with pytest.raises(ValueError, match="unknown_channel_profile"):
+        load_channel_profile("canal_inexistente")
+    with pytest.raises(ValueError, match="invalid_broll_duration_bounds"):
+        ChannelProfile(
+            name="bad",
+            broll_min_duration_sec=6.0,
+            broll_max_duration_sec=2.0,
+        )
+
+
+def test_build_youtube_upload_md_and_cli(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from vf_core.cli import main as cli_main
+    from vf_core.workspace import build_youtube_upload_md
+
+    (tmp_path / "CREDITS.md").write_text(
+        "# Créditos\n\n- Alguém\n", encoding="utf-8"
+    )
+    transcript = {
+        "edited_duration_sec": 600.0,
+        "sentences": [
+            {
+                "edited_start_sec": index * 100.0,
+                "edited_end_sec": index * 100.0 + 10.0,
+                "text": f"Frase longa numero {index} sobre tecnologia",
+            }
+            for index in range(6)
+        ],
+    }
+    transcript_path = tmp_path / "edited_transcript.json"
+    transcript_path.write_text(json.dumps(transcript), encoding="utf-8")
+    job_path = tmp_path / "job_state.json"
+    job_path.write_text(
+        json.dumps(
+            {"edited_transcript_path": str(transcript_path)}
+        ),
+        encoding="utf-8",
+    )
+    path = build_youtube_upload_md(
+        tmp_path, job_state_path=job_path
+    )
+    document = path.read_text(encoding="utf-8")
+    assert document.startswith("# Upload — YouTube")
+    assert "- 00:00 Início" in document
+    assert "## Créditos" in document
+    assert "Alguém" in document or "Algu" in document
+
+    dashboard = build_project_dashboard_html(tmp_path)
+    assert "YOUTUBE_UPLOAD.md" in dashboard.read_text(encoding="utf-8")
+
+    assert cli_main(["profiles"]) == 0
+    profiles_payload = json.loads(capsys.readouterr().out)
+    assert profiles_payload["ok"] is True
+    assert profiles_payload["count"] == 3
+    assert cli_main(["youtube-pack", str(tmp_path)]) == 0
+    pack_payload = json.loads(capsys.readouterr().out)
+    assert pack_payload["ok"] is True

@@ -595,7 +595,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.5.0"
+    assert health_payload["version"] == "1.6.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -681,7 +681,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.5.0" in wrapper
+        assert "v1.6.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -1135,10 +1135,11 @@ def test_perspective_blur_bg_prepares_divergent_aspect(
     manifest = read_json_model(Path(result.manifest_path), StageManifest)
     assert len(manifest.assets) == 1
     asset = manifest.assets[0]
-    assert asset.path.endswith("_blur.png")
+    assert asset.path.endswith("_polished.png")
     assert Path(asset.path).is_file()
     assert asset.meta["blur_bg"] is True
-    assert (asset.meta["width"], asset.meta["height"]) == (WIDTH, HEIGHT)
+    assert asset.meta["width"] > WIDTH
+    assert asset.meta["height"] > HEIGHT
 
 
 @pytest.mark.integration
@@ -1487,3 +1488,96 @@ def test_text_behind_not_cached_exact_sign_fallback_warning(
     assert sign.z_hint == 20
     assert sign.meta.get("text_behind") is True
     assert Path(result.kdenlive_path).is_file()
+
+
+def test_lower_third_caption_collision_raises_bottom_safe(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    import vf_motion.pipeline as pipeline_module
+
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    output_dir = tmp_path / "collision out"
+    output_dir.mkdir(parents=True)
+    (output_dir / "captions_plan.json").write_text(
+        json.dumps(
+            {"chunks": [{"start_sec": 0.0, "end_sec": 5.0}]}
+        ),
+        encoding="utf-8",
+    )
+    captured: list[int] = []
+    original_render = pipeline_module._render_graphic
+
+    def capturing_render(**kwargs):
+        captured.append(int(kwargs.get("bottom_safe_px", 72)))
+        return original_render(**kwargs)
+
+    monkeypatch.setattr(
+        pipeline_module, "_render_graphic", capturing_render
+    )
+    result = apply_motion_project(
+        output_dir=output_dir,
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "lower_collide",
+                "kind": "graphic",
+                "start_sec": 0.5,
+                "end_sec": 2.5,
+                "template": "lower_third",
+                "params": {"name": "Ana", "role": "fundadora"},
+            }
+        ],
+    )
+    assert captured and all(value == 210 for value in captured)
+    assert result.caption_collisions_avoided == 1
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    asset = manifest.assets[0]
+    assert asset.screen_zone == "bottom"
+    assert asset.meta.get("caption_collision_avoided") is True
+
+
+def test_perspective_polished_png_and_ramp(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    image_path = tmp_path / "portrait.png"
+    Image.new("RGB", (800, 600), (30, 200, 30)).save(image_path)
+    result = apply_motion_project(
+        output_dir=tmp_path / "polish out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "persp_polish",
+                "kind": "perspective_25d",
+                "start_sec": 0.5,
+                "end_sec": 2.5,
+                "local_path": str(image_path),
+                "preset": "tilt_left",
+            }
+        ],
+    )
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    assert len(manifest.assets) == 1
+    asset = manifest.assets[0]
+    assert asset.path.endswith("_polished.png")
+    assert Path(asset.path).is_file()
+    assert asset.meta["corners"]
+    assert asset.meta["polished"] is True
+    ramp = asset.meta["transform_keyframes"]
+    assert ramp[0]["opacity"] == 0.0
+    assert ramp[-1]["opacity"] == 0.0
+    assert any(frame["opacity"] == 1.0 for frame in ramp)
+    assert asset.screen_zone == "center"
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    if find_melt() is not None:
+        rendered = render_motion_kdenlive(
+            Path(result.kdenlive_path),
+            tmp_path / "polish_preview.mp4",
+            mode="preview",
+            use_nvenc=False,
+        )
+        assert Path(rendered.output_path).is_file()

@@ -27,12 +27,13 @@ pasta raiz"*.
    `caption_mode="smart"`, `smart_max_moments=0`,
    `smart_hook_preset="opus_punch"`,
    `style_rotation=["editorial_gold", "cyber_neon", "cinema_pill", "mono_terminal", "opus_punch"]`,
-   `highlight_mode="active_word"`, `align_words="auto"` e
+   `highlight_mode="active_word"`, `align_words="auto"`,
+   opcionalmente `channel_profile="bernardes_ai"` e
    `text_corrections` se necessário e, opcionalmente,
    `theme="bernardes_ai"` (BrandTheme). Sem `project_name`, grava
    `stages/<stem>_captions.kdenlive` + `<stem>_final.kdenlive`.
 3. **B-roll (`vf-broll`)**: `broll_health` →
-   `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.75)`
+   `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.75, variable_pacing=True)`
    (alinhado à `anchor_word`) + `broll_search_batch` em lote
    → busque/aplique pelo menos 1 vídeo e 1 imagem para cada 45 segundos
    (variedade `zoom_in`/`zoom_out`/`pan_left`/`pan_right`/`tilt_up`/
@@ -43,13 +44,16 @@ pasta raiz"*.
    créditos do catálogo), com os fades dentro de cada item e
    `generate_review_html=True` (downloads em `broll_pool/`; o
    `review.html` destaca a `anchor_word` e traz seletor de alternativas;
+   trocas pós-review via `broll_apply_review` em 1 passo;
    `broll_cleanup_unused` só no fim, após a validação).
 4. **Áudio (`vf-audio`)**: `audio_health` → `audio_suggest_cues`
    (lê manifestos `broll` + `motion`; SFX clássicos sutis ancorados
-   em mudanças na tela, `gain_db` de `-20` a `-14 dB`) →
-   `audio_search` com `allow_vocals=False` (1 música instrumental +
+   em mudanças na tela, `gain_db` de `-20` a `-14 dB`, `align_peak=True`) →
+   `audio_search` com `allow_vocals=False` e `min_duration_sec=60`
+   (1 música instrumental, ou playlist `music_tracks` com crossfade, +
    >= 3 SFX anti-voz distribuídos) → `audio_apply` por `candidate_id`
    com schema SFX `at_sec`/`max_duration_sec`/`category`/`gain_db`,
+   `voice_polish="clean"` e `ducking_mode="tight_adaptive"`,
    `dialogue_mode="auto"`, `normalize_dialogue=True` e
    `dialogue_target_lufs=-16.0` (downloads em `audio_pool/`; ganhos/loop
    da cama dentro do item de música; `audio_cleanup_unused` só no fim);
@@ -74,7 +78,10 @@ pasta raiz"*.
    em seguida `uv run --project <raiz>/vf-core vf-core qa-sheet
    <saida>/<stem>_final.kdenlive --output-dir <saida>
    --job-state <job_state_path> --timeout 0` para a contact
-   sheet de QA visual; depois `uv run --project <raiz>/vf-core
+   sheet de QA visual; depois
+   `uv run --project <raiz>/vf-core vf-core youtube-pack <saida>
+   --job-state <job_state_path>` (`YOUTUBE_UPLOAD.md`) e
+   `uv run --project <raiz>/vf-core
    vf-core dashboard <saida> --job-state <job_state_path>` (painel
    `dashboard.html`) e `uv run --project <raiz>/vf-core vf-core
    clean-cache <saida>` (limpa caches não referenciados).

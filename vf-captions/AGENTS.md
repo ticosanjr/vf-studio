@@ -1,4 +1,4 @@
-# vf-captions v1.6.0 — Legendas karaoke Kdenlive-first
+# vf-captions v1.7.0 — Legendas karaoke Kdenlive-first
 
 Você opera o `vf-captions` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -26,7 +26,10 @@ Confirme: pasta do projeto (`job_state.json`) ou vídeo avulso; modo de legenda
    - `style_rotation` alterna os 5 estilos nos momentos do corpo
      (gancho preserva o preset); animação pop/quique via preset;
    - `theme`/`theme_path` (BrandTheme) recolorem a palavra ativa e
-     priorizam a fonte do tema; vazio = comportamento padrão;
+     priorizam a fonte do tema; `channel_profile` (`bernardes_ai`/
+     `canal_principal`) preenche tema/preset quando vazios; vazio = padrão;
+   - anticolisão reversa: gráficos `screen_zone="bottom"` no manifesto
+     de motion sobem as legendas sobrepostas para `\an8` (`collision_shifts`);
    - `text_corrections` corrige erros ASR; `aligned_words.json` do
      `vf-cut` é reusado antes do CTC (`reused_cut_alignments`,
      `reuse_reason`); Shorts (`short_XX`) atualizam in-place.

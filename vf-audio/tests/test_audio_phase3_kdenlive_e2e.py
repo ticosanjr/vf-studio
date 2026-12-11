@@ -954,3 +954,99 @@ def test_apply_sfx_dedup_prepares_reused_sound_once(
     paths = [asset.path for asset in manifest.assets if asset.kind == "sfx"]
     assert len(paths) == 3
     assert len(set(paths)) == 1
+
+
+def test_apply_playlist_tight_ducking_breathes(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    tone_a = _make_tone_wav(tmp_path / "bed_a.wav", seconds=8.0, freq=220)
+    tone_b = _make_tone_wav(tmp_path / "bed_b.wav", seconds=8.0, freq=330)
+    job_path, _ass = _job(tmp_path, video, with_layers=False)
+    result = apply_audio_project(
+        output_dir=tmp_path / "playlist out",
+        job_state_path=job_path,
+        music_tracks=[
+            {
+                "asset_id": "track_a",
+                "local_path": str(tone_a),
+                "start_sec": 0.0,
+                "end_sec": 6.0,
+            },
+            {
+                "asset_id": "track_b",
+                "local_path": str(tone_b),
+                "start_sec": 0.0,
+                "end_sec": 6.0,
+            },
+        ],
+        ducking_mode="tight_adaptive",
+        normalize_dialogue=False,
+    )
+    assert result.ducking_mode == "tight_adaptive"
+    assert result.voice_polish == "clean"
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    music_assets = [
+        asset for asset in manifest.assets if asset.kind == "music"
+    ]
+    assert music_assets
+    paths = {asset.path for asset in music_assets}
+    assert len(paths) == 2
+    keyframe_dbs = {
+        float(entry["db"])
+        for asset in music_assets
+        for entry in asset.meta.get("volume_keyframes", [])
+    }
+    assert keyframe_dbs
+    assert max(keyframe_dbs) > -30.0
+    assert len(keyframe_dbs) > 1
+
+
+def test_apply_sfx_peak_alignment_trims_silence(
+    tmp_path: Path,
+) -> None:
+    import wave as wav_module
+
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    job_path, _ass = _job(tmp_path, video, with_layers=False)
+    sample_rate = 48000
+    samples = np.zeros(int(1.5 * sample_rate), dtype=np.float64)
+    burst_start = int(0.55 * sample_rate)
+    burst_end = int(0.75 * sample_rate)
+    samples[burst_start:burst_end] = (
+        np.sin(
+            2
+            * np.pi
+            * 880
+            * np.arange(burst_end - burst_start)
+            / sample_rate
+        )
+        * 0.8
+    )
+    sfx_wav = tmp_path / "whoosh_peak.wav"
+    with wav_module.open(str(sfx_wav), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes((samples * 32767).astype("<i2").tobytes())
+
+    result = apply_audio_project(
+        output_dir=tmp_path / "peak out",
+        job_state_path=job_path,
+        sfx=[
+            {
+                "asset_id": "whoosh_peak",
+                "local_path": str(sfx_wav),
+                "at_sec": 2.0,
+                "category": "whoosh",
+            }
+        ],
+        normalize_dialogue=False,
+    )
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    asset = manifest.assets[0]
+    assert asset.meta["leading_silence_trimmed_sec"] > 0.30
+    assert asset.meta["peak_offset_sec"] == pytest.approx(
+        0.035, abs=0.03
+    )
+    assert asset.start_sec == pytest.approx(
+        2.0 - asset.meta["peak_offset_sec"], abs=0.03
+    )

@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 
+import numpy as np
 import pytest
 from vf_core.contracts import (
     AssetEntry,
@@ -719,3 +720,63 @@ def test_measure_dialogue_gain_db_batched_extraction(
     assert measured["skipped"] is False
     assert measured["dialogue_gain_db"] == baseline["dialogue_gain_db"]
     assert measured["measured_lufs"] == baseline["measured_lufs"]
+
+
+def test_voice_polish_clean_and_broadcast_loudness(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "polish.mp4", volume_db=-7)
+    base = base_timeline_from_video(video)
+    for preset in ("clean", "broadcast"):
+        built = build_normalized_dialogue_wav(
+            base,
+            tmp_path / f"polished_{preset}.wav",
+            voice_polish=preset,
+        )
+        assert built["voice_polish"] == preset
+        assert built["measured_lufs"] is not None
+        assert -17.5 <= built["measured_lufs"] <= -14.5
+        assert built["true_peak_dbtp"] is not None
+        assert built["true_peak_dbtp"] <= -1.0
+
+
+def test_analyze_sfx_envelope_leading_silence_and_peak(
+    tmp_path: Path,
+) -> None:
+    import wave as wav_module
+
+    from vf_audio.ducking import analyze_sfx_envelope
+
+    sample_rate = 48000
+    samples = np.zeros(int(1.5 * sample_rate), dtype=np.float64)
+    burst_start = int(0.55 * sample_rate)
+    burst_end = int(0.75 * sample_rate)
+    samples[burst_start:burst_end] = (
+        np.sin(
+            2
+            * np.pi
+            * 880
+            * np.arange(burst_end - burst_start)
+            / sample_rate
+        )
+        * 0.8
+    )
+    path = tmp_path / "whoosh.wav"
+    with wav_module.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes(
+            (samples * 32767).astype("<i2").tobytes()
+        )
+    leading, peak_offset = analyze_sfx_envelope(path)
+    assert leading == pytest.approx(0.55, abs=0.03)
+    assert peak_offset == pytest.approx(0.035, abs=0.03)
+
+    silent = tmp_path / "silent.wav"
+    with wav_module.open(str(silent), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes(np.zeros(4800, dtype="<i2").tobytes())
+    assert analyze_sfx_envelope(silent) == (0.0, 0.0)

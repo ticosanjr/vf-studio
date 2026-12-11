@@ -13,6 +13,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .contracts import KdenliveGuide
+
 MLT_VERSION = "7.43.0"
 KDENLIVE_VERSION = "26.08.2"
 DOCUMENT_VERSION = "1.1"
@@ -191,6 +193,7 @@ class KdenliveProjectSpec(BaseModel):
     tracks: list[KdenliveTrackSpec]
     subtitle_ass_path: str = ""
     sequence_name: str = "Sequence 1"
+    guides: list[KdenliveGuide] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check_project(self) -> KdenliveProjectSpec:
@@ -430,6 +433,26 @@ def _append_audio_fade(
     _property(fade_filter, "kdenlive:collapsed", 0)
 
 
+def _serialized_guides(
+    guides: list[KdenliveGuide],
+) -> list[dict[str, Any]]:
+    """Guides sorted by pos, deduplicated by (pos, comment)."""
+    seen: set[tuple[int, str]] = set()
+    serialized: list[dict[str, Any]] = []
+    for guide in sorted(guides, key=lambda item: item.pos):
+        key = (guide.pos, guide.comment)
+        if key in seen:
+            continue
+        seen.add(key)
+        serialized.append(
+            {
+                "pos": int(guide.pos),
+                "comment": guide.comment,
+                "type": int(guide.type),
+            }
+        )
+    return serialized
+
 def _append_video_fade(
     entry: ET.Element,
     clip: KdenliveClipItem,
@@ -445,20 +468,28 @@ def _append_video_fade(
         return
     source_in = clip.source_in_frame
     source_out = source_in + clip.duration_frames - 1
-    fade_tc = frames_to_mlt_timecode(
-        duration,
+    end_tc = frames_to_mlt_timecode(
+        max(0, duration - 1),
         profile.fps_num,
         profile.fps_den,
     )
     if fade_in:
         start = source_in
         end = min(source_out, source_in + duration - 1)
-        alpha = f"00:00:00.000=0;{fade_tc}=1"
+        alpha = (
+            "00:00:00.000=1"
+            if duration <= 1
+            else f"00:00:00.000=0;{end_tc}=1"
+        )
         kdenlive_id = "fade_from_black"
     else:
         start = max(source_in, source_out - duration + 1)
         end = source_out
-        alpha = f"00:00:00.000=1;{fade_tc}=0"
+        alpha = (
+            "00:00:00.000=0"
+            if duration <= 1
+            else f"00:00:00.000=1;{end_tc}=0"
+        )
         kdenlive_id = "fade_to_black"
     fade_filter = ET.SubElement(
         entry,
@@ -1204,7 +1235,11 @@ def _append_sequence(
         "kdenlive:sequenceproperties.groups",
         json.dumps(_av_groups(ordered_tracks), ensure_ascii=False),
     )
-    _property(sequence, "kdenlive:sequenceproperties.guides", "[]")
+    _property(
+        sequence,
+        "kdenlive:sequenceproperties.guides",
+        json.dumps(_serialized_guides(spec.guides), ensure_ascii=False),
+    )
     _property(
         sequence,
         "kdenlive:sequenceproperties.globalSubtitleStyles",

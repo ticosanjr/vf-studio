@@ -44,6 +44,8 @@ from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.progress import TaskProgress
 from vf_core.review import build_review_html
 from vf_core.transcript import resolve_transcript
+from vf_core.validator import validate_final_project
+from vf_core.workspace import build_project_dashboard_html
 
 from .models import BrollApplyResult, BrollPlacement
 from .motion import build_ken_burns_keyframes
@@ -493,6 +495,7 @@ def _background_asset_entry(
         end_sec=placement.end_sec,
         duration_sec=placement.end_sec - placement.start_sec,
         z_hint=max(0, placement.z_hint - 1),
+        screen_zone="fullscreen",
         provider=placement.provider,
         creator=placement.creator,
         license=placement.license,
@@ -568,10 +571,14 @@ def _asset_from_placement(
             profile.fps_den,
         ),
     )
-    fade_in_frames = _frame_at(
-        placement.fade_in_sec,
-        profile.fps_num,
-        profile.fps_den,
+    fade_in_frames = (
+        0
+        if placement.motion in ("slide_in_right", "slide_in_bottom")
+        else _frame_at(
+            placement.fade_in_sec,
+            profile.fps_num,
+            profile.fps_den,
+        )
     )
     fade_out_frames = _frame_at(
         placement.fade_out_sec,
@@ -742,6 +749,7 @@ def _asset_from_placement(
         license_version=placement.license_version,
         source_url=_clean_source_url(placement.source_url),
         approved=placement.approved,
+        screen_zone="fullscreen",
         meta=meta,
     )
     return entry, bg_entry
@@ -1386,6 +1394,133 @@ def apply_broll_project(
         warnings=warnings,
     )
 
+
+def _placements_from_manifest(
+    manifest: StageManifest,
+    catalog: dict[str, dict[str, Any]],
+    profile: KdenliveProfile,
+) -> list[BrollPlacement]:
+    """Rebuild placements from persisted broll manifest assets."""
+    fps = profile.fps_num / max(1, profile.fps_den)
+    by_local: dict[str, str] = {}
+    by_source: dict[str, str] = {}
+    for candidate_id, entry in catalog.items():
+        local = str(entry.get("local_path") or "")
+        if local:
+            by_local[local] = candidate_id
+        source_url = str(entry.get("source_url") or "")
+        if source_url:
+            by_source.setdefault(source_url, candidate_id)
+    asset_ids = {asset.asset_id for asset in manifest.assets}
+    placements: list[BrollPlacement] = []
+    for asset in manifest.assets:
+        if asset.asset_id.endswith("_bg") and (
+            asset.asset_id[:-3] in asset_ids
+        ):
+            continue
+        meta = asset.meta or {}
+        motion = str(meta.get("motion") or "zoom_in")
+        if motion not in {
+            "zoom_in",
+            "zoom_out",
+            "pan_left",
+            "pan_right",
+            "tilt_up",
+            "tilt_down",
+            "diagonal_kb",
+            "slide_in_right",
+            "slide_in_bottom",
+            "static",
+        }:
+            motion = "zoom_in"
+        candidate_id = (
+            by_local.get(asset.path)
+            or by_source.get(asset.source_url or "", "")
+            or ""
+        )
+        placements.append(
+            BrollPlacement(
+                asset_id=asset.asset_id,
+                candidate_id=candidate_id,
+                local_path=asset.path,
+                kind="image" if asset.kind == "image" else "video",
+                start_sec=float(asset.start_sec),
+                end_sec=float(asset.end_sec),
+                motion=motion,  # type: ignore[arg-type]
+                fade_in_sec=(
+                    int(meta.get("video_fade_in_frames") or 0) / fps
+                ),
+                fade_out_sec=(
+                    int(meta.get("video_fade_out_frames") or 0) / fps
+                ),
+                z_hint=int(asset.z_hint),
+                approved=bool(asset.approved),
+                provider=asset.provider,
+                creator=asset.creator,
+                license=asset.license,
+                license_version=asset.license_version,
+                source_url=asset.source_url,
+            )
+        )
+    return placements
+
+
+def apply_broll_review_overrides(
+    job_state_path: Path | str,
+    overrides_path: Path | str,
+    output_dir: Path | str,
+    *,
+    theme: str = "",
+    compile_kdenlive: bool = True,
+) -> dict[str, Any]:
+    """Reapply review overrides in one step (compile+validate+dash).
+
+    Reads the persisted ``manifests/broll.json`` items, applies the
+    ``review_overrides.json`` diff (candidate/local swap, approved,
+    motion, window), re-runs the apply, validates the final project
+    (refreshing ``CREDITS.md``) and regenerates the dashboard.
+    """
+    _ = theme
+    _ = compile_kdenlive
+    job_path = Path(job_state_path).expanduser().resolve()
+    job = read_json_model(job_path, JobState)
+    raw_manifest = (job.manifests or {}).get("broll")
+    if not raw_manifest:
+        raise FileNotFoundError("broll_manifest_missing")
+    manifest_path = _resolve_path(job_path.parent, raw_manifest)
+    if not manifest_path.is_file():
+        raise FileNotFoundError("broll_manifest_missing")
+    manifest = read_json_model(manifest_path, StageManifest)
+    output = Path(output_dir)
+    base = _load_base_timeline(job, job_path)
+    catalog = _load_broll_catalogs(output, job_path)
+    placements = _placements_from_manifest(
+        manifest, catalog, base.profile
+    )
+    overridden = _apply_review_overrides(
+        placements, Path(overrides_path)
+    )
+    result = apply_broll_project(
+        output_dir=output,
+        placements=overridden,
+        job_state_path=job_path,
+    )
+    validation = validate_final_project(
+        Path(result.kdenlive_path), Path(result.job_state_path)
+    )
+    dashboard = build_project_dashboard_html(
+        output, job_state_path=Path(result.job_state_path)
+    )
+    return {
+        "ok": True,
+        "kdenlive_path": result.kdenlive_path,
+        "credits_path": str((output / "CREDITS.md").resolve()),
+        "dashboard_path": str(dashboard.resolve()),
+        "validation_ok": bool(validation.get("ok")),
+        "applied_count": sum(
+            1 for placement in overridden if placement.approved
+        ),
+    }
 
 def render_broll_kdenlive(
     kdenlive_path: Path,

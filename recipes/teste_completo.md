@@ -56,7 +56,9 @@ Guarde o `job_state_path` retornado: ele alimenta todas as etapas seguintes.
 ## Etapa 2 — `vf-captions` (smart captions v1.3)
 
 `captions_health` → `captions_presets` → `captions_suggest_smart` →
-`captions_generate` usando `job_state_path` da Etapa 1,
+`captions_generate` usando `job_state_path` da Etapa 1
+(opcionalmente `channel_profile="bernardes_ai"` ou
+`"canal_principal"` no início para herdar tema/preset do canal),
 `caption_mode="smart"`, `smart_max_moments=0` (auto-escala 12–22% em
 vídeos longos), `smart_hook_preset="opus_punch"`,
 `style_rotation=["editorial_gold", "cyber_neon", "cinema_pill", "mono_terminal", "opus_punch"]`
@@ -85,6 +87,7 @@ sobre o áudio editado (nenhuma palavra fica presa após o fim da fala). Sem
 (alinhado à `anchor_word`: o B-roll entra 0,5–1,0 s **antes** da
 palavra-chave e sai depois dela, com `covered_text` na janela)
 → `broll_search_batch` em lote (1 cliente/catálogo, até 2 por slot)
+com `variable_pacing=True` (durações de 2.5–5.5 s pelo arco da frase)
 e `broll_search` buscando em cascata pelo menos o suficiente para aplicar
 **pelo menos 1 vídeo e 1 imagem para cada 45 segundos** do vídeo editado
 (variedade de `zoom_in`,
@@ -107,12 +110,14 @@ não referenciados só acontece no fim (Etapa 7, após os Shorts), para
 não apagar originais que o `review.html` pode querer trocar.
 
 Confira o `review.html` (com a `anchor_word` destacada, as
-palavras cobertas e o seletor de mídia alternativa por card), a
+palavras cobertas e o seletor de mídia alternativa por card; clipes
+`slide_in_*` sem fade duplo), a
 contagem vídeo+imagem por janela de 45 s
 (meta `1+1 / 45 s`), avisos `broll_image_upscaled` quando houver, e
 `0` `.mp4` gerados. Se o usuário rearranjar a revisão interativa
-(Drag & Drop), reaplique passando
-`overrides_path` = `review_overrides.json` exportado.
+(Drag & Drop), reaplique com `broll_apply_review` (1 passo:
+recompila, valida, atualiza `CREDITS.md` e o dashboard) ou passando
+`overrides_path` = `review_overrides.json` exportado no apply.
 
 ## Etapa 4 — `vf-audio` (A1 `-16 LUFS` + A2 ducking + A3 SFX)
 
@@ -121,14 +126,18 @@ contagem vídeo+imagem por janela de 45 s
 `click`, `pop`, `typewriter`, `shutter`, `sub_drop`, `ding`, `glitch` —
 ancorados em mudanças reais na tela com `gain_db` sutil de `-20` a
 `-14 dB`) → `audio_search` buscando `1` trilha
-`kind="music"` com `allow_vocals=False` (sem voz) e `>= 3` efeitos
+`kind="music"` com `allow_vocals=False` e `min_duration_sec=60`
+(sem voz; playlist `music_tracks` com 2 trilhas + `crossfade_sec`
+se disponíveis) e `>= 3` efeitos
 `kind="sfx"` sem voz falada (bloqueio anti-pronúncia da cascata
 free/keyless/local, zero síntese procedural) → `audio_apply` com o
 `job_state_path` atualizado, `dialogue_mode="auto"`,
-`normalize_dialogue=True`, `dialogue_target_lufs=-16.0` e
+`normalize_dialogue=True`, `dialogue_target_lufs=-16.0`,
+`voice_polish="clean"`, `ducking_mode="tight_adaptive"` e
 `generate_review_html=True`, referenciando música e SFX por
 `candidate_id` do `audio_catalog.json` (downloads em `audio_pool/`;
-itens SFX com schema `at_sec`/`max_duration_sec`/`category`/`gain_db`;
+itens SFX com schema `at_sec`/`max_duration_sec`/`category`/`gain_db`
+e `align_peak=True` (pico alinhado ao corte);
 a limpeza `audio_cleanup_unused` só roda no fim, na Etapa 7).
 Os ganhos e o loop da cama vão
 **dentro do item de música** (`loop`, `base_gain_db` e `duck_gain_db`
@@ -146,7 +155,8 @@ normalized_wav com `dialogue_a1_norm.wav`), `true_peak_dbtp`/
 só com `allow_matte_download=True` explícito se quiser `text_behind`
 real) →
 `motion_suggest_camera_fx` (sugestões de câmera sincronizadas à fala,
-desviando de B-roll) → `motion_render_graphic` (**pelo menos 5 animações HTML distintas** distribuídas ao longo do vídeo inteiro —
+desviando de B-roll e com snap às bordas reais da `V1` quando o job
+fornece a `BaseTimeline`) → `motion_render_graphic` (**pelo menos 5 animações HTML distintas** distribuídas ao longo do vídeo inteiro —
 `lower_third`, `kpi_counter`, `line_chart` ou `bar_chart`,
 `comparison_table`, e `timeline_steps` ou `bullet_checklist` ou
 `quote_card` — opcionalmente com `theme="bernardes_ai"`) →
@@ -155,7 +165,8 @@ desviando de B-roll) → `motion_render_graphic` (**pelo menos 5 animações HTM
 `camera_fx` na V1 (efeitos `zoom_in`, `zoom_out`, `punch_in`,
 `punch_out`, `drift_pan`, `jump_punch_in`, `snap_zoom_in`,
 `snap_zoom_out`, `micro_drift` combinados a partir das sugestões),
-`>= 1` gráfico Web Animation em `V3`, `1` efeito `perspective_25d` e
+`>= 1` gráfico Web Animation em `V3`, `1` efeito `perspective_25d`
+polido (PNG emoldurado + `qtblend` suave, `polish=True`) e
 (se `[matte]` disponível) `1` efeito `text_behind` sincronizado pelos
 segmentos-fonte da decupagem, com `fallback_on_matte_error=True` para
 o letreiro nunca travar o fluxo.
@@ -211,6 +222,7 @@ Via CLI do `vf-core`, sem depender do binário no `PATH`:
 ```bash
 uv run --project <raiz>/vf-core vf-core validate-project teste_completo_out/<stem>_final.kdenlive --job-state <job_state_path>
 uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/<stem>_final.kdenlive --output-dir teste_completo_out --job-state <job_state_path> --timeout 0
+uv run --project <raiz>/vf-core vf-core youtube-pack teste_completo_out --job-state <job_state_path>
 uv run --project <raiz>/vf-core vf-core dashboard teste_completo_out --job-state <job_state_path>
 uv run --project <raiz>/vf-core vf-core clean-cache teste_completo_out
 ```

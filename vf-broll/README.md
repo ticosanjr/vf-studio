@@ -1,4 +1,4 @@
-# vf-broll v1.6.0
+# vf-broll v1.7.0
 
 Busca de B-roll free, revisão e compilação Kdenlive-first (`2b`, sem MP4
 intermediário), com Ken Burns via `qtblend`.
@@ -40,7 +40,7 @@ vf-broll render ./broll/projeto_broll.kdenlive ./broll/preview.mp4 --mode previe
 
 `apply` **não** gera MP4. `render` é sempre opt-in e usa `melt`.
 
-## MCP (7 tools)
+## MCP (8 tools)
 
 - `broll_health` — FFmpeg, melt, NVENC, provedores e versões.
 - `broll_suggest_slots` — janelas de B-roll a partir do transcript, alinhadas
@@ -49,6 +49,8 @@ vf-broll render ./broll/projeto_broll.kdenlive ./broll/preview.mp4 --mode previe
 - `broll_search_batch` — lote de queries com 1 cliente HTTP/catálogo.
 - `broll_apply` — manifesto, `review.html` (âncora destacada + alternativas)
   e `.kdenlive` cumulativo em V2/V3; aceita `candidate_id` puro.
+- `broll_apply_review` — reaplica `review_overrides.json` em 1 passo
+  (recompila, atualiza `CREDITS.md` e o `dashboard.html`).
 - `broll_render` — render opt-in via `melt`.
 - `broll_cleanup_unused` — remove downloads não referenciados de `broll_pool/`.
 
@@ -58,6 +60,8 @@ vf-broll render ./broll/projeto_broll.kdenlive ./broll/preview.mp4 --mode previe
 - Imagens: keyframes `qtblend` (`frame_offset`, `x`, `y`, `width`, `height`,
   `opacity`, `rotation`) com `zoom_factor` entre `1.00` e `1.18`.
 - Vídeos: `source_in_sec` clampado e fades configuráveis.
+- Pacing variável de slots (`variable_pacing`, 2.5–5.5 s ao redor da
+  `anchor_word`); `slide_in_*` sem fade duplo (só a rampa `qtblend`).
 
 ## Desenvolvimento
 

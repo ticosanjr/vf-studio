@@ -16,6 +16,7 @@ from .ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from .fonts import prepare_isolated_fonts_dir
 from .melt import find_melt, render_kdenlive_mp4
 from .nvenc import probe_nvenc
+from .profiles import list_channel_profiles
 from .qa_sheet import generate_qa_contact_sheet
 from .review import build_transcript_check_html
 from .themes import list_brand_themes
@@ -23,6 +24,7 @@ from .transcript import resolve_transcript
 from .validator import validate_final_project
 from .workspace import (
     build_project_dashboard_html,
+    build_youtube_upload_md,
     clean_project_cache,
 )
 
@@ -255,6 +257,42 @@ def _clean_cache(args: argparse.Namespace) -> int:
     return 0
 
 
+
+def _profiles(args: argparse.Namespace) -> int:
+    profiles = [
+        profile.model_dump(mode="json")
+        for profile in list_channel_profiles()
+    ]
+    print(
+        json.dumps(
+            {"ok": True, "profiles": profiles, "count": len(profiles)},
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _youtube_pack(args: argparse.Namespace) -> int:
+    try:
+        path = build_youtube_upload_md(
+            Path(args.output_dir),
+            job_state_path=(
+                Path(args.job_state) if args.job_state else None
+            ),
+        )
+        payload = {"ok": True, "youtube_upload_path": str(path.resolve())}
+    except Exception as exc:  # noqa: BLE001 - CLI reports, never raises
+        payload = {
+            "ok": False,
+            "error_code": _error_code(exc),
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
 def main(argv: list[str] | None = None) -> int:
     configure_clean_cli()
     parser = argparse.ArgumentParser(prog="vf-core")
@@ -286,6 +324,11 @@ def main(argv: list[str] | None = None) -> int:
     validate_parser.add_argument("--allow-mp4", action="store_true")
 
     subparsers.add_parser("themes")
+    subparsers.add_parser("profiles")
+
+    youtube_pack_parser = subparsers.add_parser("youtube-pack")
+    youtube_pack_parser.add_argument("output_dir")
+    youtube_pack_parser.add_argument("--job-state", default=None)
 
     dashboard_parser = subparsers.add_parser("dashboard")
     dashboard_parser.add_argument("output_dir")
@@ -317,6 +360,10 @@ def main(argv: list[str] | None = None) -> int:
         return _validate_project(args)
     if args.command == "themes":
         return _themes(args)
+    if args.command == "profiles":
+        return _profiles(args)
+    if args.command == "youtube-pack":
+        return _youtube_pack(args)
     if args.command == "dashboard":
         return _dashboard(args)
     if args.command == "clean-cache":

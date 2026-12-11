@@ -1,0 +1,120 @@
+"""Channel profiles: per-channel editorial defaults for the studio."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class ChannelProfile(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    description: str = ""
+    theme: str = "default"
+    caption_preset: str = "yt_bold_karaoke"
+    caption_mode: Literal[
+        "smart", "first_seconds", "full", "ranges"
+    ] = "smart"
+    voice_polish: Literal["off", "clean", "broadcast"] = "clean"
+    ducking_mode: Literal["standard", "tight_adaptive"] = (
+        "tight_adaptive"
+    )
+    music_min_duration_sec: float = 60.0
+    broll_min_duration_sec: float = 2.5
+    broll_max_duration_sec: float = 5.5
+    speaker_x_hint: float | None = None
+    local_music_dir: str = ""
+    local_sfx_dir: str = ""
+    default_glossary: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_broll_bounds(self) -> ChannelProfile:
+        if self.broll_min_duration_sec > self.broll_max_duration_sec:
+            raise ValueError("invalid_broll_duration_bounds")
+        return self
+
+
+_BUILTIN_PROFILES: dict[str, ChannelProfile] = {
+    "default": ChannelProfile(name="default"),
+    "bernardes_ai": ChannelProfile(
+        name="bernardes_ai",
+        description=(
+            "Bernardes AI — tecnologia e manutenção com "
+            "acabamento de canal"
+        ),
+        theme="bernardes_ai",
+        caption_preset="editorial_gold",
+        voice_polish="broadcast",
+    ),
+    "canal_principal": ChannelProfile(
+        name="canal_principal",
+        description="Canal principal — vídeos longos de YouTube",
+        theme="canal_principal",
+        caption_preset="opus_punch",
+        voice_polish="clean",
+        default_glossary=["Bernardes AI"],
+    ),
+}
+
+
+def list_channel_profiles() -> list[ChannelProfile]:
+    """Return the built-in channel profiles (default first)."""
+    return [
+        _BUILTIN_PROFILES["default"],
+        _BUILTIN_PROFILES["bernardes_ai"],
+        _BUILTIN_PROFILES["canal_principal"],
+    ]
+
+
+def _load_profile_file(path: Path) -> ChannelProfile:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("invalid_channel_profile") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("invalid_channel_profile")
+    data: dict[str, Any] = dict(payload)
+    data.setdefault("name", path.stem)
+    return ChannelProfile.model_validate(data)
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+def load_channel_profile(
+    name: str = "default",
+    *,
+    profile_path: Path | None = None,
+    search_from: Path | None = None,
+) -> ChannelProfile:
+    """Load a channel profile by precedence.
+
+    ``profile_path`` -> ``<search_from>/channel_profile.json`` ->
+    ``<repo_root>/channels/<name>.json`` -> built-in preset.
+    Unknown names raise ``ValueError("unknown_channel_profile")``.
+    """
+    wanted = str(name or "default").strip() or "default"
+    if profile_path is not None:
+        return _load_profile_file(Path(profile_path).expanduser())
+    if search_from is not None:
+        local = (
+            Path(search_from).expanduser() / "channel_profile.json"
+        )
+        if local.is_file():
+            return _load_profile_file(local)
+        for parent in Path(search_from).expanduser().resolve().parents:
+            candidate = parent / "channels" / f"{wanted}.json"
+            if candidate.is_file():
+                return _load_profile_file(candidate)
+    repo_file = _repo_root() / "channels" / f"{wanted}.json"
+    if repo_file.is_file():
+        return _load_profile_file(repo_file)
+    builtin = _BUILTIN_PROFILES.get(wanted)
+    if builtin is None:
+        raise ValueError("unknown_channel_profile")
+    return builtin

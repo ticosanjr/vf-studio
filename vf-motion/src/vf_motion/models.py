@@ -27,6 +27,14 @@ MotionTemplateKind = Literal[
     "bullet_checklist",
 ]
 TemplateKind = MotionTemplateKind
+ScreenZone = Literal[
+    "bottom",
+    "top",
+    "left",
+    "right",
+    "center",
+    "fullscreen",
+]
 MotionPlacementKind = Literal[
     "graphic",
     "perspective_25d",
@@ -240,6 +248,8 @@ class MotionPlacement(BaseModel):
     theme_path: str = ""
     fallback_on_matte_error: bool = False
     allow_matte_download: bool = False
+    screen_zone: ScreenZone | None = None
+    polish: bool = True
     approved: bool = True
     title: str = ""
     provider: str = "local"
@@ -288,3 +298,4 @@ class MotionApplyResult(BaseModel):
         "completed"
     )
     items_status: list[dict[str, Any]] = Field(default_factory=list)
+    caption_collisions_avoided: int = 0

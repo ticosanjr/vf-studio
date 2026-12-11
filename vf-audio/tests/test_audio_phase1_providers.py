@@ -453,6 +453,7 @@ def test_jamendo_attribution_gate(
     allowed, warnings = search_audio(
         "corporate",
         tmp_path / "allowed",
+        min_duration_sec=0,
         kind="music",
         limit=1,
         providers=["jamendo"],
@@ -494,6 +495,7 @@ def test_local_audio_dir_kind_and_duration(
         limit=5,
         local_audio_dir=media,
         providers=["local"],
+        min_duration_sec=0,
     )
     assert music_warnings == []
     assert [item.local_path for item in music_candidates] == [
@@ -1364,3 +1366,48 @@ def test_sfx_taxonomy_fallback_multiword_query(
     assert len(candidates) == 1
     assert candidates[0].provider == "openverse"
     assert candidates[0].query == "cinematic riser"
+
+
+def test_search_music_min_duration_preference_and_fallback(
+    tmp_path: Path,
+) -> None:
+    media = tmp_path / "media"
+    long_tone = _make_tone(
+        media / "music" / "long bed.wav", seconds=65.0, freq=220
+    )
+    _make_tone(
+        media / "music" / "short.wav", seconds=11.0, freq=330
+    )
+    candidates, warnings = search_audio(
+        "bed",
+        tmp_path / "out",
+        kind="music",
+        limit=5,
+        local_audio_dir=media,
+        providers=["local"],
+        min_duration_sec=60.0,
+        use_cache=False,
+    )
+    assert [c.local_path for c in candidates] == [
+        str(long_tone.resolve())
+    ]
+    assert "music_short_track_fallback" not in warnings
+
+    short_only = tmp_path / "short_only"
+    short = _make_tone(
+        short_only / "music" / "tiny.wav", seconds=11.0, freq=440
+    )
+    candidates2, warnings2 = search_audio(
+        "tiny",
+        tmp_path / "out2",
+        kind="music",
+        limit=5,
+        local_audio_dir=short_only,
+        providers=["local"],
+        min_duration_sec=60.0,
+        use_cache=False,
+    )
+    assert [c.local_path for c in candidates2] == [
+        str(short.resolve())
+    ]
+    assert "music_short_track_fallback" in warnings2
