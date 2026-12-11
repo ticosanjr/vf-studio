@@ -447,7 +447,11 @@ def test_apply_audio_cumulative_envelope_no_mp4(
     assert sfx_entries[0].meta["gain_db"] == -10.0
     for entry in music_entries:
         prepared_lufs, _tp = measure_loudness(Path(entry.path))
-        assert prepared_lufs <= -28.0
+        # Bed is normalized to the dialogue target; placement gains
+        # live in the absolute volume keyframes.
+        assert prepared_lufs == pytest.approx(-16.0, abs=2.0)
+        for frame in entry.meta["volume_keyframes"]:
+            assert -30.0 <= float(frame["db"]) <= -18.0
     prepared = list((output / "assets" / "audio").glob("*.wav"))
     assert len(prepared) >= 2
 
@@ -800,3 +804,44 @@ def test_apply_audio_by_candidate_id(tmp_path: Path) -> None:
             ],
             normalize_dialogue=False,
         )
+
+
+def test_music_loop_ducking_absolute_envelope(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    tone = _make_tone_wav(tmp_path / "tone.wav", seconds=0.8, freq=440)
+    job_path, _ass = _job(tmp_path, video, with_layers=False)
+
+    result = apply_audio_project(
+        output_dir=tmp_path / "loops out",
+        job_state_path=job_path,
+        music=[
+            {
+                "asset_id": "music_bed",
+                "local_path": str(tone),
+                "loop": True,
+                "base_gain_db": -18.0,
+                "duck_gain_db": -30.0,
+                "fade_in_sec": 0.05,
+                "fade_out_sec": 0.05,
+            }
+        ],
+        normalize_dialogue=False,
+        generate_review_html=False,
+    )
+
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    music_assets = [
+        asset for asset in manifest.assets if asset.kind == "music"
+    ]
+    assert len(music_assets) >= 7
+    all_dbs = [
+        float(frame["db"])
+        for asset in music_assets
+        for frame in asset.meta["volume_keyframes"]
+    ]
+    assert all_dbs
+    assert all(-30.0 <= db <= -18.0 for db in all_dbs)
+    assert any(db == -30.0 for db in all_dbs)
+    last_keyframes = music_assets[-1].meta["volume_keyframes"]
+    assert float(last_keyframes[-1]["db"]) <= -18.0
+    assert "music_ducking_no_speech_intervals" not in result.warnings

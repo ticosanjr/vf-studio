@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
+import json
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Sequence
+from importlib.machinery import PathFinder
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -18,11 +24,12 @@ from vf_core.ffmpeg import (
     MediaProbe,
     find_ffmpeg,
     probe_media,
+    probe_webm_has_alpha,
     run_ffmpeg_safe,
 )
 from vf_core.progress import TaskProgress, compute_task_timeout
 
-from .renderer import _webm_has_alpha
+from .renderer import _kill_process_tree
 
 _MODEL_FILENAME = "u2net_human_seg.onnx"
 
@@ -34,6 +41,24 @@ def _model_cache_path() -> Path:
     return Path.home() / ".u2net" / _MODEL_FILENAME
 
 SegmentFrameFn = Callable[[np.ndarray], Any]
+
+
+def _rembg_available() -> bool:
+    if importlib.util.find_spec("rembg") is not None:
+        return True
+    extra_paths = [
+        entry
+        for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+        if entry
+    ]
+    if not extra_paths:
+        return False
+    return PathFinder.find_spec("rembg", extra_paths) is not None
+
+
+def matte_model_cached() -> bool:
+    """True when the u2net_human_seg weights are already on disk."""
+    return _model_cache_path().is_file()
 
 
 def _default_segment_fn(
@@ -70,22 +95,138 @@ def _default_segment_fn(
             session=session,
             alpha_matting=False,
         )
-        if isinstance(result, (bytes, bytearray)):
-            from io import BytesIO
-
-            with Image.open(BytesIO(bytes(result))) as image:
-                array = np.asarray(image.convert("RGBA"))
-        elif isinstance(result, Image.Image):
-            array = np.asarray(result.convert("RGBA"))
-        else:
-            array = np.asarray(result)
-        if array.ndim == 3 and array.shape[2] >= 4:
-            return array[:, :, 3]
-        if array.ndim == 3:
-            return array[:, :, 0]
-        return array
+        return _result_to_alpha(result)
 
     return segment
+
+
+def _result_to_alpha(result: Any) -> np.ndarray:
+    if isinstance(result, (bytes, bytearray)):
+        from io import BytesIO
+
+        with Image.open(BytesIO(bytes(result))) as image:
+            array = np.asarray(image.convert("RGBA"))
+    elif isinstance(result, Image.Image):
+        array = np.asarray(result.convert("RGBA"))
+    else:
+        array = np.asarray(result)
+    if array.ndim == 3 and array.shape[2] >= 4:
+        return array[:, :, 3]
+    if array.ndim == 3:
+        return array[:, :, 0]
+    return array
+
+
+def _downscale_rgb(
+    rgb: np.ndarray,
+    matte_max_width: int,
+) -> np.ndarray:
+    if matte_max_width <= 0 or rgb.shape[1] <= matte_max_width:
+        return rgb
+    seg_height = max(
+        1,
+        int(round(rgb.shape[0] * matte_max_width / rgb.shape[1])),
+    )
+    return np.asarray(
+        Image.fromarray(rgb).resize(
+            (int(matte_max_width), seg_height),
+            resample=Image.BILINEAR,
+        )
+    )
+
+
+def _compose_rgba(
+    rgb: np.ndarray,
+    alpha: np.ndarray,
+    feather_px: float,
+) -> np.ndarray:
+    original_shape = (rgb.shape[0], rgb.shape[1])
+    if alpha.shape != original_shape:
+        alpha = np.asarray(
+            Image.fromarray(alpha.astype(np.uint8)).resize(
+                (original_shape[1], original_shape[0]),
+                resample=Image.BILINEAR,
+            )
+        )
+    if feather_px > 0:
+        alpha_image = Image.fromarray(alpha).filter(
+            ImageFilter.GaussianBlur(radius=float(feather_px))
+        )
+        alpha = np.asarray(alpha_image)
+    return np.dstack([rgb, alpha]).astype(np.uint8)
+
+
+def _write_worker_status(status_path: Path, payload: dict[str, Any]) -> None:
+    status_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = status_path.with_name(
+        f".{status_path.name}.{uuid4().hex}.tmp"
+    )
+    try:
+        temporary.write_text(
+            json.dumps(payload) + "\n", encoding="utf-8"
+        )
+        temporary.replace(status_path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _matte_worker_main(argv: list[str]) -> int:
+    """Subprocess worker: segment frames with rembg, one alpha PNG each."""
+    parser = argparse.ArgumentParser(prog="vf_motion.subject_matte")
+    parser.add_argument("--worker", action="store_true")
+    parser.add_argument("--frames-dir", required=True)
+    parser.add_argument("--alphas-dir", required=True)
+    parser.add_argument("--status-file", required=True)
+    parser.add_argument("--max-width", type=int, default=640)
+    parser.add_argument("--allow-download", action="store_true")
+    args = parser.parse_args(argv)
+    frames_dir = Path(args.frames_dir)
+    alphas_dir = Path(args.alphas_dir)
+    status_path = Path(args.status_file)
+    alphas_dir.mkdir(parents=True, exist_ok=True)
+    frame_files = sorted(frames_dir.glob("frame*.png"))
+    _write_worker_status(
+        status_path,
+        {"stage": "init", "current": 0, "total": len(frame_files)},
+    )
+    try:
+        import rembg
+    except ImportError:
+        print("matte_dependency_missing", file=sys.stderr, flush=True)
+        return 2
+    if not args.allow_download and not matte_model_cached():
+        print("matte_model_not_cached", file=sys.stderr, flush=True)
+        return 3
+    session = rembg.new_session("u2net_human_seg")
+    _write_worker_status(
+        status_path,
+        {"stage": "segment", "current": 0, "total": len(frame_files)},
+    )
+    for index, frame_path in enumerate(frame_files):
+        with Image.open(frame_path) as image:
+            rgb = np.asarray(image.convert("RGB"))
+        seg_rgb = _downscale_rgb(rgb, int(args.max_width))
+        result = rembg.remove(
+            seg_rgb,
+            session=session,
+            alpha_matting=False,
+        )
+        alpha = _normalize_alpha(
+            _result_to_alpha(result),
+            (seg_rgb.shape[0], seg_rgb.shape[1]),
+        )
+        Image.fromarray(alpha).save(
+            alphas_dir / frame_path.name, format="PNG"
+        )
+        _write_worker_status(
+            status_path,
+            {
+                "stage": "segment",
+                "current": index + 1,
+                "total": len(frame_files),
+            },
+        )
+    return 0
 
 
 def matte_health_check(
@@ -98,8 +239,10 @@ def matte_health_check(
     onnx_ok = importlib.util.find_spec("onnxruntime") is not None
     model_path = _model_cache_path()
     model_cached = model_path.is_file()
+    deps_ok = bool(rembg_ok and onnx_ok)
     payload: dict[str, Any] = {
-        "ok": bool(rembg_ok and onnx_ok and model_cached),
+        "ok": bool(deps_ok and model_cached),
+        "deps_ok": deps_ok,
         "rembg_available": rembg_ok,
         "onnxruntime_available": onnx_ok,
         "model_cached": model_cached,
@@ -153,16 +296,104 @@ def _normalize_alpha(raw: Any, shape: tuple[int, int]) -> np.ndarray:
     return array
 
 
-def _segment_frames_to_rgba(
+def _segment_frames_via_worker(
     frame_files: Sequence[Path],
     rgba_dir: Path,
     *,
-    segment: SegmentFrameFn,
     feather_px: float,
-    matte_max_width: int = 640,
-    deadline: float | None = None,
-    progress: TaskProgress | None = None,
+    matte_max_width: int,
+    deadline: float | None,
+    progress: TaskProgress | None,
+    init_timeout_sec: float,
+    allow_download: bool,
 ) -> None:
+    work_root = rgba_dir.parent / "matte_worker"
+    frames_dir = work_root / "frames"
+    alphas_dir = work_root / "alphas"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    alphas_dir.mkdir(parents=True, exist_ok=True)
+    for index, frame_path in enumerate(frame_files):
+        shutil.copyfile(
+            frame_path, frames_dir / f"frame{index:06d}.png"
+        )
+    status_path = work_root / "status.json"
+    command = [
+        sys.executable,
+        "-m",
+        "vf_motion.subject_matte",
+        "--worker",
+        "--frames-dir",
+        str(frames_dir),
+        "--alphas-dir",
+        str(alphas_dir),
+        "--status-file",
+        str(status_path),
+        "--max-width",
+        str(int(matte_max_width)),
+    ]
+    if allow_download:
+        command.append("--allow-download")
+    popen_kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.PIPE,
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
+    process = subprocess.Popen(command, **popen_kwargs)
+    started = time.monotonic()
+    try:
+        while True:
+            now = time.monotonic()
+            if deadline is not None and now > deadline:
+                _kill_process_tree(process)
+                raise TimeoutError("matte_timeout")
+            stage = ""
+            current = 0
+            try:
+                status = json.loads(
+                    status_path.read_text(encoding="utf-8")
+                )
+                if isinstance(status, dict):
+                    stage = str(status.get("stage") or "")
+                    current = int(status.get("current") or 0)
+            except (OSError, ValueError, json.JSONDecodeError):
+                pass
+            if progress is not None:
+                progress.update(current, f"matte worker {stage}")
+            if (
+                stage == "init"
+                and now - started > float(init_timeout_sec)
+            ):
+                _kill_process_tree(process)
+                raise TimeoutError("matte_timeout")
+            if process.poll() is not None:
+                break
+            time.sleep(0.05)
+    finally:
+        if process.poll() is None:
+            _kill_process_tree(process)
+    stderr_text = ""
+    try:
+        _out, stderr_bytes = process.communicate(timeout=10)
+        stderr_text = (stderr_bytes or b"").decode(
+            "utf-8", errors="replace"
+        )
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(process)
+    if process.returncode != 0:
+        if "matte_dependency_missing" in stderr_text:
+            raise RuntimeError("matte_dependency_missing")
+        if "matte_model_not_cached" in stderr_text:
+            raise FileNotFoundError("matte_model_not_cached")
+        raise RuntimeError(
+            f"matte_worker_failed: {stderr_text.strip()[-500:]}"
+        )
     for index, frame_path in enumerate(frame_files):
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("matte_timeout")
@@ -170,36 +401,53 @@ def _segment_frames_to_rgba(
             progress.update(index, f"matte frame {index + 1}")
         with Image.open(frame_path) as image:
             rgb = np.asarray(image.convert("RGB"))
-        original_shape = (rgb.shape[0], rgb.shape[1])
-        seg_rgb = rgb
-        if matte_max_width > 0 and rgb.shape[1] > matte_max_width:
-            seg_height = max(
-                1,
-                int(round(rgb.shape[0] * matte_max_width / rgb.shape[1])),
-            )
-            seg_rgb = np.asarray(
-                Image.fromarray(rgb).resize(
-                    (int(matte_max_width), seg_height),
-                    resample=Image.BILINEAR,
-                )
-            )
+        alpha_path = alphas_dir / f"frame{index:06d}.png"
+        with Image.open(alpha_path) as alpha_image:
+            alpha = np.asarray(alpha_image.convert("L"))
+        rgba = _compose_rgba(rgb, alpha, feather_px)
+        Image.fromarray(rgba, mode="RGBA").save(
+            rgba_dir / f"frame{index:06d}.png",
+            format="PNG",
+        )
+
+
+def _segment_frames_to_rgba(
+    frame_files: Sequence[Path],
+    rgba_dir: Path,
+    *,
+    segment: SegmentFrameFn | None,
+    feather_px: float,
+    matte_max_width: int = 640,
+    deadline: float | None = None,
+    progress: TaskProgress | None = None,
+    init_timeout_sec: float = 45.0,
+    allow_download: bool = False,
+) -> None:
+    if segment is None:
+        _segment_frames_via_worker(
+            frame_files,
+            rgba_dir,
+            feather_px=feather_px,
+            matte_max_width=matte_max_width,
+            deadline=deadline,
+            progress=progress,
+            init_timeout_sec=init_timeout_sec,
+            allow_download=allow_download,
+        )
+        return
+    for index, frame_path in enumerate(frame_files):
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError("matte_timeout")
+        if progress is not None:
+            progress.update(index, f"matte frame {index + 1}")
+        with Image.open(frame_path) as image:
+            rgb = np.asarray(image.convert("RGB"))
+        seg_rgb = _downscale_rgb(rgb, matte_max_width)
         alpha = _normalize_alpha(
             segment(seg_rgb),
             (seg_rgb.shape[0], seg_rgb.shape[1]),
         )
-        if alpha.shape != original_shape:
-            alpha = np.asarray(
-                Image.fromarray(alpha).resize(
-                    (original_shape[1], original_shape[0]),
-                    resample=Image.BILINEAR,
-                )
-            )
-        if feather_px > 0:
-            alpha_image = Image.fromarray(alpha).filter(
-                ImageFilter.GaussianBlur(radius=float(feather_px))
-            )
-            alpha = np.asarray(alpha_image)
-        rgba = np.dstack([rgb, alpha]).astype(np.uint8)
+        rgba = _compose_rgba(rgb, alpha, feather_px)
         Image.fromarray(rgba, mode="RGBA").save(
             rgba_dir / f"frame{index:06d}.png",
             format="PNG",
@@ -277,7 +525,7 @@ def _finish_alpha_webm(
     dest: Path,
 ) -> MediaProbe:
     probe = probe_media(temporary)
-    if not probe.has_video or not _webm_has_alpha(temporary):
+    if not probe.has_video or not probe_webm_has_alpha(temporary):
         raise ValueError("invalid_alpha_webm")
     temporary.replace(dest)
     return probe_media(dest)
@@ -297,6 +545,7 @@ def render_foreground_alpha_webm(
     init_timeout_sec: float = 45.0,
     matte_max_width: int = 640,
     progress_dir: Path | None = None,
+    allow_matte_download: bool = False,
 ) -> MediaProbe:
     """Render only [start, start+duration] of the presenter with alpha."""
     if duration_sec > max_duration_sec:
@@ -319,11 +568,15 @@ def render_foreground_alpha_webm(
         )
     )
     deadline = time.monotonic() + budget
-    segment = (
-        segment_frame_fn
-        if segment_frame_fn is not None
-        else _default_segment_fn(init_timeout_sec=init_timeout_sec)
-    )
+    if segment_frame_fn is None and not _rembg_available():
+        raise RuntimeError("matte_dependency_missing")
+    if (
+        segment_frame_fn is None
+        and not allow_matte_download
+        and not matte_model_cached()
+    ):
+        raise FileNotFoundError("matte_model_not_cached")
+    segment = segment_frame_fn
     dest = Path(output_webm).expanduser()
     if dest.suffix.lower() != ".webm":
         dest = dest.with_suffix(".webm")
@@ -372,6 +625,8 @@ def render_foreground_alpha_webm(
                 matte_max_width=int(matte_max_width),
                 deadline=deadline,
                 progress=progress,
+                init_timeout_sec=init_timeout_sec,
+                allow_download=allow_matte_download,
             )
             _encode_alpha_webm(
                 ffmpeg,
@@ -416,6 +671,7 @@ def render_foreground_alpha_webm_from_segments(
     init_timeout_sec: float = 45.0,
     matte_max_width: int = 640,
     progress_dir: Path | None = None,
+    allow_matte_download: bool = False,
 ) -> MediaProbe:
     """Matte the presenter by stitching real BaseTimeline source segments.
 
@@ -454,11 +710,15 @@ def render_foreground_alpha_webm_from_segments(
         )
     )
     deadline = time.monotonic() + budget
-    segment = (
-        segment_frame_fn
-        if segment_frame_fn is not None
-        else _default_segment_fn(init_timeout_sec=init_timeout_sec)
-    )
+    if segment_frame_fn is None and not _rembg_available():
+        raise RuntimeError("matte_dependency_missing")
+    if (
+        segment_frame_fn is None
+        and not allow_matte_download
+        and not matte_model_cached()
+    ):
+        raise FileNotFoundError("matte_model_not_cached")
+    segment = segment_frame_fn
     dest = Path(output_webm).expanduser()
     if dest.suffix.lower() != ".webm":
         dest = dest.with_suffix(".webm")
@@ -510,6 +770,8 @@ def render_foreground_alpha_webm_from_segments(
                 matte_max_width=int(matte_max_width),
                 deadline=deadline,
                 progress=progress,
+                init_timeout_sec=init_timeout_sec,
+                allow_download=allow_matte_download,
             )
             _encode_alpha_webm(
                 ffmpeg,
@@ -524,3 +786,7 @@ def render_foreground_alpha_webm_from_segments(
         raise ValueError("invalid_matte_source") from exc
     finally:
         temporary.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(_matte_worker_main(sys.argv[1:]))

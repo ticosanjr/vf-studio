@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from pydantic import ValidationError
 
 import vf_core
@@ -25,16 +26,29 @@ from vf_core.envelope import (
     map_edited_window_to_source,
     stage_kdenlive_path,
 )
+from vf_core.ffmpeg import (
+    find_ffmpeg,
+    probe_webm_has_alpha,
+    run_ffmpeg_safe,
+)
 from vf_core.kdenlive import (
     KdenliveAsset,
     KdenliveClipItem,
     KdenliveProfile,
+    KdenliveProjectSpec,
     KdenliveTrackSpec,
+)
+from vf_core.melt import find_melt
+from vf_core.qa_sheet import (
+    _build_contact_sheet,
+    _qa_time_budget,
+    generate_qa_contact_sheet,
 )
 from vf_core.review import build_review_html
 from vf_core.validator import (
     _collect_attributions,
     _credits_markdown,
+    _load_catalogs,
     validate_final_project,
 )
 
@@ -578,12 +592,13 @@ def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
 
 
 def test_public_phase5_api() -> None:
-    assert vf_core.__version__ == "1.2.0"
+    assert vf_core.__version__ == "1.3.0"
     assert callable(vf_core.configure_clean_cli)
     assert callable(vf_core.map_edited_window_to_source)
     assert callable(vf_core.canonical_final_kdenlive_path)
     assert callable(vf_core.stage_kdenlive_path)
     assert callable(vf_core.validate_final_project)
+    assert callable(vf_core.probe_webm_has_alpha)
 
 
 def test_task_progress_and_timeout(tmp_path: Path) -> None:
@@ -747,3 +762,309 @@ def test_review_html_drag_drop_and_overrides(tmp_path: Path) -> None:
     assert "review_overrides.json" in text
     assert "motion-select" in text
     assert "00:01" in text and "00:03" in text
+
+
+def test_validator_exempts_audio_pool_and_cache_mp4s(
+    tmp_path: Path,
+) -> None:
+    kdenlive, job_path, out_dir = _project(tmp_path)
+    audio_pool = out_dir / "audio_pool"
+    audio_pool.mkdir(parents=True)
+    (audio_pool / "song.mp4").write_bytes(b"pool audio")
+    cache_dir = out_dir / "cache"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "preview.mp4").write_bytes(b"cache preview")
+
+    result = validate_final_project(kdenlive, job_path)
+
+    assert result["ok"] is True, result["errors"]
+    assert result["mp4_count"] == 0
+    assert result["video_track_roles"]["V1"] == "source"
+    assert result["video_track_roles"]["V3"] == "graphics"
+
+
+def test_validator_catalog_fallback_fills_creator(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "broll_catalog.json").write_text(
+        json.dumps(
+            {
+                "cand-1": {
+                    "local_path": "/tmp/shared.mp4",
+                    "creator": "Ada Lovelace",
+                    "license": "CC-BY",
+                    "license_version": "4.0",
+                    "provider": "openverse",
+                    "source_url": "https://example.test/shared",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    catalogs = _load_catalogs([tmp_path])
+    entries, incomplete = _collect_attributions(
+        [
+            (
+                "broll",
+                tmp_path / "manifests" / "broll.json",
+                {
+                    "assets": [
+                        {
+                            "asset_id": "no_creator",
+                            "path": "/tmp/shared.mp4",
+                            "creator": "",
+                            "license": "CC-BY",
+                            "provider": "openverse",
+                        }
+                    ]
+                },
+            )
+        ],
+        catalogs,
+        [tmp_path],
+    )
+    assert entries[0]["creator"] == "Ada Lovelace"
+    assert entries[0]["license_version"] == "4.0"
+    assert incomplete == []
+
+
+def test_probe_webm_has_alpha_real_opaque_and_missing(
+    tmp_path: Path,
+) -> None:
+    ffmpeg = find_ffmpeg()
+    alpha_webm = tmp_path / "alpha.webm"
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:d=1:r=10",
+            "-vf",
+            "format=yuva420p,geq=r='255':g='0':b='0':a='128'",
+            "-c:v",
+            "libvpx-vp9",
+            "-pix_fmt",
+            "yuva420p",
+            "-auto-alt-ref",
+            "0",
+            "-b:v",
+            "0",
+            "-crf",
+            "30",
+            str(alpha_webm),
+        ],
+        timeout=120.0,
+        stage="core_alpha_probe",
+    )
+    assert probe_webm_has_alpha(alpha_webm) is True
+
+    opaque_webm = tmp_path / "opaque.webm"
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=64x64:d=1:r=10",
+            "-c:v",
+            "libvpx-vp9",
+            "-pix_fmt",
+            "yuv420p",
+            "-auto-alt-ref",
+            "0",
+            "-b:v",
+            "0",
+            "-crf",
+            "30",
+            str(opaque_webm),
+        ],
+        timeout=120.0,
+        stage="core_opaque_probe",
+    )
+    assert probe_webm_has_alpha(opaque_webm) is False
+    assert probe_webm_has_alpha(tmp_path / "missing.webm") is False
+    corrupt = tmp_path / "corrupt.webm"
+    corrupt.write_bytes(b"not a webm")
+    assert probe_webm_has_alpha(corrupt) is False
+
+
+def test_qa_time_budget_adaptive() -> None:
+    budget, per_frame = _qa_time_budget(8, 600.0, 0.0)
+    assert budget == 190.0
+    assert per_frame == 25.0
+    budget_one, per_one = _qa_time_budget(1, 10.0, 0.0)
+    assert budget_one == 120.0
+    assert per_one == 120.0
+    budget_explicit, per_explicit = _qa_time_budget(2, 2.0, 60.0)
+    assert budget_explicit == 60.0
+    assert per_explicit == 30.0
+
+
+def test_qa_contact_sheet_portrait_cell_ratio(tmp_path: Path) -> None:
+    frames: list[tuple[int, Path, str]] = []
+    for index in range(2):
+        path = tmp_path / f"portrait{index}.png"
+        Image.new("RGB", (180, 320), (20, 40, 200)).save(path)
+        frames.append((index * 15, path, "uniform"))
+    sheet_path = _build_contact_sheet(
+        frames, fps=30.0, output_dir=tmp_path
+    )
+    with Image.open(sheet_path) as sheet:
+        width, height = sheet.size
+    # 2 columns x 1 row of 480x853 cells + 28px label strip.
+    assert (width, height) == (960, 881)
+
+
+def test_qa_sheet_directed_samples_from_job(tmp_path: Path) -> None:
+    if find_melt() is None:
+        pytest.skip("melt not found")
+    ffmpeg = find_ffmpeg()
+    video = tmp_path / "directed.mp4"
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=320x180:d=2:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(video),
+        ],
+        timeout=120.0,
+        stage="core_qa_directed_video",
+    )
+    asset = KdenliveAsset(
+        asset_id="base",
+        path=str(video),
+        kind="video",
+        duration_frames=60,
+        width=320,
+        height=180,
+        fps_num=30,
+        fps_den=1,
+    )
+    clip = KdenliveClipItem(
+        asset_id="base",
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=60,
+    )
+    spec = KdenliveProjectSpec(
+        profile=_profile(),
+        assets=[asset],
+        tracks=[
+            KdenliveTrackSpec(
+                name="V1", kind="video", clips=[clip]
+            ),
+            KdenliveTrackSpec(
+                name="A1", kind="audio", clips=[clip]
+            ),
+        ],
+    )
+    project = tmp_path / "directed.kdenlive"
+    from vf_core.kdenlive import compile_kdenlive_project
+
+    compile_kdenlive_project(spec, project)
+    broll_file = tmp_path / "broll.mp4"
+    broll_file.write_bytes(b"broll")
+    broll = StageManifest(
+        stage="broll",
+        base_video=str(video),
+        assets=[
+            AssetEntry(
+                asset_id="directed_broll",
+                stage="broll",
+                kind="video",
+                path=str(broll_file),
+                start_sec=0.5,
+                end_sec=1.5,
+                duration_sec=1.0,
+                z_hint=10,
+            )
+        ],
+        created_at_utc="2026-12-10T00:00:00Z",
+    )
+    manifests_dir = tmp_path / "manifests"
+    manifests_dir.mkdir()
+    broll_path = manifests_dir / "broll.json"
+    write_json_atomic(broll_path, broll)
+    motion = StageManifest(
+        stage="motion",
+        base_video=str(video),
+        assets=[],
+        created_at_utc="2026-12-10T00:00:00Z",
+        meta={
+            "v1_camera_fx": [
+                {
+                    "start_sec": 0.0,
+                    "end_sec": 1.0,
+                    "effect": "zoom_in",
+                    "keyframes": [],
+                }
+            ]
+        },
+    )
+    motion_path = manifests_dir / "motion.json"
+    write_json_atomic(motion_path, motion)
+    base = BaseTimeline(
+        source_video=str(video),
+        edited_duration_sec=2.0,
+        profile=_profile(),
+        assets=[asset.model_copy(deep=True)],
+        tracks=[
+            KdenliveTrackSpec(
+                name="V1", kind="video", clips=[clip]
+            ),
+            KdenliveTrackSpec(
+                name="A1", kind="audio", clips=[clip]
+            ),
+        ],
+    )
+    base_path = tmp_path / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    job = JobState(
+        job_id="qa-directed",
+        project_dir=str(tmp_path),
+        source_video=str(video),
+        base_timeline_path=str(base_path),
+        completed_stages=["cut", "broll", "motion"],
+        manifests={
+            "broll": str(broll_path),
+            "motion": str(motion_path),
+        },
+    )
+    job_path = tmp_path / "job_state.json"
+    write_json_atomic(job_path, job)
+
+    result = generate_qa_contact_sheet(
+        project,
+        tmp_path / "qa directed out",
+        max_frames=6,
+        timeout_sec=0.0,
+        job_state_path=job_path,
+    )
+    assert result["ok"] is True, result
+    assert result["per_frame_timeout_sec"] >= 25.0
+    labels = result["labels"]
+    assert any(str(label).startswith("broll:") for label in labels)
+    assert any(str(label).startswith("camera_fx:") for label in labels)
+    report_html = Path(result["qa_report_path"]).read_text(
+        encoding="utf-8"
+    )
+    assert "broll:directed_broll" in report_html

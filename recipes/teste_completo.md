@@ -32,7 +32,10 @@ Ao adicionar um MCP futuro ao `mcp_registry.json`, some a etapa dele aqui.
 `sample_only=True` se o usuário não passou glossário; confira
 `post_glossary_candidates` e, havendo termos novos, repita com
 `glossary=[...]` — se `post_glossary_candidates == []`, **não repita o
-ASR**) → `cut_transcript` paginado: repita com
+ASR**. Nota: `sample_only=True` **não** retorna candidatos aproveitáveis
+em `post_glossary_candidates` (os clips detectados ainda não têm texto
+transcrito, então a lista vem vazia) — os candidatos reais vêm do
+analyze completo) → `cut_transcript` paginado: repita com
 `offset=next_offset` até `read_progress.complete == true` →
 `cut_plan` (resolver gates + `verify_audio=True` até
 `verify_passed == true` e `export_blocked == false`; para ajustar um
@@ -81,7 +84,11 @@ item por `candidate_id` (o do `broll_catalog.json` da busca; título,
 licença e créditos são herdados do catálogo) e com
 `fade_in_sec`/`fade_out_sec` **dentro de cada item**, nunca como
 argumentos do apply. Limites duros da busca: vídeo `<= 40 MB` e
-`<= 180 s` (pré-corte `.mkv` na aplicação).
+`<= 180 s` (pré-corte `.mkv` na aplicação); downloads novos ficam
+em `broll_pool/` (nada de mídia solta na raiz da saída).
+
+Após o apply final, rode `broll_cleanup_unused` para remover do
+`broll_pool/` os downloads não referenciados pelo manifesto.
 
 Confira o `review.html`, a contagem vídeo+imagem por janela de 45 s
 (meta `1+1 / 45 s`), avisos `broll_image_upscaled` quando houver, e
@@ -99,7 +106,9 @@ free/keyless/local, zero síntese procedural) → `audio_apply` com o
 `job_state_path` atualizado, `dialogue_mode="auto"`,
 `normalize_dialogue=True`, `dialogue_target_lufs=-16.0` e
 `generate_review_html=True`, referenciando música e SFX por
-`candidate_id` do `audio_catalog.json`. Os ganhos e o loop da cama vão
+`candidate_id` do `audio_catalog.json` (downloads em `audio_pool/`;
+após o apply, `audio_cleanup_unused` remove os não referenciados).
+Os ganhos e o loop da cama vão
 **dentro do item de música** (`loop`, `base_gain_db` e `duck_gain_db`
 de cada item), nunca como argumentos do apply.
 
@@ -110,7 +119,10 @@ normalized_wav com `dialogue_a1_norm.wav`), `true_peak_dbtp`/
 
 ## Etapa 5 — `vf-motion` (compilação final unificada do vídeo longo)
 
-`motion_health` (confira `matte_ok`/`matte_health`) →
+`motion_health` (confira `matte_ok` — sempre igual a
+`matte_health.ok`, **sem download implícito** de pesos; baixe o modelo
+só com `allow_matte_download=True` explícito se quiser `text_behind`
+real) →
 `motion_suggest_camera_fx` (sugestões de câmera sincronizadas à fala,
 desviando de B-roll) → `motion_render_graphic` (pelo menos 1 gráfico
 `kpi_counter` ou `bar_chart` + 1 `lower_third`) → `motion_apply` sem
@@ -124,7 +136,9 @@ o letreiro nunca travar o fluxo.
 
 Isto atualiza **1 único arquivo `.kdenlive` final**
 (`teste_completo_out/<stem>_final.kdenlive`, estágios em
-`stages/<stem>_motion.kdenlive`) contendo tudo junto no mesmo projeto:
+`stages/<stem>_motion.kdenlive`) contendo tudo junto no mesmo projeto,
+com o retorno persistido em `motion_apply_result.json` (warnings,
+contagens e caminhos, mesmo se a sessão cair no meio):
 decupagem (`V1`/`A1`), B-rolls vídeo+imagem (`V2`), motion (`V3`/`V4`),
 áudio nivelado/ducked/SFX (`A1`/`A2`/`A3`) e legendas smart alinhadas
 (`.ass`). Confira o `review_motion.html` e `0` `.mp4` gerados.
@@ -133,7 +147,8 @@ decupagem (`V1`/`A1`), B-rolls vídeo+imagem (`V2`), motion (`V3`/`V4`),
 
 `shorts_health` → `shorts_suggest_hooks(max_hooks=5)` → escolha **3
 ganchos distintos** (sem terminar em conector suspenso) e chame
-`shorts_create` 3 vezes gerando:
+`shorts_create` 3 vezes com `generate_qa_sheet=True` (cada Short ganha
+seu `qa_contact_sheet.png` vertical 9:16 para conferência visual):
 
 - `short_01/short_01.kdenlive` com `layout="full_face"`;
 - `short_02/short_02.kdenlive` com `layout="split_screen"` usando um
@@ -161,7 +176,7 @@ Via CLI do `vf-core`, sem depender do binário no `PATH`:
 
 ```bash
 uv run --project <raiz>/vf-core vf-core validate-project teste_completo_out/<stem>_final.kdenlive --job-state <job_state_path>
-uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/<stem>_final.kdenlive --output-dir teste_completo_out
+uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/<stem>_final.kdenlive --output-dir teste_completo_out --job-state <job_state_path> --timeout 0
 ```
 
 Confira `ok == true` no relatório de validação, a geração de
@@ -180,6 +195,8 @@ Entregue um resumo estruturado contendo:
 - caminhos dos 3 projetos de Shorts (`short_01`, `short_02`, `short_03`);
 - caminhos de `review.html`, `review_audio.html` e `review_motion.html`;
 - caminhos de `final_validation_report.json` e `CREDITS.md`;
+- caminho de `motion_apply_result.json` e os `qa_contact_sheet.png`
+  dos Shorts (`short_01`/`short_02`/`short_03`);
 - tabela de licenças/atribuições de todos os assets usados;
 - estatísticas: vídeos/imagens de B-roll aplicados vs. meta `1+1 / 45 s`,
   status do alinhamento CTC (`alignment_applied`/`alignment_reason`/

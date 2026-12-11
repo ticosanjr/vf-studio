@@ -1368,3 +1368,92 @@ def test_camera_fx_and_source_in_clamp_in_compiled_envelope(
                     for props in _filter_props(entry)
                 )
     assert "qtblend" in fx_services
+
+
+def test_envelope_logical_bands_separate_z_hints(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    broll_file = tmp_path / "band_broll.mp4"
+    broll_file.write_bytes(b"broll band")
+    graphic_file = tmp_path / "band_graphic.mp4"
+    graphic_file.write_bytes(b"graphic band")
+    presenter_file = tmp_path / "band_presenter.mp4"
+    presenter_file.write_bytes(b"presenter band")
+    broll = _manifest(
+        stage="broll",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="band_broll",
+                stage="broll",
+                kind="video",
+                path=str(broll_file),
+                start_sec=0.0,
+                end_sec=1.0,
+                duration_sec=1.0,
+                z_hint=10,
+            ),
+            AssetEntry(
+                asset_id="band_presenter",
+                stage="broll",
+                kind="video",
+                path=str(presenter_file),
+                start_sec=0.5,
+                end_sec=1.5,
+                duration_sec=1.0,
+                z_hint=30,
+            ),
+        ],
+    )
+    motion = _manifest(
+        stage="motion",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="band_graphic",
+                stage="motion",
+                kind="video",
+                path=str(graphic_file),
+                start_sec=2.0,
+                end_sec=3.0,
+                duration_sec=1.0,
+                z_hint=20,
+            )
+        ],
+    )
+    broll_path = _write_manifest(tmp_path, "broll.json", broll)
+    motion_path = _write_manifest(tmp_path, "motion.json", motion)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={
+            "broll": str(broll_path),
+            "motion": str(motion_path),
+        },
+    )
+    output = tmp_path / "bands.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    report = validate_kdenlive_file(output)
+    assert report["ok"] is True
+    assert report["video_tracks"] == 4
+
+    root = ET.parse(output).getroot()
+    broll_playlist, _entry = _entry_for_resource(
+        root, "band_broll.mp4"
+    )
+    graphic_playlist, _entry = _entry_for_resource(
+        root, "band_graphic.mp4"
+    )
+    presenter_playlist, _entry = _entry_for_resource(
+        root, "band_presenter.mp4"
+    )
+    # Disjoint-in-time z=10/z=20 entries must not share a bucket track.
+    assert len({broll_playlist, graphic_playlist, presenter_playlist}) == 3
+    def _num(playlist_id: str) -> int:
+        return int(playlist_id.removeprefix("playlist"))
+    assert _num(broll_playlist) < _num(graphic_playlist) < _num(
+        presenter_playlist
+    )

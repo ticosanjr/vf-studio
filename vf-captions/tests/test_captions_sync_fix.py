@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 from vf_core.contracts import (
     EditedSentence,
@@ -13,6 +14,7 @@ from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
 
 from vf_captions.aligner import (
     _aggregate_word_spans,
+    _clamp_words_to_speech_end,
     _ctc_tokens_for_words,
     _normalize_word_for_ctc,
     _viterbi_align_tokens,
@@ -707,7 +709,7 @@ def test_aligner_reuse_reason_and_work_dir_discovery(
     assert missing_info_transcript.sentences[0].words
 
 
-def test_chunker_tail_linger_clamped_when_aligned() -> None:
+def test_chunker_tail_linger_respected_when_aligned() -> None:
     transcript = _transcript(
         [
             ("um", 1.0, 1.2),
@@ -718,6 +720,7 @@ def test_chunker_tail_linger_clamped_when_aligned() -> None:
         duration=2.0,
     )
     warnings: list[str] = []
+    notes: list[str] = []
     chunks = build_caption_chunks(
         transcript,
         [{"start_sec": 0.0, "end_sec": 2.0}],
@@ -725,7 +728,222 @@ def test_chunker_tail_linger_clamped_when_aligned() -> None:
         tail_linger_sec=0.22,
         alignment_applied=True,
         warnings_out=warnings,
+        tail_linger_note_out=notes,
     )
 
+    # v1.4: no hidden 0.12 clamp — 0.22 is honored when the gap allows.
+    assert "tail_linger_clamped" not in warnings
+    assert notes == []
+    assert chunks[-1].end_sec == pytest.approx(1.62, abs=0.02)
+
+
+def test_chunker_tail_linger_clamped_by_next_chunk_note() -> None:
+    transcript = _transcript(
+        [
+            ("um", 0.0, 1.0),
+            ("dois", 1.05, 2.0),
+        ],
+        sentence_start=0.0,
+        sentence_end=2.0,
+        duration=2.0,
+    )
+    warnings: list[str] = []
+    notes: list[str] = []
+    chunks = build_caption_chunks(
+        transcript,
+        [{"start_sec": 0.0, "end_sec": 2.0}],
+        preset="yt_clean",
+        max_words_per_line=1,
+        max_lines=1,
+        tail_linger_sec=0.22,
+        alignment_applied=True,
+        warnings_out=warnings,
+        tail_linger_note_out=notes,
+    )
+    assert len(chunks) == 2
     assert "tail_linger_clamped" in warnings
-    assert chunks[-1].end_sec < 1.6
+    assert notes and "next_chunk_gap" in notes[0]
+    assert chunks[0].end_sec <= chunks[1].start_sec
+
+
+def test_clamp_words_to_speech_end_rms_synthetic() -> None:
+    sample_rate = 16000
+    tone = (
+        np.sin(2 * np.pi * 440 * np.arange(12800) / sample_rate)
+        * 0.5
+    )
+    silence = np.zeros(22400)
+    audio = np.concatenate([tone, silence]).astype(np.float32)
+    words = [
+        EditedWord(
+            word="inicio",
+            edited_start_sec=0.0,
+            edited_end_sec=0.4,
+            source_start_sec=0.0,
+            source_end_sec=0.4,
+        ),
+        EditedWord(
+            word="esticada",
+            edited_start_sec=0.4,
+            edited_end_sec=2.1,
+            source_start_sec=0.4,
+            source_end_sec=2.1,
+        ),
+    ]
+    clamped = _clamp_words_to_speech_end(words, audio, sample_rate)
+    assert clamped[-1].source_end_sec <= 0.92
+    assert clamped[-1].source_end_sec >= 0.46
+    assert clamped[-1].edited_end_sec <= 0.92
+
+    muted = np.zeros_like(audio)
+    untouched = _clamp_words_to_speech_end(words, muted, sample_rate)
+    assert untouched[-1].source_end_sec == pytest.approx(2.1)
+
+
+def test_hyphen_tokens_merged_into_single_word() -> None:
+    for tokens in (
+        [("e", 0.0, 0.2), ("-mail", 0.2, 0.5)],
+        [("e", 0.0, 0.15), ("-", 0.15, 0.25), ("mail", 0.25, 0.5)],
+    ):
+        transcript = _transcript(
+            tokens,
+            sentence_start=0.0,
+            sentence_end=0.5,
+            duration=1.0,
+        )
+        chunks = build_caption_chunks(
+            transcript,
+            [{"start_sec": 0.0, "end_sec": 1.0}],
+            preset="editorial_gold",
+            tail_linger_sec=0.0,
+        )
+        texts = [word.text for chunk in chunks for word in chunk.words]
+        assert texts == ["e-mail"]
+
+
+def test_final_word_duration_cap_with_gap() -> None:
+    long_sentence = EditedSentence(
+        id=0,
+        edited_start_sec=0.0,
+        edited_end_sec=2.0,
+        source_start_sec=0.0,
+        source_end_sec=2.0,
+        text="casa",
+        words=[
+            EditedWord(
+                word="casa",
+                edited_start_sec=0.0,
+                edited_end_sec=2.0,
+                source_start_sec=0.0,
+                source_end_sec=2.0,
+            )
+        ],
+    )
+    next_sentence = EditedSentence(
+        id=1,
+        edited_start_sec=3.0,
+        edited_end_sec=3.5,
+        source_start_sec=3.0,
+        source_end_sec=3.5,
+        text="depois",
+        words=[
+            EditedWord(
+                word="depois",
+                edited_start_sec=3.0,
+                edited_end_sec=3.5,
+                source_start_sec=3.0,
+                source_end_sec=3.5,
+            )
+        ],
+    )
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=4.0,
+        sentences=[long_sentence, next_sentence],
+    )
+    chunks = build_caption_chunks(
+        transcript,
+        [{"start_sec": 0.0, "end_sec": 4.0}],
+        preset="editorial_gold",
+        tail_linger_sec=0.0,
+    )
+    # cap = 0 + max(0.38, 4*0.12+0.24) = 0.72
+    assert chunks[0].words[0].end_sec == pytest.approx(0.72, abs=0.02)
+
+
+def test_aligner_partial_cut_cache_reason_trimmed_clips(
+    tmp_path: Path,
+) -> None:
+    source = _make_mp4(tmp_path / "source.mp4")
+    first = _transcript(
+        [("um", 1.0, 1.2), ("dois", 1.2, 1.4)],
+        sentence_start=1.0,
+        sentence_end=1.6,
+        duration=4.0,
+    )
+    second = EditedSentence(
+        id=1,
+        edited_start_sec=2.5,
+        edited_end_sec=3.1,
+        source_start_sec=2.5,
+        source_end_sec=3.1,
+        text="tres quatro",
+        words=[
+            EditedWord(
+                word="tres",
+                edited_start_sec=2.5,
+                edited_end_sec=2.8,
+                source_start_sec=2.5,
+                source_end_sec=2.8,
+            ),
+            EditedWord(
+                word="quatro",
+                edited_start_sec=2.8,
+                edited_end_sec=3.1,
+                source_start_sec=2.8,
+                source_end_sec=3.1,
+            ),
+        ],
+    )
+    transcript = first.model_copy(
+        update={"sentences": [first.sentences[0], second]}
+    )
+    cut_file = _cut_words_file(
+        tmp_path / "aligned_words.json",
+        [
+            {
+                "index": 0,
+                "text": "um",
+                "start_sample": 50400,
+                "end_sample": 60000,
+            },
+            {
+                "index": 1,
+                "text": "dois",
+                "start_sample": 60000,
+                "end_sample": 69600,
+            },
+        ],
+    )
+
+    class FakeAligner:
+        def align_words(self, audio, sample_rate, words):
+            return [(0.0, 0.3)] * len(words)
+
+    _aligned, info = align_transcript_ranges(
+        transcript,
+        source,
+        [(0.0, 4.0)],
+        mode="auto",
+        model_loader=lambda model_id, *, device: FakeAligner(),
+        cache_dir=tmp_path / "cache-partial",
+        cut_aligned_words_path=cut_file,
+    )
+    assert info["reused_cut_alignments"] == 1
+    assert info["reuse_reason"] == (
+        "cut_cache_only_covers_trimmed_clips"
+    )

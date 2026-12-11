@@ -11,6 +11,7 @@ from .envelope import (
     strip_final_suffix,
     upsert_stage_manifest,
 )
+from .ffmpeg import probe_webm_has_alpha
 from .kdenlive import (
     KdenliveCornersSpec,
     KdenliveCropSpec,
@@ -24,7 +25,7 @@ from .review import build_review_html, build_transcript_check_html
 from .transcript import resolve_transcript
 from .validator import validate_final_project
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 __all__ = [
     "__version__",
@@ -41,6 +42,7 @@ __all__ = [
     "configure_clean_cli",
     "generate_qa_contact_sheet",
     "load_workspace_env",
+    "probe_webm_has_alpha",
     "map_edited_window_to_source",
     "render_kdenlive_mp4",
     "resolve_transcript",

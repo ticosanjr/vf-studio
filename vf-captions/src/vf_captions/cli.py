@@ -158,6 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     generate_parser.add_argument("--project-name", default="")
     generate_parser.add_argument("--style-rotation", default="")
+    generate_parser.add_argument("--exclude-terms", default="")
     generate_parser.add_argument(
         "--text-corrections",
         default="",
@@ -267,6 +268,11 @@ def main(argv: list[str] | None = None) -> int:
                 allow_fallback_asr=args.allow_fallback_asr,
                 project_name=args.project_name,
                 text_corrections=text_corrections,
+                exclude_terms=([
+                    term.strip()
+                    for term in args.exclude_terms.split(",")
+                    if term.strip()
+                ] if args.exclude_terms else None),
                 style_rotation=[
                     item.strip()
                     for item in args.style_rotation.split(",")

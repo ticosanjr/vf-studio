@@ -128,6 +128,7 @@ def _prepare_job_copy(
         "base_video",
         "base_timeline_path",
         "edited_transcript_path",
+        "cut_aligned_words_path",
     ):
         value = getattr(job, field)
         if value:
@@ -166,9 +167,15 @@ def _standalone_job(
 def _find_cut_aligned_words(
     job_path: Path,
     extra_dirs: Sequence[Path] = (),
+    *,
+    job: JobState | None = None,
 ) -> Path | None:
     """Locate vf-cut's ``aligned_words.json`` near the job state."""
     candidates: list[Path] = []
+    if job is not None and job.cut_aligned_words_path:
+        candidates.append(
+            _resolve_path(job_path.parent, job.cut_aligned_words_path)
+        )
     for base in [job_path.parent, *extra_dirs]:
         candidates.extend(
             [
@@ -250,6 +257,7 @@ def generate_captions_project(
     project_name: str = "",
     text_corrections: Mapping[str, str] | None = None,
     style_rotation: Sequence[str] = (),
+    exclude_terms: Sequence[str] | None = None,
 ) -> CaptionGenerateResult:
     configure_clean_cli()
     if job_state_path is None and video_path is None:
@@ -319,6 +327,7 @@ def generate_captions_project(
             hook_preset=smart_hook_preset,
             body_preset=preset,
             style_rotation=style_rotation,
+            exclude_terms=exclude_terms,
         )
         if not selected_moments:
             raise ValueError("empty_ass_events")
@@ -348,6 +357,7 @@ def generate_captions_project(
     cut_aligned_words_path = _find_cut_aligned_words(
         job_path,
         find_dirs,
+        job=job,
     )
     transcript, alignment = align_transcript_ranges(
         transcript,
@@ -366,12 +376,9 @@ def generate_captions_project(
         transcript,
     )
     alignment_applied = bool(alignment.get("applied"))
-    effective_tail_linger_sec = (
-        min(tail_linger_sec, 0.12)
-        if alignment_applied
-        else tail_linger_sec
-    )
+    effective_tail_linger_sec = min(float(tail_linger_sec), 0.25)
     chunk_warnings: list[str] = []
+    tail_linger_notes: list[str] = []
     max_sentence_tail_expand_sec = (
         0.12 if alignment_applied else 0.45
     )
@@ -384,13 +391,14 @@ def generate_captions_project(
         max_words_per_line=max_words_per_line,
         max_lines=max_lines,
         uppercase=uppercase,
-        tail_linger_sec=effective_tail_linger_sec,
+        tail_linger_sec=float(tail_linger_sec),
         min_last_word_sec=min_last_word_sec,
         timing_offset_ms=timing_offset_ms,
         max_sentence_tail_expand_sec=max_sentence_tail_expand_sec,
         text_corrections=text_corrections,
         alignment_applied=alignment_applied,
         warnings_out=chunk_warnings,
+        tail_linger_note_out=tail_linger_notes,
     )
     range_presets = _range_presets(computed_ranges, selected_moments)
     source_stem = Path(job.source_video).stem
@@ -508,6 +516,7 @@ def generate_captions_project(
         reused_cut_alignments=reused_cut_alignments,
         reuse_reason=str(alignment.get("reuse_reason", "")),
         effective_tail_linger_sec=float(effective_tail_linger_sec),
+        tail_linger_note=tail_linger_notes[0] if tail_linger_notes else "",
         warnings=chunk_warnings,
         range_presets=range_presets,
         alignment_reason=str(alignment.get("reason", "")),

@@ -29,7 +29,7 @@ from vf_core.transcript import resolve_transcript
 from . import __version__
 from .cues import suggest_audio_cues
 from .pipeline import apply_audio_project, render_audio_kdenlive
-from .providers import providers_status, search_audio
+from .providers import cleanup_unused_audio_pool, providers_status, search_audio
 
 mcp = FastMCP("vf-audio", version=__version__)
 
@@ -42,6 +42,10 @@ _FIX_HINTS = {
     ),
     "audio_asset_missing": (
         "Confira local_path: o arquivo precisa existir antes do apply."
+    ),
+    "audio_manifest_missing": (
+        "Rode audio_apply antes de limpar o pool: falta "
+        "manifests/audio.json no output_dir."
     ),
     "audio_candidate_not_found": (
         "Busque com audio_search antes e envie um candidate_id "
@@ -82,6 +86,8 @@ def _error_code(exc: Exception) -> str:
             return "transcript_not_found"
         if "audio_asset_missing" in str(exc):
             return "audio_asset_missing"
+        if "audio_manifest_missing" in str(exc):
+            return "audio_manifest_missing"
         return "media_error"
     if isinstance(exc, PermissionError):
         return "output_file_locked"
@@ -91,6 +97,7 @@ def _error_code(exc: Exception) -> str:
         "empty_audio_plan",
         "audio_asset_missing",
         "audio_candidate_not_found",
+        "audio_manifest_missing",
         "sfx_out_of_bounds",
         "music_out_of_bounds",
         "audio_track_too_short",
@@ -469,6 +476,18 @@ def audio_apply(
         generate_review_html=generate_review_html,
         project_name=project_name,
     )
+
+
+@tool_guard
+def audio_cleanup_unused_impl(output_dir: str) -> dict[str, Any]:
+    """Remove unreferenced downloads from ``audio_pool/``."""
+    return cleanup_unused_audio_pool(Path(output_dir))
+
+
+@mcp.tool
+def audio_cleanup_unused(output_dir: str) -> dict[str, Any]:
+    """Remove unreferenced downloads from ``audio_pool/``."""
+    return audio_cleanup_unused_impl(output_dir)
 
 
 @tool_guard

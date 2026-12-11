@@ -419,7 +419,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-audio-mcp.exe",
         "taskkill /f /im vf-shorts-mcp.exe",
         "taskkill /f /im vf-motion-mcp.exe",
-        "vf-studio v2.2.0",
+        "vf-studio v2.3.0",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -439,16 +439,16 @@ def test_unified_bats_and_wrappers_contract() -> None:
     assert "pause" in prepared
     assert "--profile" in preparer
     assert "PROFILE" in preparer
-    assert "vf-studio v2.2.0" in preparer
+    assert "vf-studio v2.3.0" in preparer
 
     for package, version, root_bat, root_prepare in (
-        ("vf-core", "v1.2.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-core", "v1.3.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-cut", "v4.4.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-captions", "v1.3.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-broll", "v1.3.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-audio", "v1.3.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-shorts", "v1.2.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-motion", "v1.2.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-captions", "v1.4.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-broll", "v1.4.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-audio", "v1.4.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-shorts", "v1.3.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-motion", "v1.3.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
     ):
         install_wrapper = (
             REPO_ROOT / package / f"instalar_{package.replace('-', '_')}.bat"
@@ -464,7 +464,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
-    assert "vf-studio v2.2.0" in preparer
+    assert "vf-studio v2.3.0" in preparer
 
 
 def test_register_recipes_preserve_custom_agents_and_commands(
@@ -558,7 +558,7 @@ def test_recipe_covers_every_registered_mcp() -> None:
     assert 'dialogue_mode="auto"' in recipe_text
     assert "motion_apply" in recipe_text
     assert "shorts_create" in recipe_text
-    # v2.2.0 variety + alignment guards (PLAN-vf-studio-v2.2 phase 7).
+    # v2.2.0 variety guards retained; v2.3.0 consolidation guards below.
     assert (
         'style_rotation=["editorial_gold", "cyber_neon", '
         '"cinema_pill", "mono_terminal", "opus_punch"]'
@@ -585,6 +585,16 @@ def test_recipe_covers_every_registered_mcp() -> None:
             assert "duck_gain_db=" not in lowered
             assert "base_gain_db=" not in lowered
             assert "loop=" not in lowered
+    # v2.3.0 consolidation guards: isolated pools, cleanup tools,
+    # directed QA sheet and persisted motion result.
+    assert "broll_pool" in recipe_text
+    assert "audio_pool" in recipe_text
+    assert "broll_cleanup_unused" in recipe_text
+    assert "audio_cleanup_unused" in recipe_text
+    assert "--job-state" in recipe_text
+    assert "motion_apply_result.json" in recipe_text
+    assert "generate_qa_sheet" in recipe_text
+    assert "--timeout 0" in recipe_text
 
 
 def test_register_mcps_profiles(

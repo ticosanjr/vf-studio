@@ -14,7 +14,9 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
 2. `shorts_health` → `shorts_suggest_hooks(max_hooks=5)` e escolha
    **3 ganchos distintos** (se o vídeo for curto demais para 3 janelas sem
    sobreposição, avise explicitamente e gere quantas couberem).
-3. Crie os três projetos com `shorts_create`:
+3. Crie os três projetos com `shorts_create` usando
+   `generate_qa_sheet=True` (cada Short gera seu
+   `qa_contact_sheet.png` vertical 9:16):
    - `short_01/short_01.kdenlive` com `layout="full_face"`;
    - `short_02/short_02.kdenlive` com `layout="split_screen"` usando um
      B-roll da etapa de vídeo longo em `bottom_media_path`
@@ -32,6 +34,7 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
 
 ## Entrega
 
-Mostre os 3 caminhos `.kdenlive` (`short_01`, `short_02`, `short_03`),
+Mostre os 3 caminhos `.kdenlive` (`short_01`, `short_02`, `short_03`)
+e os `qa_contact_sheet.png` de cada um,
 layout e janela de cada um, e só então pergunte se quer render opt-in via
 `shorts_render`. Nenhum `.mp4` é gerado automaticamente.

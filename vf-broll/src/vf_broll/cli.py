@@ -13,6 +13,7 @@ configure_clean_cli()
 
 from .mcp_server import (  # noqa: E402
     broll_apply_impl,
+    broll_cleanup_unused_impl,
     broll_health_impl,
     broll_render_impl,
     broll_search_impl,
@@ -99,6 +100,9 @@ def main(argv: list[str] | None = None) -> int:
         default="auto",
     )
 
+    cleanup_parser = subparsers.add_parser("cleanup-unused")
+    cleanup_parser.add_argument("--output-dir", required=True)
+
     render_parser = subparsers.add_parser("render")
     render_parser.add_argument("kdenlive_path")
     render_parser.add_argument("output_mp4", nargs="?", default="")
@@ -114,6 +118,10 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    if args.command == "cleanup-unused":
+        return _print(
+            broll_cleanup_unused_impl(output_dir=args.output_dir)
+        )
     if args.command == "health":
         return _print(broll_health_impl(""))
     if args.command == "suggest-slots":

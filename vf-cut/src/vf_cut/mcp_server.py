@@ -29,6 +29,7 @@ from vf_core.contracts import (
     read_json_model,
     write_json_atomic,
 )
+from vf_core.envelope import canonical_final_kdenlive_path
 from vf_core.progress import TaskProgress
 
 from . import __version__, aligner, nle, planner, recut, render, verify
@@ -1749,6 +1750,7 @@ def _bridge_export_artifacts(
     )
     write_json_atomic(out_transcript, transcript)
 
+    aligned_words_path = work / "aligned_words.json"
     job = JobState(
         job_id=work.name or "job",
         project_dir=str(work),
@@ -1756,6 +1758,11 @@ def _bridge_export_artifacts(
         base_video=str(primary_path) if primary_path is not None else "",
         base_timeline_path=str(out_base.resolve()),
         edited_transcript_path=str(out_transcript.resolve()),
+        cut_aligned_words_path=(
+            str(aligned_words_path.resolve())
+            if aligned_words_path.is_file()
+            else ""
+        ),
         kdenlive_path=kdenlive_path,
         completed_stages=["cut"],
     )
@@ -2058,7 +2065,7 @@ def _export_impl(
                 nle.write_kdenlive(plan, path)
                 kind = "kdenlive"
                 stage_path = output / "stages" / f"{stem}_cut.kdenlive"
-                final_path = output / f"{stem}_final.kdenlive"
+                final_path = canonical_final_kdenlive_path(output, stem)
                 stage_path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, stage_path)
                 shutil.copyfile(path, final_path)

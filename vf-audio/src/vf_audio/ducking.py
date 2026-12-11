@@ -83,9 +83,13 @@ def build_ducking_keyframes(
     )
     points: list[tuple[float, float]] = []
 
+    envelope_lo = min(float(base_gain_db), float(duck_gain_db))
+    envelope_hi = max(float(base_gain_db), float(duck_gain_db))
+
     def add(moment: float, db: float) -> None:
         clamped = max(0.0, min(clip_duration_sec, moment))
-        points.append((clamped, float(db)))
+        bounded_db = max(envelope_lo, min(envelope_hi, float(db)))
+        points.append((clamped, bounded_db))
 
     if not intervals:
         add(0.0, base_gain_db)

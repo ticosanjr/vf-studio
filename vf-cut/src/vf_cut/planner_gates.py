@@ -610,6 +610,14 @@ def _boundary_residuals(
             if overlap_length <= 2 and absolute_left_start > 0:
                 continue
         if (
+            overlap_length == 1
+            and 0 <= absolute_left_start < len(left_tokens)
+            and left_tokens[absolute_left_start]
+            in {"um", "uma", "o", "a"}
+            and not re.search(r"[.!?]\s*$", left.text.strip())
+        ):
+            continue
+        if (
             absolute_left_start <= 0
             or overlap_length >= 0.70 * len(left_tokens)
         ):
@@ -2183,6 +2191,28 @@ def _broken_continuity_warnings(
             continuation = starts_lower or anaphoric
         if not continuation:
             continue
+        dropped_tokens = {
+            token
+            for clip in dropped_between
+            for token in _clip_text_tokens(clip.text)
+        }
+        ordinal_dropped = bool(
+            dropped_tokens
+            & {"primeiro", "segundo", "terceiro"}
+        )
+        anaphoric_start = (
+            tokens[0] in _ANAPHORIC_STARTS
+            or tokens[:3] == ["e", "o", "que"]
+        )
+        note = (
+            "O clipe mantido começa no meio de uma frase após "
+            "descarte; confira no review_script.md."
+        )
+        if ordinal_dropped and anaphoric_start:
+            note += (
+                " [severidade alta: ordinal descartado antes de "
+                "retomada anafórica]"
+            )
         warnings.append(
             BrokenContinuityWarning(
                 clip_id=current.clip_id,
@@ -2191,10 +2221,7 @@ def _broken_continuity_warnings(
                     clip.clip_id for clip in dropped_between
                 ],
                 starts_with=" ".join(current.text.split()[:3]),
-                note=(
-                    "O clipe mantido começa no meio de uma frase após "
-                    "descarte; confira no review_script.md."
-                ),
+                note=note,
             )
         )
     return warnings
@@ -2203,23 +2230,54 @@ def _broken_continuity_warnings(
 _RHETORICAL_PREFIX_TOKENS = frozenset(
     {
         "a",
+        "agora",
+        "ainda",
+        "antes",
+        "ao",
+        "aos",
         "as",
         "com",
+        "da",
+        "de",
+        "depois",
+        "do",
+        "dos",
         "e",
-        "ele",
         "ela",
+        "ele",
+        "eles",
+        "elas",
+        "em",
+        "essa",
+        "esse",
         "fazer",
+        "hoje",
+        "isso",
+        "ja",
         "mas",
+        "na",
         "nao",
+        "nas",
+        "no",
+        "nos",
+        "nunca",
         "o",
         "os",
         "para",
+        "pelo",
+        "pela",
+        "pelos",
+        "pelas",
         "pode",
+        "por",
         "precisa",
         "precisar",
         "que",
         "se",
         "sem",
+        "so",
+        "tambem",
+        "tudo",
         "um",
         "uma",
         "vai",
@@ -2240,7 +2298,7 @@ def _is_rhetorical_parallelism(
         if left_token != right_token:
             break
         prefix_len += 1
-    if not 2 <= prefix_len <= 4:
+    if not 2 <= prefix_len <= 6:
         return False
     prefix = left_tokens[:prefix_len]
     if any(token not in _RHETORICAL_PREFIX_TOKENS for token in prefix):
@@ -2252,8 +2310,8 @@ def _is_rhetorical_parallelism(
         _clip_content_tokens(right_tokens[prefix_len:])
     )
     return (
-        len(left_content) >= 2
-        and len(right_content) >= 2
+        len(left_content) >= 1
+        and len(right_content) >= 1
         and left_content.isdisjoint(right_content)
     )
 
@@ -2384,6 +2442,36 @@ def _word_by_original_index(
     )
 
 
+def _is_midphrase_preposition(
+    clip: AtomicClip,
+    original: AtomicClip | None,
+    resolved_index: int,
+) -> bool:
+    """True when the trim point sits mid-phrase, not on a dangling tail.
+
+    A dependent preposition in the last two words is a legitimate
+    trailing trim (aborted takes, boundary echoes); one followed by
+    two or more words is mid-phrase and trimming before it would
+    truncate the sentence.
+    """
+    if original is not None:
+        words = original.words
+        position = next(
+            (
+                index
+                for index, word in enumerate(words)
+                if word.index == resolved_index
+            ),
+            None,
+        )
+        if position is None:
+            return False
+    else:
+        words = clip.words
+        position = resolved_index
+    return position < len(words) - 2
+
+
 def _validate_suggested_action(
     action: dict[str, object] | None,
     clips_by_id: dict[int, AtomicClip],
@@ -2464,6 +2552,22 @@ def _validate_suggested_action(
             validated.get("trim_end_before_word_index")
         )
         if resolved is None:
+            validated.pop("trim_end_before_word_index", None)
+            validated.pop("expected_end_before_word", None)
+        elif (
+            _accent_token(resolved[1])
+            in {"de", "do", "da", "para", "com", "em", "que"}
+            and not validated.get("prefer_trim_tail")
+            and _is_midphrase_preposition(
+                clip,
+                original if use_original else None,
+                resolved[0],
+            )
+        ):
+            # Cutting right before a dependent preposition mid-phrase
+            # would leave a truncated phrase ("Você teria coragem");
+            # drop the trim. Trailing-preposition tails (aborted
+            # takes, boundary echoes) are legitimate trims and stay.
             validated.pop("trim_end_before_word_index", None)
             validated.pop("expected_end_before_word", None)
         else:
@@ -2776,6 +2880,16 @@ def _short_boundary_echo_residuals(
                     left_edge,
                     raw_right,
                 )
+        if (
+            exact_edge_match
+            and not strong_terminal
+            and _accent_token(raw_left[-1]) == "um"
+        ):
+            # A lone trailing "um" repeated at the next clip start is
+            # ordinary article flow, not a stutter echo. (Other
+            # 1-word echoes — "o", "de um", terminal cases — keep
+            # blocking as established by the legacy guards.)
+            continue
         if edge_match is not None:
             right_first = (
                 right.words[0].text.strip()

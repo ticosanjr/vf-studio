@@ -19,6 +19,7 @@ DEADZONE_FRAC = 0.09
 EMA_ALPHA = 0.25
 MAX_KEYFRAMES = 25
 TRACKING_FACE = "haar_face"
+TRACKING_CORNER = "corner_facecam"
 TRACKING_UPPERBODY = "haar_upperbody"
 TRACKING_MOTION = "motion_centroid"
 TRACKING_MANUAL = "manual_hint"
@@ -113,6 +114,57 @@ def _detect_largest(cascade: Any, gray: Any) -> tuple[int, int, int, int] | None
     return _largest_rect(faces)
 
 
+def _detect_corner_facecam(
+    gray: Any,
+    detectors: dict[str, Any],
+) -> tuple[float, float] | None:
+    """Detect a small facecam in a frame corner (PIP overlay).
+
+    Inspects 36% x 42% corner quadrants (upscaled 1.5x) in the order
+    top_right, bottom_right, top_left, bottom_left and returns the
+    face center as global ``(cx, cy)`` fractions, or ``None``.
+    """
+    height, width = gray.shape[:2]
+    if width <= 0 or height <= 0:
+        return None
+    quad_w = max(1, int(round(width * 0.36)))
+    quad_h = max(1, int(round(height * 0.42)))
+    corners = [
+        (width - quad_w, 0),
+        (width - quad_w, height - quad_h),
+        (0, 0),
+        (0, height - quad_h),
+    ]
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    for origin_x, origin_y in corners:
+        crop = gray[
+            origin_y : origin_y + quad_h,
+            origin_x : origin_x + quad_w,
+        ]
+        if crop.size == 0:
+            continue
+        enhanced = clahe.apply(crop)
+        upscaled = cv2.resize(
+            enhanced,
+            None,
+            fx=1.5,
+            fy=1.5,
+            interpolation=cv2.INTER_CUBIC,
+        )
+        for stage_name in ("alt2", "default"):
+            rect = _detect_largest(detectors.get(stage_name), upscaled)
+            if rect is None:
+                continue
+            rect_x, rect_y, rect_w, rect_h = rect
+            center_x = origin_x + (rect_x + rect_w / 2.0) / 1.5
+            center_y = origin_y + (rect_y + rect_h / 2.0) / 1.5
+            return (
+                min(1.0, max(0.0, center_x / width)),
+                min(1.0, max(0.0, center_y / height)),
+            )
+    return None
+
+
 def _motion_centroid(
     previous_gray: Any,
     gray: Any,
@@ -152,6 +204,7 @@ def _track_points_in_range(
     points: list[FaceTrackPoint] = []
     counts = {
         TRACKING_FACE: 0,
+        TRACKING_CORNER: 0,
         TRACKING_UPPERBODY: 0,
         TRACKING_MOTION: 0,
     }
@@ -234,11 +287,24 @@ def _track_points_in_range(
                         rect_w,
                         rect_h,
                     )
+            corner_center: tuple[float, float] | None = None
             if rect is None:
+                corner_center = _detect_corner_facecam(gray, detectors)
+                if corner_center is not None:
+                    stage = TRACKING_CORNER
+            if rect is None and corner_center is None:
                 rect = _detect_largest(detectors.get("upperbody"), gray)
                 stage = TRACKING_UPPERBODY
             point: FaceTrackPoint | None = None
-            if rect is not None:
+            if corner_center is not None:
+                point = FaceTrackPoint(
+                    time_sec=edited_start_sec + index / sample_fps,
+                    cx=corner_center[0],
+                    cy=corner_center[1],
+                    detected=True,
+                )
+                counts[TRACKING_CORNER] += 1
+            elif rect is not None:
                 rect_x, rect_y, rect_w, rect_h = rect
                 point = FaceTrackPoint(
                     time_sec=edited_start_sec + index / sample_fps,
@@ -268,6 +334,8 @@ def _track_points_in_range(
 def _method_from_counts(counts: dict[str, int]) -> str:
     if counts.get(TRACKING_FACE, 0) > 0:
         return TRACKING_FACE
+    if counts.get(TRACKING_CORNER, 0) > 0:
+        return TRACKING_CORNER
     if counts.get(TRACKING_UPPERBODY, 0) > 0:
         return TRACKING_UPPERBODY
     if counts.get(TRACKING_MOTION, 0) > 0:
@@ -389,6 +457,132 @@ def _segment_values(
     return start, end, edited, duration
 
 
+def track_speaker_from_segments_detailed(
+    video_path: Path,
+    source_segments: Sequence[Any],
+    *,
+    sample_fps: float = 2.0,
+    speaker_x_hint: float | None = None,
+    timeout_sec: float | None = None,
+    progress_dir: Path | None = None,
+) -> tuple[list[FaceTrackPoint], str, list[dict[str, Any]]]:
+    """Per-segment tracking with a ``segment_tracking`` breakdown.
+
+    Segment order of preference is haar_face -> corner_facecam ->
+    haar_upperbody -> motion_centroid -> centered_fallback, applied
+    independently per BaseTimeline segment so framing can change
+    between full-screen and PIP sources within one Short.
+    """
+    hint = _validate_hint(speaker_x_hint)
+    if sample_fps <= 0:
+        return [], TRACKING_CENTERED, []
+    segments = [
+        values
+        for segment in source_segments
+        if (values := _segment_values(segment)) is not None
+    ]
+    if hint is not None:
+        hint_points: list[FaceTrackPoint] = []
+        segment_tracking: list[dict[str, Any]] = []
+        edited_cursor = 0.0
+        for seg_index, (
+            seg_start,
+            seg_end,
+            seg_edited,
+            seg_duration,
+        ) in enumerate(segments):
+            edited_start = (
+                edited_cursor if seg_edited is None else seg_edited
+            )
+            seg_points = _hint_points(
+                source_start_sec=seg_start,
+                source_end_sec=seg_end,
+                edited_start_sec=edited_start,
+                sample_fps=float(sample_fps),
+                hint=hint,
+            )
+            hint_points.extend(seg_points)
+            segment_tracking.append(
+                {
+                    "segment_index": seg_index,
+                    "start_sec": round(float(edited_start), 6),
+                    "end_sec": round(
+                        float(edited_start + seg_duration), 6
+                    ),
+                    "tracking_method": TRACKING_MANUAL,
+                    "points": len(seg_points),
+                    "cx_median": hint,
+                }
+            )
+            edited_cursor = edited_start + seg_duration
+        hint_points.sort(key=lambda point: point.time_sec)
+        return hint_points, TRACKING_MANUAL, segment_tracking
+    source = Path(video_path).expanduser()
+    if not source.is_file() or not segments:
+        return [], TRACKING_CENTERED, []
+    loaded = _load_detectors()
+    if loaded is None:
+        return [], TRACKING_CENTERED, []
+    detectors, ffmpeg = loaded
+    points: list[FaceTrackPoint] = []
+    total_counts = {
+        TRACKING_FACE: 0,
+        TRACKING_CORNER: 0,
+        TRACKING_UPPERBODY: 0,
+        TRACKING_MOTION: 0,
+    }
+    segment_tracking = []
+    edited_cursor = 0.0
+    for seg_index, (
+        seg_start,
+        seg_end,
+        seg_edited,
+        seg_duration,
+    ) in enumerate(segments):
+        edited_start = edited_cursor if seg_edited is None else seg_edited
+        seg_points, seg_counts = _track_points_in_range(
+            source,
+            detectors,
+            ffmpeg,
+            source_start_sec=seg_start,
+            source_end_sec=seg_end,
+            sample_fps=float(sample_fps),
+            edited_start_sec=edited_start,
+            timeout_sec=timeout_sec,
+            progress_dir=progress_dir,
+        )
+        points.extend(seg_points)
+        for key in total_counts:
+            total_counts[key] += seg_counts.get(key, 0)
+        seg_method = _method_from_counts(seg_counts)
+        segment_tracking.append(
+            {
+                "segment_index": seg_index,
+                "start_sec": round(float(edited_start), 6),
+                "end_sec": round(
+                    float(edited_start + seg_duration), 6
+                ),
+                "tracking_method": seg_method,
+                "points": len(seg_points),
+                "cx_median": (
+                    round(
+                        float(
+                            sorted(p.cx for p in seg_points)[
+                                len(seg_points) // 2
+                            ]
+                        ),
+                        6,
+                    )
+                    if seg_points
+                    else None
+                ),
+            }
+        )
+        edited_cursor = edited_start + seg_duration
+    points.sort(key=lambda point: point.time_sec)
+    return points, _method_from_counts(total_counts), segment_tracking
+
+
 def track_speaker_from_segments(
     video_path: Path,
     source_segments: Sequence[Any],
@@ -407,66 +601,15 @@ def track_speaker_from_segments(
     stay frame-synchronized with the sliced Short timeline.
     Returns ``(points, tracking_method)``.
     """
-    hint = _validate_hint(speaker_x_hint)
-    if sample_fps <= 0:
-        return [], TRACKING_CENTERED
-    segments = [
-        values
-        for segment in source_segments
-        if (values := _segment_values(segment)) is not None
-    ]
-    if hint is not None:
-        hint_points: list[FaceTrackPoint] = []
-        edited_cursor = 0.0
-        for seg_start, seg_end, seg_edited, seg_duration in segments:
-            edited_start = (
-                edited_cursor if seg_edited is None else seg_edited
-            )
-            hint_points.extend(
-                _hint_points(
-                    source_start_sec=seg_start,
-                    source_end_sec=seg_end,
-                    edited_start_sec=edited_start,
-                    sample_fps=float(sample_fps),
-                    hint=hint,
-                )
-            )
-            edited_cursor = edited_start + seg_duration
-        hint_points.sort(key=lambda point: point.time_sec)
-        return hint_points, TRACKING_MANUAL
-    source = Path(video_path).expanduser()
-    if not source.is_file() or not segments:
-        return [], TRACKING_CENTERED
-    loaded = _load_detectors()
-    if loaded is None:
-        return [], TRACKING_CENTERED
-    detectors, ffmpeg = loaded
-    points: list[FaceTrackPoint] = []
-    total_counts = {
-        TRACKING_FACE: 0,
-        TRACKING_UPPERBODY: 0,
-        TRACKING_MOTION: 0,
-    }
-    edited_cursor = 0.0
-    for seg_start, seg_end, seg_edited, seg_duration in segments:
-        edited_start = edited_cursor if seg_edited is None else seg_edited
-        seg_points, seg_counts = _track_points_in_range(
-            source,
-            detectors,
-            ffmpeg,
-            source_start_sec=seg_start,
-            source_end_sec=seg_end,
-            sample_fps=float(sample_fps),
-            edited_start_sec=edited_start,
-            timeout_sec=timeout_sec,
-            progress_dir=progress_dir,
-        )
-        points.extend(seg_points)
-        for key in total_counts:
-            total_counts[key] += seg_counts.get(key, 0)
-        edited_cursor = edited_start + seg_duration
-    points.sort(key=lambda point: point.time_sec)
-    return points, _method_from_counts(total_counts)
+    points, method, _tracking = track_speaker_from_segments_detailed(
+        video_path,
+        source_segments,
+        sample_fps=sample_fps,
+        speaker_x_hint=speaker_x_hint,
+        timeout_sec=timeout_sec,
+        progress_dir=progress_dir,
+    )
+    return points, method
 
 
 def track_speaker_centers_from_segments(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -31,9 +32,16 @@ from vf_core.envelope import (
     stage_kdenlive_path,
     upsert_stage_manifest,
 )
-from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, probe_media, run_ffmpeg_safe
+from vf_core.ffmpeg import (
+    CoreMediaError,
+    find_ffmpeg,
+    probe_media,
+    probe_webm_has_alpha,
+    run_ffmpeg_safe,
+)
 from vf_core.kdenlive import KdenliveProfile
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
+from vf_core.progress import TaskProgress
 from vf_core.review import build_review_html
 from vf_core.transcript import resolve_transcript
 
@@ -50,6 +58,7 @@ from .renderer import (
 )
 from .subject_matte import (
     SegmentFrameFn,
+    matte_model_cached,
     render_foreground_alpha_webm_from_segments,
 )
 from .templates import render_template
@@ -357,6 +366,43 @@ def _prepare_blur_bg_video(
     return dest.resolve()
 
 
+def _load_broll_catalogs(
+    bases: list[Path],
+) -> tuple[dict[str, dict[str, Any]], bool]:
+    """Index ``broll_catalog.json`` entries by resolved local path."""
+    by_path: dict[str, dict[str, Any]] = {}
+    loaded_any = False
+    seen: set[str] = set()
+    for base in bases:
+        base_path = Path(base)
+        if str(base_path) in seen:
+            continue
+        seen.add(str(base_path))
+        catalog_path = base_path / "broll_catalog.json"
+        if not catalog_path.is_file():
+            continue
+        try:
+            payload = json.loads(
+                catalog_path.read_text(encoding="utf-8-sig")
+            )
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        loaded_any = True
+        for entry in payload.values():
+            if not isinstance(entry, dict):
+                continue
+            local = str(entry.get("local_path") or "")
+            if not local:
+                continue
+            local_path = Path(local).expanduser()
+            if not local_path.is_absolute():
+                local_path = base_path / local_path
+            by_path.setdefault(str(local_path.resolve()), entry)
+    return by_path, loaded_any
+
+
 def apply_motion_project(
     *,
     output_dir: Path,
@@ -369,6 +415,7 @@ def apply_motion_project(
     matte_segment_fn: SegmentFrameFn | None = None,
     fallback_on_matte_error: bool = False,
     matte_timeout_sec: float | None = None,
+    allow_matte_download: bool = False,
 ) -> MotionApplyResult:
     """Apply motion graphics to a cumulative Kdenlive envelope."""
     configure_clean_cli()
@@ -431,8 +478,21 @@ def apply_motion_project(
     used_ids: set[str] = set()
     warnings: list[str] = []
     camera_fx_items: list[dict[str, Any]] = []
+    catalog_by_path, catalog_loaded = _load_broll_catalogs(
+        [output, job_path.parent]
+    )
+    if not catalog_loaded and any(
+        item.kind == "perspective_25d" for item in parsed
+    ):
+        warnings.append("catalog_lookup_skipped")
+    progress = TaskProgress(output, "motion_apply", len(parsed))
+    progress.update(0, "motion_apply_start")
 
-    for placement, local in resolved:
+    for item_index, (placement, local) in enumerate(resolved):
+        progress.update(
+            item_index,
+            f"{placement.kind}: {placement.asset_id}",
+        )
         uid = _unique_id(placement.asset_id, used_ids)
         duration = float(placement.end_sec - placement.start_sec)
         if placement.kind == "graphic":
@@ -468,6 +528,7 @@ def apply_motion_project(
                     approved=placement.approved,
                     meta={
                         **_video_entry_meta(probe, profile),
+                        "has_alpha": probe_webm_has_alpha(dest),
                         "template": placement.template,
                     },
                 )
@@ -499,6 +560,30 @@ def apply_motion_project(
                     placement.preset or "tilt_left"
                 )
             )
+            catalog_entry = catalog_by_path.get(str(local.resolve()))
+            eff_creator = placement.creator
+            eff_license = placement.license
+            eff_license_version = placement.license_version
+            eff_provider = placement.provider
+            eff_source_url = placement.source_url
+            if catalog_entry is not None:
+                eff_creator = eff_creator or str(
+                    catalog_entry.get("creator") or ""
+                )
+                if eff_license in {"", "local_curated", "unknown"}:
+                    eff_license = str(
+                        catalog_entry.get("license") or eff_license
+                    )
+                eff_license_version = eff_license_version or str(
+                    catalog_entry.get("license_version") or ""
+                )
+                if eff_provider == "local":
+                    eff_provider = str(
+                        catalog_entry.get("provider") or eff_provider
+                    )
+                eff_source_url = eff_source_url or str(
+                    catalog_entry.get("source_url") or ""
+                )
             suffix = local.suffix.lower()
             asset_path = local
             blur_bg = False
@@ -568,11 +653,11 @@ def apply_motion_project(
                     end_sec=float(placement.end_sec),
                     duration_sec=duration,
                     z_hint=15,
-                    provider=placement.provider,
-                    creator=placement.creator,
-                    license=placement.license,
-                    license_version=placement.license_version,
-                    source_url=_clean_source_url(placement.source_url),
+                    provider=eff_provider,
+                    creator=eff_creator,
+                    license=eff_license,
+                    license_version=eff_license_version,
+                    source_url=_clean_source_url(eff_source_url),
                     approved=placement.approved,
                     meta=meta,
                 )
@@ -587,11 +672,11 @@ def apply_motion_project(
                     spoken_context="",
                     title=placement.title or local.stem,
                     note="perspective_25d",
-                    creator=placement.creator,
-                    license=placement.license,
-                    license_version=placement.license_version,
-                    provider=placement.provider,
-                    source_url=_clean_source_url(placement.source_url),
+                    creator=eff_creator,
+                    license=eff_license,
+                    license_version=eff_license_version,
+                    provider=eff_provider,
+                    source_url=_clean_source_url(eff_source_url),
                 )
             )
         elif placement.kind == "web_scroll":
@@ -623,6 +708,7 @@ def apply_motion_project(
                     approved=placement.approved,
                     meta={
                         **_video_entry_meta(scroll_probe, profile),
+                        "has_alpha": probe_webm_has_alpha(scroll_dest),
                         "web_scroll": True,
                         "url": placement.url,
                         "scroll_speed_px_s": float(
@@ -696,17 +782,39 @@ def apply_motion_project(
             presenter_probe = None
             matte_error: Exception | None = None
             matte_code = ""
-            try:
-                presenter_probe = (
-                    render_foreground_alpha_webm_from_segments(
-                        source_video,
-                        source_segments,
-                        presenter_dest,
-                        fps=profile.fps_num,
-                        segment_frame_fn=matte_segment_fn,
-                        timeout_sec=matte_timeout_sec,
-                    )
+            effective_allow_download = bool(
+                allow_matte_download
+                or placement.allow_matte_download
+            )
+            if (
+                matte_segment_fn is None
+                and not effective_allow_download
+                and not matte_model_cached()
+            ):
+                matte_error = FileNotFoundError(
+                    "matte_model_not_cached"
                 )
+                matte_code = "matte_model_not_cached"
+            try:
+                if matte_error is None:
+                    presenter_probe = (
+                        render_foreground_alpha_webm_from_segments(
+                            source_video,
+                            source_segments,
+                            presenter_dest,
+                            fps=profile.fps_num,
+                            segment_frame_fn=matte_segment_fn,
+                            timeout_sec=matte_timeout_sec,
+                            allow_matte_download=(
+                                effective_allow_download
+                            ),
+                        )
+                    )
+            except FileNotFoundError as exc:
+                if "matte_model_not_cached" not in str(exc):
+                    raise
+                matte_error = exc
+                matte_code = "matte_model_not_cached"
             except TimeoutError as exc:
                 if "matte_timeout" not in str(exc):
                     raise
@@ -746,6 +854,7 @@ def apply_motion_project(
                     approved=placement.approved,
                     meta={
                         **_video_entry_meta(sign_probe, profile),
+                        "has_alpha": probe_webm_has_alpha(sign_dest),
                         "template": "kinetic_title",
                         "text_behind": True,
                     },
@@ -770,6 +879,9 @@ def apply_motion_project(
                         approved=placement.approved,
                         meta={
                             **_video_entry_meta(presenter_probe, profile),
+                            "has_alpha": probe_webm_has_alpha(
+                                presenter_dest
+                            ),
                             "text_behind_presenter": True,
                         },
                     )
@@ -813,11 +925,14 @@ def apply_motion_project(
         assets=entries,
         kdenlive_path=str(kdenlive_path.resolve()),
         created_at_utc=datetime.now(UTC).isoformat(),
-        meta=(
-            {"v1_camera_fx": camera_fx_items}
-            if camera_fx_items
-            else {}
-        ),
+        meta={
+            "warnings": list(warnings),
+            **(
+                {"v1_camera_fx": camera_fx_items}
+                if camera_fx_items
+                else {}
+            ),
+        },
     )
     manifest_path = output / "manifests" / "motion.json"
     upsert_stage_manifest(
@@ -839,7 +954,9 @@ def apply_motion_project(
             output_name="review_motion.html",
             title="vf-motion — Revisão de Motion",
         )
-    return MotionApplyResult(
+    progress.update(len(parsed), "motion_apply_done")
+    progress.done("motion_apply_done")
+    result = MotionApplyResult(
         output_dir=str(output.resolve()),
         kdenlive_path=str(kdenlive_path.resolve()),
         manifest_path=str(manifest_path.resolve()),
@@ -849,8 +966,13 @@ def apply_motion_project(
         job_state_path=str(job_path.resolve()),
         placement_count=len(parsed),
         approved_count=sum(1 for item in parsed if item.approved),
+        result_json_path=str(
+            (output / "motion_apply_result.json").resolve()
+        ),
         warnings=warnings,
     )
+    write_json_atomic(output / "motion_apply_result.json", result)
+    return result
 
 
 def render_motion_kdenlive(

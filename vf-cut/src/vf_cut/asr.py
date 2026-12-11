@@ -2007,6 +2007,15 @@ def extract_post_transcript_glossary_candidates(
         if not qualifies:
             return
         surface = " ".join(match.group() for match in trimmed)
+        if set(_normalize_tokens(surface)) & {
+            "entao",
+            "agora",
+            "depois",
+            "quando",
+            "porque",
+            "mais",
+        }:
+            return
         key = " ".join(_normalize_tokens(surface))
         if key and key not in existing_keys:
             register(proper, key, surface)
@@ -2038,6 +2047,8 @@ def extract_post_transcript_glossary_candidates(
             if (
                 token in _STOPWORDS
                 or token in _COMMON_VERBS_FOLDED
+                or token
+                in {"entao", "agora", "depois", "quando", "porque", "mais"}
                 or token.isdigit()
             ):
                 continue

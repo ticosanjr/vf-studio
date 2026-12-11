@@ -277,6 +277,8 @@ def shorts_create_impl(
     subtitle_ass_path: str = "",
     track_face: bool = True,
     speaker_x_hint: float | None = None,
+    generate_qa_sheet: bool = False,
+    qa_timeout_sec: float = 0.0,
     split_ratio: float = 0.50,
     short_name: str = "short_01",
 ) -> dict[str, Any]:
@@ -301,6 +303,8 @@ def shorts_create_impl(
         subtitle_ass_path=subtitle_ass_path,
         track_face=track_face,
         speaker_x_hint=speaker_x_hint,
+        generate_qa_sheet=generate_qa_sheet,
+        qa_timeout_sec=qa_timeout_sec,
         split_ratio=split_ratio,
         short_name=short_name,
     )
@@ -322,6 +326,8 @@ def shorts_create(
     subtitle_ass_path: str = "",
     track_face: bool = True,
     speaker_x_hint: float | None = None,
+    generate_qa_sheet: bool = False,
+    qa_timeout_sec: float = 0.0,
     split_ratio: float = 0.50,
     short_name: str = "short_01",
 ) -> dict[str, Any]:
@@ -340,6 +346,8 @@ def shorts_create(
         subtitle_ass_path=subtitle_ass_path,
         track_face=track_face,
         speaker_x_hint=speaker_x_hint,
+        generate_qa_sheet=generate_qa_sheet,
+        qa_timeout_sec=qa_timeout_sec,
         split_ratio=split_ratio,
         short_name=short_name,
     )

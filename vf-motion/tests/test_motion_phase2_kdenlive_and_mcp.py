@@ -35,6 +35,7 @@ from vf_core.melt import find_melt
 
 from vf_motion import mcp_server, setup_local
 from vf_motion.pipeline import apply_motion_project, render_motion_kdenlive
+from vf_motion.subject_matte import matte_model_cached
 
 ROOT = Path(__file__).resolve().parents[1]
 WIDTH = 1280
@@ -502,6 +503,8 @@ def test_mcp_tools_templates_render_and_errors(tmp_path: Path) -> None:
     assert "browser_path" in health
     assert "playwright_ok" in health
     assert "matte_ok" in health
+    assert health["matte_ok"] is bool(health["matte_health"]["ok"])
+    assert "matte_installed" in health
     assert "matte_health" in health
     assert "model_cached" in health["matte_health"]
     assert "frei0r_corners_ok" in health
@@ -586,7 +589,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.2.0"
+    assert health_payload["version"] == "1.3.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -672,7 +675,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.2.0" in wrapper
+        assert "v1.3.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -1171,3 +1174,101 @@ def test_text_behind_matte_fallback_keeps_sign(tmp_path: Path) -> None:
     assert sign.z_hint == 20
     assert Path(sign.path).is_file()
     assert Path(result.kdenlive_path).is_file()
+
+
+def test_perspective_inherits_creator_from_broll_catalog(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4")
+    portrait = tmp_path / "portrait.png"
+    Image.new("RGB", (800, 600), (220, 30, 30)).save(portrait)
+    job_path = _job(tmp_path, video)
+    output = tmp_path / "persp catalog out"
+    output.mkdir(parents=True)
+    (output / "broll_catalog.json").write_text(
+        json.dumps(
+            {
+                "cand-1": {
+                    "local_path": str(portrait.resolve()),
+                    "kind": "image",
+                    "title": "Portrait",
+                    "creator": "Ada Lovelace",
+                    "license": "CC-BY",
+                    "license_version": "4.0",
+                    "provider": "openverse",
+                    "source_url": "https://example.test/portrait",
+                    "width": 800,
+                    "height": 600,
+                    "duration_sec": 0.0,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = apply_motion_project(
+        output_dir=output,
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "persp_cat",
+                "kind": "perspective_25d",
+                "start_sec": 0.5,
+                "end_sec": 2.0,
+                "local_path": str(portrait),
+                "preset": "tilt_left",
+            }
+        ],
+    )
+
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    assert len(manifest.assets) == 1
+    asset = manifest.assets[0]
+    assert asset.creator == "Ada Lovelace"
+    assert asset.license == "CC-BY"
+    assert asset.license_version == "4.0"
+    assert asset.provider == "openverse"
+    assert asset.source_url == "https://example.test/portrait"
+    assert Path(result.result_json_path).is_file()
+
+
+@pytest.mark.integration
+def test_text_behind_preflight_not_cached_fallback_and_persistence(
+    tmp_path: Path,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    if matte_model_cached():
+        pytest.skip("matte model cached; preflight path not active")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+
+    result = apply_motion_project(
+        output_dir=tmp_path / "preflight out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "behind_pre",
+                "kind": "text_behind",
+                "start_sec": 4.5,
+                "end_sec": 6.0,
+                "text": "SINAL PREFLIGHT",
+            }
+        ],
+        fallback_on_matte_error=True,
+    )
+
+    assert any(
+        "matte_model_not_cached" in warning
+        for warning in result.warnings
+    )
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    assert len(manifest.assets) == 1
+    assert manifest.assets[0].meta.get("text_behind") is True
+    assert manifest.assets[0].meta.get("has_alpha") is True
+    assert manifest.meta["warnings"] == result.warnings
+    result_path = Path(result.result_json_path)
+    assert result_path.is_file()
+    persisted = json.loads(result_path.read_text(encoding="utf-8"))
+    assert persisted["warnings"] == result.warnings
+    assert persisted["placement_count"] == 1

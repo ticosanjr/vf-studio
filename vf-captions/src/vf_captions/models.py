@@ -122,6 +122,7 @@ class CaptionGenerateResult(BaseModel):
     reused_cut_alignments: int = Field(default=0, ge=0)
     reuse_reason: str = ""
     effective_tail_linger_sec: float = Field(default=0.0, ge=0.0)
+    tail_linger_note: str = ""
     warnings: list[str] = Field(default_factory=list)
     range_presets: list[dict[str, Any]] = Field(default_factory=list)
     alignment_reason: str = ""

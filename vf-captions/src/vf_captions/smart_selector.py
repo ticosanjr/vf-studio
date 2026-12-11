@@ -85,6 +85,21 @@ _DANGLING_END_TOKENS = frozenset(
 
 _DANGLING_EXTENSION_SEC = 3.5
 
+_CONTINUATION_TOKENS = frozenset(
+    {
+        "que",
+        "mas",
+        "ou",
+        "porque",
+        "pois",
+        "entao",
+        "onde",
+        "como",
+        "porem",
+    }
+)
+_DEFAULT_EXCLUDE_TERMS = ("porra", "caralho")
+
 
 def _fold_token(token: str) -> str:
     folded = unicodedata.normalize("NFKD", token.casefold())
@@ -141,6 +156,26 @@ def _sentence_text(sentence: EditedSentence) -> str:
     return sentence.text.strip() or " ".join(
         word.word for word in sentence.words
     )
+
+
+def _starts_mid_sentence(
+    sentences: Sequence[EditedSentence],
+    index: int,
+) -> bool:
+    """True when sentence ``index`` continues the previous fragment."""
+    if index <= 0 or index >= len(sentences):
+        return False
+    previous_text = _sentence_text(sentences[index - 1]).rstrip()
+    if previous_text.endswith((".", "!", "?")):
+        return False
+    text = _sentence_text(sentences[index]).lstrip()
+    if not text:
+        return False
+    # A bare lowercase start is unreliable in ASR segmentation (many
+    # legitimate sentences start lowercase); a leading continuation
+    # connector after an unterminated sentence is the reliable signal.
+    first_token = _fold_token(text.split()[0])
+    return first_token in _CONTINUATION_TOKENS
 
 
 def _score_window(
@@ -214,6 +249,7 @@ def _candidate_windows(
     hook_window_sec: float,
     min_moment_sec: float,
     max_moment_sec: float,
+    exclude_terms: Sequence[str] = (),
 ) -> list[SmartCaptionMoment]:
     sentences = transcript.sentences
     candidates: list[SmartCaptionMoment] = []
@@ -229,6 +265,21 @@ def _candidate_windows(
                 if candidate_duration > max_moment_sec:
                     break
             group.append(sentence)
+            if len(group) == 1 and _starts_mid_sentence(
+                sentences, start_index
+            ):
+                # Retreat one sentence so the moment starts complete.
+                # If that sentence is itself a continuation start, skip
+                # this start index entirely (advance to the next
+                # complete phrase); overflow likewise skips.
+                if _starts_mid_sentence(sentences, start_index - 1):
+                    break
+                group = [sentences[start_index - 1], *group]
+                if (
+                    group[-1].edited_end_sec - group[0].edited_start_sec
+                    > max_moment_sec
+                ):
+                    break
             duration = (
                 group[-1].edited_end_sec - group[0].edited_start_sec
             )
@@ -256,6 +307,13 @@ def _candidate_windows(
                 continue
             seen.add(key)
             text = " ".join(_sentence_text(item) for item in fixed_group)
+            folded_text = _fold_token(text)
+            if any(
+                _fold_token(term) in folded_text
+                for term in exclude_terms
+                if _fold_token(term)
+            ):
+                continue
             is_hook = start < hook_window_sec
             score, signals = _score_window(text, is_hook=is_hook)
             candidates.append(
@@ -292,6 +350,7 @@ def select_smart_caption_ranges(
     hook_preset: str = "",
     body_preset: str = "",
     style_rotation: Sequence[str] = (),
+    exclude_terms: Sequence[str] | None = None,
 ) -> list[SmartCaptionMoment]:
     rotation = [str(name) for name in style_rotation if str(name).strip()]
     if rotation:
@@ -308,11 +367,17 @@ def select_smart_caption_ranges(
         )
     else:
         effective_max_moments = max_moments
+    resolved_exclude_terms: tuple[str, ...] = (
+        _DEFAULT_EXCLUDE_TERMS
+        if exclude_terms is None
+        else tuple(str(term) for term in exclude_terms if str(term).strip())
+    )
     candidates = _candidate_windows(
         transcript,
         hook_window_sec=hook_window_sec,
         min_moment_sec=min_moment_sec,
         max_moment_sec=max_moment_sec,
+        exclude_terms=resolved_exclude_terms,
     )
     selected: list[SmartCaptionMoment] = []
     if always_include_hook:
@@ -324,11 +389,22 @@ def select_smart_caption_ranges(
             ),
             key=lambda item: (-item.score, item.start_sec),
         )
+        hook_cap = min(2, effective_max_moments)
         for candidate in hooks:
-            if len(selected) >= min(2, effective_max_moments):
+            if len(selected) >= hook_cap:
                 break
             if any(_distance(candidate, item) <= 0 for item in selected):
                 continue
+            if selected:
+                already_covers = any(
+                    item.start_sec < 23.0 and item.end_sec > 4.0
+                    for item in selected
+                )
+                if not already_covers and not (
+                    candidate.start_sec < 23.0
+                    and candidate.end_sec > 4.0
+                ):
+                    continue
             selected.append(
                 candidate.model_copy(
                     update={

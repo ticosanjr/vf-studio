@@ -25,7 +25,11 @@ from vf_core.nvenc import probe_nvenc
 from vf_core.transcript import resolve_transcript
 
 from . import __version__
-from .pipeline import apply_broll_project, render_broll_kdenlive
+from .pipeline import (
+    apply_broll_project,
+    cleanup_unused_broll_pool,
+    render_broll_kdenlive,
+)
 from .providers import providers_status, search_broll
 from .slot_selector import suggest_broll_slots
 
@@ -43,6 +47,10 @@ _FIX_HINTS = {
     ),
     "broll_video_too_short": (
         "Use um vídeo B-roll com pelo menos 0,2 s."
+    ),
+    "broll_manifest_missing": (
+        "Rode broll_apply antes de limpar o pool: falta "
+        "manifests/broll.json no output_dir."
     ),
     "missing_broll_query": "Informe uma query curta para a busca.",
     "invalid_orientation": "Use landscape, portrait ou any.",
@@ -75,6 +83,8 @@ def _error_code(exc: Exception) -> str:
             return "transcript_not_found"
         if "broll_asset_missing" in str(exc):
             return "broll_asset_missing"
+        if "broll_manifest_missing" in str(exc):
+            return "broll_manifest_missing"
         return "media_error"
     if isinstance(exc, PermissionError):
         return "output_file_locked"
@@ -84,6 +94,7 @@ def _error_code(exc: Exception) -> str:
         "empty_broll_placements",
         "broll_asset_missing",
         "broll_video_too_short",
+        "broll_manifest_missing",
         "missing_broll_query",
         "invalid_orientation",
         "invalid_kind",
@@ -434,6 +445,18 @@ def broll_render(
         use_nvenc=use_nvenc,
         auto_suffix_if_locked=auto_suffix_if_locked,
     )
+
+
+@tool_guard
+def broll_cleanup_unused_impl(output_dir: str) -> dict[str, Any]:
+    """Remove unreferenced downloads from ``broll_pool/``."""
+    return cleanup_unused_broll_pool(Path(output_dir))
+
+
+@mcp.tool
+def broll_cleanup_unused(output_dir: str) -> dict[str, Any]:
+    """Remove unreferenced downloads from ``broll_pool/``."""
+    return broll_cleanup_unused_impl(output_dir)
 
 
 def main(argv: list[str] | None = None) -> int:

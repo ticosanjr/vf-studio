@@ -208,8 +208,57 @@ def _license_requires_attribution(label: str) -> bool:
     )
 
 
+def _load_catalogs(
+    bases: list[Path],
+) -> dict[str, dict[str, Any]]:
+    """Index broll/audio catalogs by resolved path and by basename."""
+    catalogs: dict[str, dict[str, Any]] = {}
+    seen_bases: set[str] = set()
+    for base in bases:
+        base_key = str(Path(base).expanduser())
+        if base_key in seen_bases:
+            continue
+        seen_bases.add(base_key)
+        for name in ("broll_catalog.json", "audio_catalog.json"):
+            path = Path(base) / name
+            if not path.is_file():
+                continue
+            try:
+                payload = _load_json_object(path.resolve())
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
+            for entry in payload.values():
+                if not isinstance(entry, dict):
+                    continue
+                local = str(entry.get("local_path") or "")
+                if not local:
+                    continue
+                resolved = str(
+                    _resolve(local, [Path(base)]).resolve()
+                )
+                catalogs.setdefault(resolved, entry)
+                catalogs.setdefault(f"name:{Path(local).name}", entry)
+    return catalogs
+
+
+def _catalog_lookup(
+    entry_path: str,
+    catalogs: dict[str, dict[str, Any]],
+    bases: list[Path],
+) -> dict[str, Any] | None:
+    if not entry_path or not catalogs:
+        return None
+    resolved = str(_resolve(entry_path, bases).resolve())
+    hit = catalogs.get(resolved)
+    if hit is not None:
+        return hit
+    return catalogs.get(f"name:{Path(entry_path).name}")
+
+
 def _collect_attributions(
     manifests: list[tuple[str, Path, dict[str, Any]]],
+    catalogs: dict[str, dict[str, Any]] | None = None,
+    catalog_bases: list[Path] | None = None,
 ) -> tuple[list[dict[str, str]], list[str]]:
     attributions: list[dict[str, str]] = []
     incomplete: list[str] = []
@@ -230,6 +279,32 @@ def _collect_attributions(
                 "provider": str(asset.get("provider") or ""),
                 "source_url": str(asset.get("source_url") or ""),
             }
+            if not entry["creator"] and catalogs:
+                catalog_entry = _catalog_lookup(
+                    entry["path"],
+                    catalogs,
+                    catalog_bases or [_path.parent],
+                )
+                if catalog_entry is not None:
+                    entry["creator"] = str(
+                        catalog_entry.get("creator") or entry["creator"]
+                    )
+                    if entry["license"] in {"", "unknown"}:
+                        entry["license"] = str(
+                            catalog_entry.get("license") or entry["license"]
+                        )
+                    entry["license_version"] = (
+                        entry["license_version"]
+                        or str(catalog_entry.get("license_version") or "")
+                    )
+                    entry["provider"] = str(
+                        catalog_entry.get("provider")
+                        or entry["provider"]
+                    )
+                    entry["source_url"] = (
+                        entry["source_url"]
+                        or str(catalog_entry.get("source_url") or "")
+                    )
             attributions.append(entry)
             generated_exempt = (
                 stage in {"captions", "motion"}
@@ -453,7 +528,11 @@ def validate_final_project(
                 rel_parts = candidate.relative_to(out_dir).parts
             except ValueError:
                 rel_parts = ()
-            if rel_parts[:1] == ("broll_pool",) or rel_parts[:2] in {
+            if rel_parts[:1] in {
+                ("broll_pool",),
+                ("audio_pool",),
+                ("cache",),
+            } or rel_parts[:2] in {
                 ("assets", "broll"),
                 ("assets", "motion"),
             }:
@@ -478,7 +557,43 @@ def validate_final_project(
     if audio_check == "missing":
         warnings.append("audio manifest declared but missing/unreadable")
 
-    attributions, incomplete = _collect_attributions(manifests)
+    catalogs = _load_catalogs(
+        [job_path.parent, kdenlive.parent, out_dir]
+    )
+    attributions, incomplete = _collect_attributions(
+        manifests,
+        catalogs,
+        [job_path.parent, kdenlive.parent, out_dir],
+    )
+    video_track_roles: dict[str, str] = {}
+    if kdenlive_report is not None and int(
+        kdenlive_report.get("video_tracks") or 0
+    ) > 0:
+        video_track_roles["V1"] = "source"
+    _z_by_band: dict[str, bool] = {}
+    for _stage, _mpath, _payload in manifests:
+        _assets = _payload.get("assets")
+        if not isinstance(_assets, list):
+            continue
+        for _asset in _assets:
+            if not isinstance(_asset, dict):
+                continue
+            try:
+                _z = int(_asset.get("z_hint", 10))
+            except (TypeError, ValueError):
+                continue
+            if 1 <= _z <= 14:
+                _z_by_band["V2"] = True
+            elif 15 <= _z <= 25:
+                _z_by_band["V3"] = True
+            elif _z >= 26:
+                _z_by_band["V4"] = True
+    if _z_by_band.get("V2"):
+        video_track_roles["V2"] = "broll"
+    if _z_by_band.get("V3"):
+        video_track_roles["V3"] = "graphics"
+    if _z_by_band.get("V4"):
+        video_track_roles["V4"] = "presenter_matte"
     if incomplete:
         warnings.append(
             "incomplete_attributions: " + ", ".join(incomplete)
@@ -513,6 +628,7 @@ def validate_final_project(
         "mp4_count": len(mp4_files),
         "mp4_files": mp4_files,
         "mp4_ok": mp4_ok,
+        "video_track_roles": video_track_roles,
         "audio_check": audio_check,
         "audio": audio,
         "attributions": attributions,

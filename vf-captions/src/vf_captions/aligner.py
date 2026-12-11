@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import math
 import re
 import tempfile
 import time
@@ -754,6 +755,96 @@ def _cut_reuse_spans(
     return spans
 
 
+def _clamp_words_to_speech_end(
+    words: Sequence[EditedWord],
+    audio_16k: Any,
+    sample_rate: int = 16000,
+    *,
+    min_word_sec: float = 0.06,
+    release_sec: float = 0.05,
+    window_start_sec: float = 0.0,
+) -> list[EditedWord]:
+    """Recede word ends that live in trailing silence (RMS 10 ms bins).
+
+    Targets the sentence-final word and any word longer than 0.9 s:
+    when the tail of the word span is continuous silence
+    (``>= 120 ms`` at or below ``floor + 8 dB``), the end moves back
+    to the last active bin plus ``release_sec`` (never more than
+    0.15 s past the acoustic end). Silent/missing audio keeps the
+    original timings untouched.
+    """
+    result = list(words)
+    if not result:
+        return result
+    try:
+        audio = np.asarray(audio_16k, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return result
+    if audio.size == 0 or sample_rate <= 0:
+        return result
+    bin_len = max(1, int(round(sample_rate * 0.010)))
+    usable = (audio.size // bin_len) * bin_len
+    if usable <= 0:
+        return result
+    frames = audio[:usable].reshape(-1, bin_len)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    db = np.maximum(20.0 * np.log10(np.maximum(rms, 1e-9)), -120.0)
+    floor_db = float(np.percentile(db, 10))
+    threshold_db = floor_db + 8.0
+    bin_sec = bin_len / float(sample_rate)
+    targets = {len(result) - 1}
+    for index, word in enumerate(result):
+        if word.source_end_sec - word.source_start_sec > 0.9:
+            targets.add(index)
+    for index in sorted(targets):
+        word = result[index]
+        start_rel = word.source_start_sec - window_start_sec
+        end_rel = word.source_end_sec - window_start_sec
+        if end_rel <= 0:
+            continue
+        first_bin = max(0, int(math.floor(start_rel / bin_sec)))
+        end_bin = min(
+            len(db), int(math.ceil(end_rel / bin_sec))
+        )
+        if end_bin - first_bin < 1:
+            continue
+        tail_bins = 0
+        cursor = end_bin - 1
+        while cursor >= first_bin and db[cursor] <= threshold_db:
+            tail_bins += 1
+            cursor -= 1
+        if tail_bins < 12:
+            continue
+        last_active = cursor
+        if last_active < first_bin:
+            continue
+        active_end_rel = (last_active + 1) * bin_sec
+        new_end_rel = min(
+            active_end_rel + release_sec,
+            active_end_rel + 0.15,
+            end_rel,
+        )
+        new_source_end = window_start_sec + new_end_rel
+        new_source_end = max(
+            new_source_end,
+            word.source_start_sec + min_word_sec,
+        )
+        if new_source_end >= word.source_end_sec:
+            continue
+        delta = word.source_end_sec - new_source_end
+        new_edited_end = max(
+            word.edited_start_sec + min_word_sec,
+            word.edited_end_sec - delta,
+        )
+        result[index] = word.model_copy(
+            update={
+                "edited_end_sec": round(new_edited_end, 6),
+                "source_end_sec": round(new_source_end, 6),
+            }
+        )
+    return result
+
+
 def align_transcript_ranges(
     transcript: EditedTranscript,
     source_video: Path,
@@ -820,7 +911,7 @@ def align_transcript_ranges(
                 0.0,
                 original.source_start_sec - ALIGNER_PAD_SEC,
             )
-            sentences[reused_index] = _aligned_sentence(
+            aligned_reused = _aligned_sentence(
                 original,
                 spans,
                 window_start=reused_window_start,
@@ -831,7 +922,65 @@ def align_transcript_ranges(
                 ),
                 edited_duration_sec=transcript.edited_duration_sec,
             )
+            sentences[reused_index] = _clamped_from_window(
+                aligned_reused,
+                reused_window_start,
+                original.source_end_sec + ALIGNER_PAD_SEC,
+            )
         return transcript.model_copy(update={"sentences": sentences})
+
+    if pool and reused_spans and len(reused_spans) < len(intersecting):
+        # Cache only covers part of the requested sentences (trimmed
+        # clips): CTC/cache will complete the rest below.
+        pool_reuse_reason = "cut_cache_only_covers_trimmed_clips"
+
+    def _clamp_sentence(
+        sentence: EditedSentence,
+        audio: Any,
+        sample_rate: int,
+        window_start: float,
+    ) -> EditedSentence:
+        clamped = _clamp_words_to_speech_end(
+            sentence.words,
+            audio,
+            sample_rate,
+            window_start_sec=window_start,
+        )
+        if not clamped or clamped == sentence.words:
+            return sentence
+        return sentence.model_copy(
+            update={
+                "words": clamped,
+                "edited_end_sec": clamped[-1].edited_end_sec,
+                "source_end_sec": clamped[-1].source_end_sec,
+            }
+        )
+
+    def _clamped_from_window(
+        sentence: EditedSentence,
+        window_start: float,
+        window_end: float,
+    ) -> EditedSentence:
+        try:
+            with tempfile.NamedTemporaryFile(
+                suffix=".wav", delete=False
+            ) as handle:
+                wav_path = Path(handle.name)
+            try:
+                _extract_window(
+                    Path(source_video).expanduser(),
+                    window_start,
+                    window_end,
+                    wav_path,
+                )
+                audio, sample_rate = read_wav_mono_float32(wav_path)
+            finally:
+                wav_path.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001 - clamp is best-effort
+            return sentence
+        return _clamp_sentence(
+            sentence, audio, sample_rate, window_start
+        )
 
     if pool and intersecting and len(reused_spans) == len(intersecting):
         return _apply_reused(), {
@@ -851,7 +1000,7 @@ def align_transcript_ranges(
                 "applied": True,
                 "aligned_sentences": len(reused_spans),
                 "reused_cut_alignments": len(reused_spans),
-                "reuse_reason": "ok",
+                "reuse_reason": pool_reuse_reason,
                 "reason": "reused_cut_alignments",
                 "device_used": "cut_cache",
             }
@@ -868,7 +1017,7 @@ def align_transcript_ranges(
                 "applied": True,
                 "aligned_sentences": len(reused_spans),
                 "reused_cut_alignments": len(reused_spans),
-                "reuse_reason": "ok",
+                "reuse_reason": pool_reuse_reason,
                 "reason": "reused_cut_alignments",
                 "device_used": "cut_cache",
             }
@@ -926,12 +1075,16 @@ def align_transcript_ranges(
             continue
         reused = reused_spans.get(index)
         if reused is not None:
-            sentences[index] = _aligned_sentence(
-                sentence,
-                reused,
-                window_start=window_start,
-                window_duration=duration,
-                edited_duration_sec=transcript.edited_duration_sec,
+            sentences[index] = _clamped_from_window(
+                _aligned_sentence(
+                    sentence,
+                    reused,
+                    window_start=window_start,
+                    window_duration=duration,
+                    edited_duration_sec=transcript.edited_duration_sec,
+                ),
+                window_start,
+                window_end,
             )
             aligned += 1
             reused_applied += 1
@@ -951,6 +1104,7 @@ def align_transcript_ranges(
                     ]
                 except (TypeError, ValueError, IndexError):
                     spans = None
+        fresh_audio: tuple[Any, int] | None = None
         if spans is None:
             with tempfile.NamedTemporaryFile(
                 suffix=".wav",
@@ -960,6 +1114,7 @@ def align_transcript_ranges(
             try:
                 _extract_window(source, window_start, window_end, wav_path)
                 audio, sample_rate = read_wav_mono_float32(wav_path)
+                fresh_audio = (audio, sample_rate)
                 spans = aligner.align_words(
                     audio,
                     sample_rate,
@@ -980,6 +1135,17 @@ def align_transcript_ranges(
             window_duration=duration,
             edited_duration_sec=transcript.edited_duration_sec,
         )
+        if fresh_audio is not None:
+            sentences[index] = _clamp_sentence(
+                sentences[index],
+                fresh_audio[0],
+                fresh_audio[1],
+                window_start,
+            )
+        else:
+            sentences[index] = _clamped_from_window(
+                sentences[index], window_start, window_end
+            )
         aligned += 1
         processed += 1
         task_progress.update(processed, "ctc_align")
@@ -1001,7 +1167,9 @@ def align_transcript_ranges(
         "aligned_sentences": aligned,
         "reused_cut_alignments": reused_applied,
         "reuse_reason": (
-            "ok" if reused_applied else pool_reuse_reason
+            "ok"
+            if reused_applied == len(intersecting) and reused_applied
+            else pool_reuse_reason
         ),
         "reason": "ok",
         "device_used": device_used,

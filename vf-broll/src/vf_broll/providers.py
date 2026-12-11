@@ -30,6 +30,24 @@ MAX_VIDEO_DURATION_SEC = 180.0
 ARCHIVE_MAX_VIDEO_BYTES = MAX_VIDEO_BYTES
 HTTP_TIMEOUT_SEC = 20.0
 MIN_LONG_SIDE = 640
+MIN_VIDEO_LONG_SIDE = 960
+_SPACE_QUERY_TERMS = (
+    "space",
+    "nasa",
+    "orbit",
+    "satellite",
+    "mars",
+    "moon",
+    "planet",
+    "galaxy",
+    "rocket",
+    "astronaut",
+    "earth",
+    "solar",
+    "cosmos",
+    "iss",
+    "telescope",
+)
 SearchKind = Literal["any", "video", "image"]
 Orientation = Literal["landscape", "portrait", "any"]
 
@@ -769,7 +787,9 @@ def _validate_video_file(
         raise ValueError("invalid_video_asset") from exc
     if not probe.has_video or probe.duration_sec <= 0:
         raise ValueError("invalid_video_asset")
-    if max(probe.width, probe.height) < min_long_side:
+    if max(probe.width, probe.height) < max(
+        min_long_side, MIN_VIDEO_LONG_SIDE
+    ):
         raise ValueError("asset_below_min_resolution")
     return probe.width, probe.height, probe.duration_sec
 
@@ -926,9 +946,23 @@ def download_candidate(
         )
 
 
+def _is_space_query(query: str) -> bool:
+    folded = unicodedata.normalize("NFKD", (query or "").casefold())
+    folded = "".join(
+        character
+        for character in folded
+        if not unicodedata.combining(character)
+    )
+    return any(
+        re.search(rf"\b{re.escape(term)}\b", folded)
+        for term in _SPACE_QUERY_TERMS
+    )
+
+
 def _provider_order(
     kind: Literal["video", "image"],
     providers: Sequence[str] | None,
+    query: str = "",
 ) -> list[str]:
     default = ["pexels", "pixabay"]
     if kind == "image":
@@ -936,6 +970,10 @@ def _provider_order(
     else:
         default.extend(["archive", "nasa", "wikimedia", "local"])
     if providers is None:
+        # Explicit allowlist always wins; without one, NASA only
+        # serves space-themed queries.
+        if kind == "video" and not _is_space_query(query):
+            default = [name for name in default if name != "nasa"]
         return default
     allowed = set(default)
     return [name for name in providers if name in allowed]
@@ -1023,7 +1061,10 @@ def search_broll(
         current_kind: Literal["video", "image"],
         client: httpx.Client,
     ) -> None:
-        for provider in _provider_order(current_kind, providers):
+        order = _provider_order(
+            current_kind, providers, query=effective_query
+        )
+        for provider in order:
             if len(results) >= limit:
                 break
             if provider == "local" and not local_media_dir:
@@ -1133,7 +1174,7 @@ def search_broll(
                 if current_kind == "image":
                     candidates = sorted(
                         candidates,
-                        key=lambda item: item.width >= 1600,
+                        key=lambda item: item.width >= 1280,
                         reverse=True,
                     )
             for candidate in candidates:
@@ -1142,7 +1183,7 @@ def search_broll(
                 try:
                     validated = _validated_candidate(
                         candidate,
-                        output,
+                        output / "broll_pool",
                         client,
                         min_long_side=min_long_side,
                         orientation=orientation,

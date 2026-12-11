@@ -89,6 +89,50 @@ def _sentence_words(
     return result
 
 
+def _merge_hyphen_tokens(
+    words: Sequence[tuple[str, float, float]],
+) -> list[tuple[str, float, float]]:
+    """Merge ASR-split hyphenated tokens, preserving the joined span."""
+    merged: list[tuple[str, float, float]] = []
+    index = 0
+    items = list(words)
+    while index < len(items):
+        text, start, end = items[index]
+        if (
+            index + 2 < len(items)
+            and items[index + 1][0] == "-"
+            and items[index + 2][0]
+        ):
+            merged.append(
+                (
+                    f"{text}-{items[index + 2][0]}",
+                    start,
+                    items[index + 2][2],
+                )
+            )
+            index += 3
+            continue
+        if (
+            index + 1 < len(items)
+            and items[index + 1][0].startswith("-")
+            and len(items[index + 1][0]) > 1
+        ):
+            merged.append(
+                (text + items[index + 1][0], start, items[index + 1][2])
+            )
+            index += 2
+            continue
+        if text.endswith("-") and index + 1 < len(items):
+            merged.append(
+                (text + items[index + 1][0], start, items[index + 1][2])
+            )
+            index += 2
+            continue
+        merged.append((text, start, end))
+        index += 1
+    return merged
+
+
 def _repair_sentence_words(
     sentence: EditedSentence,
     next_sentence_start: float | None,
@@ -99,7 +143,7 @@ def _repair_sentence_words(
     max_last_word_extension_sec: float = MAX_LAST_WORD_EXTENSION_SEC,
     alignment_applied: bool = False,
 ) -> list[tuple[str, float, float]]:
-    words = _sentence_words(sentence)
+    words = _merge_hyphen_tokens(_sentence_words(sentence))
     if not words:
         return []
     delta = timing_offset_ms / 1000.0
@@ -131,6 +175,14 @@ def _repair_sentence_words(
         extended = min(last_start + min_last_word_sec, upper_cap)
         if extended > last_end:
             last_end = extended
+    if next_sentence_start is not None and (
+        next_sentence_start - last_end >= 0.25
+    ):
+        stretched_cap = last_start + max(
+            0.38, len(text) * 0.12 + 0.24
+        )
+        if last_end > stretched_cap:
+            last_end = max(last_start + MIN_WORD_SEC, stretched_cap)
     shifted[-1] = (text, last_start, last_end)
 
     repaired: list[tuple[str, float, float]] = []
@@ -324,9 +376,12 @@ def _apply_chunk_tail_linger(
     edited_duration_sec: float,
     ranges: list[CaptionRange] | None,
     tail_linger_sec: float = 0.22,
-) -> None:
-    if tail_linger_sec <= 0:
-        return
+) -> tuple[bool, str]:
+    """Extend chunk tails; return ``(clamped, reason)`` when limited."""
+    if tail_linger_sec <= 0 or not chunks:
+        return False, ""
+    clamped = False
+    clamp_reason = ""
     for index, chunk in enumerate(chunks):
         next_limit = (
             chunks[index + 1].start_sec - CHUNK_TAIL_EPS_SEC
@@ -338,14 +393,26 @@ def _apply_chunk_tail_linger(
             active = _active_tail_range(chunk, ranges)
             if active is not None:
                 limit = min(limit, active.end_sec + RANGE_TAIL_EPS_SEC)
-        target = min(
-            limit,
-            chunk.end_sec + tail_linger_sec,
-        )
+        desired = chunk.end_sec + tail_linger_sec
+        target = min(limit, desired)
+        if target < desired and not clamped:
+            clamped = True
+            if (
+                ranges
+                and active is not None
+                and limit == active.end_sec + RANGE_TAIL_EPS_SEC
+                and limit < next_limit
+            ):
+                clamp_reason = "range_end"
+            elif limit >= edited_duration_sec:
+                clamp_reason = "edited_duration"
+            else:
+                clamp_reason = "next_chunk_gap"
         if target > chunk.end_sec:
             chunk.end_sec = target
             if chunk.words:
                 chunk.words[-1].end_sec = target
+    return clamped, clamp_reason
 
 
 def build_caption_chunks(
@@ -365,6 +432,7 @@ def build_caption_chunks(
     text_corrections: Mapping[str, str] | None = None,
     alignment_applied: bool = False,
     warnings_out: list[str] | None = None,
+    tail_linger_note_out: list[str] | None = None,
 ) -> list[CaptionChunk]:
     """Filter transcript words by ranges and group them into caption chunks."""
     project_width = width or transcript.width
@@ -393,17 +461,10 @@ def build_caption_chunks(
         text_corrections=text_corrections,
         alignment_applied=alignment_applied,
     )
-    effective_tail_linger_sec = (
-        min(float(tail_linger_sec), 0.12)
-        if alignment_applied
-        else float(tail_linger_sec)
+    requested_tail_linger_sec = float(tail_linger_sec)
+    effective_tail_linger_sec = min(
+        requested_tail_linger_sec, 0.25
     )
-    if (
-        alignment_applied
-        and effective_tail_linger_sec != float(tail_linger_sec)
-        and warnings_out is not None
-    ):
-        warnings_out.append("tail_linger_clamped")
     normalised = _normalise_words(selected)
     if not normalised:
         return []
@@ -461,7 +522,7 @@ def build_caption_chunks(
         and parsed_ranges[0].end_sec
         >= transcript.edited_duration_sec - 1e-6
     )
-    _apply_chunk_tail_linger(
+    gap_clamped, gap_reason = _apply_chunk_tail_linger(
         chunks,
         edited_duration_sec=transcript.edited_duration_sec,
         ranges=(
@@ -471,4 +532,19 @@ def build_caption_chunks(
         ),
         tail_linger_sec=effective_tail_linger_sec,
     )
+    capped_by_max = (
+        effective_tail_linger_sec < requested_tail_linger_sec
+    )
+    if gap_clamped or capped_by_max:
+        if warnings_out is not None and (
+            "tail_linger_clamped" not in warnings_out
+        ):
+            warnings_out.append("tail_linger_clamped")
+        if tail_linger_note_out is not None:
+            reason = "max_0.25" if capped_by_max and not gap_clamped else gap_reason
+            tail_linger_note_out.append(
+                f"tail_linger_clamped: requested "
+                f"{requested_tail_linger_sec:.2f}s, effective "
+                f"{effective_tail_linger_sec:.2f}s ({reason})"
+            )
     return chunks

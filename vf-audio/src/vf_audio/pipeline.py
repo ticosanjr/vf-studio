@@ -193,13 +193,16 @@ def _resolve_local(placement_path: str, output: Path) -> Path:
 def _prepare_music_file(
     local: Path,
     dest: Path,
-    base_gain_db: float,
+    target_lufs: float,
 ) -> tuple[Path, Any]:
+    # The bed is normalized to the dialogue target; placement gains
+    # live exclusively in the volume keyframes (absolute dB), so the
+    # XML envelope reads base_gain_db/duck_gain_db directly.
     try:
         return prepare_audio_wav(
             local,
             dest,
-            target_lufs=-16.0 + float(base_gain_db),
+            target_lufs=float(target_lufs),
         )
     except ValueError:
         return prepare_audio_wav(local, dest)
@@ -466,7 +469,7 @@ def apply_audio_project(
         prepared, probe = _prepare_music_file(
             local,
             assets_dir / f"{uid}.wav",
-            placement.base_gain_db,
+            dialogue_target_lufs,
         )
         start_sec = float(placement.start_sec)
         end_sec = (
@@ -496,10 +499,8 @@ def apply_audio_project(
                 speech_intervals,
                 fps_num=profile.fps_num,
                 fps_den=profile.fps_den,
-                base_gain_db=0.0,
-                duck_gain_db=(
-                    placement.duck_gain_db - placement.base_gain_db
-                ),
+                base_gain_db=float(placement.base_gain_db),
+                duck_gain_db=float(placement.duck_gain_db),
             )
             entries.append(
                 AssetEntry(
@@ -533,6 +534,11 @@ def apply_audio_project(
                     },
                 )
             )
+        if not any(
+            start < end_sec and end > start_sec
+            for start, end in speech_intervals
+        ):
+            warnings.append("music_ducking_no_speech_intervals")
         review_items.append(
             ReviewItem(
                 asset_id=uid,

@@ -55,6 +55,12 @@ _VOCAL_BLOCKLIST = frozenset(
         "acapella",
     }
 )
+_SFX_WEATHER_BLOCKLIST = ("wind", "snow", "rain", "storm", "sonification")
+_WHOOSH_SYNONYMS = {
+    "whoosh": ("swoosh", "swish"),
+    "swoosh": ("whoosh", "swish"),
+    "swish": ("whoosh", "swoosh"),
+}
 _SFX_SPEECH_BLOCKLIST = (
     "lingua libre",
     "ll-q",
@@ -918,10 +924,11 @@ def _download_prepared(
     output_dir: Path,
     client: httpx.Client,
 ) -> AudioCandidate:
-    output_dir.mkdir(parents=True, exist_ok=True)
+    pool_dir = Path(output_dir) / "audio_pool"
+    pool_dir.mkdir(parents=True, exist_ok=True)
     stem = _safe_stem(candidate.candidate_id)
-    dest = output_dir / f"{stem}.wav"
-    raw_temp = output_dir / (
+    dest = pool_dir / f"{stem}.wav"
+    raw_temp = pool_dir / (
         f".{stem}.tmp.{uuid4().hex}{_audio_suffix(candidate.download_url)}"
     )
     download_timeout = compute_task_timeout(
@@ -1058,6 +1065,59 @@ def _persist_audio_catalog(
         temporary.unlink(missing_ok=True)
 
 
+def cleanup_unused_audio_pool(output_dir: Path) -> dict[str, Any]:
+    """Delete ``audio_pool/`` files not referenced by the audio manifest.
+
+    Fails closed when ``manifests/audio.json`` is missing. The pool
+    catalog JSON is never removed.
+    """
+    output = Path(output_dir)
+    manifest_path = output / "manifests" / "audio.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError("audio_manifest_missing")
+    payload = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    referenced_paths: set[str] = set()
+    referenced_names: set[str] = set()
+
+    def _add_reference(raw: object) -> None:
+        if not isinstance(raw, str) or not raw:
+            return
+        resolved = Path(raw).expanduser()
+        if not resolved.is_absolute():
+            resolved = output / resolved
+        referenced_paths.add(str(resolved.resolve()))
+        referenced_names.add(Path(raw).name)
+
+    assets = payload.get("assets") if isinstance(payload, dict) else None
+    if isinstance(assets, list):
+        for asset in assets:
+            if isinstance(asset, dict):
+                _add_reference(asset.get("path"))
+    meta = payload.get("meta") if isinstance(payload, dict) else None
+    if isinstance(meta, dict):
+        _add_reference(meta.get("dialogue_wav_path"))
+    pool_dir = output / "audio_pool"
+    removed: list[str] = []
+    if pool_dir.is_dir():
+        for candidate in sorted(pool_dir.iterdir()):
+            if not candidate.is_file():
+                continue
+            if candidate.name == "audio_catalog.json":
+                continue
+            if str(candidate.resolve()) in referenced_paths:
+                continue
+            if candidate.name in referenced_names:
+                continue
+            candidate.unlink()
+            removed.append(candidate.name)
+    return {
+        "ok": True,
+        "pool_dir": str(pool_dir.resolve()),
+        "removed": removed,
+        "removed_count": len(removed),
+    }
+
+
 def search_audio(
     query: str,
     output_dir: Path,
@@ -1177,6 +1237,14 @@ def search_audio(
                     candidate.local_path,
                 ):
                     continue
+                if kind == "sfx" and any(
+                    family in effective_query.casefold()
+                    for family in _WHOOSH_SYNONYMS
+                ) and any(
+                    term in candidate.title.casefold()
+                    for term in _SFX_WEATHER_BLOCKLIST
+                ):
+                    continue
                 if provider == "local":
                     results.append(candidate)
                     continue
@@ -1216,6 +1284,22 @@ def search_audio(
                 in {"whoosh", "click", "pop", "bell", "chime"}
             }
             fallback_tokens = list(known) or tokens[:1]
+            family_token = next(
+                (
+                    token
+                    for token in tokens
+                    if token.casefold() in _WHOOSH_SYNONYMS
+                ),
+                None,
+            )
+            if family_token is not None:
+                for synonym in _WHOOSH_SYNONYMS[
+                    family_token.casefold()
+                ]:
+                    if synonym.casefold() not in {
+                        item.casefold() for item in fallback_tokens
+                    }:
+                        fallback_tokens.append(synonym)
             for token in fallback_tokens:
                 if token.casefold() == query.casefold():
                     continue
@@ -1227,5 +1311,7 @@ def search_audio(
                     )
                 if results:
                     break
+    if not results:
+        warnings.append(f"audio_search_no_results: {query}")
     _persist_audio_catalog(output, results)
     return results, warnings

@@ -64,6 +64,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     create_parser.add_argument("--split-ratio", type=float, default=0.50)
     create_parser.add_argument(
+        "--generate-qa-sheet", action="store_true"
+    )
+    create_parser.add_argument(
+        "--qa-timeout", type=float, default=0.0
+    )
+    create_parser.add_argument(
         "--speaker-x", type=float, default=None, dest="speaker_x"
     )
     create_parser.add_argument("--short-name", default="short_01")
@@ -112,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
                 subtitle_ass_path=args.subtitle,
                 track_face=args.track_face,
                 speaker_x_hint=args.speaker_x,
+                generate_qa_sheet=args.generate_qa_sheet,
+                qa_timeout_sec=args.qa_timeout,
                 split_ratio=args.split_ratio,
                 short_name=args.short_name,
             )

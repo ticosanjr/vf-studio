@@ -181,6 +181,7 @@ class MotionPlacement(BaseModel):
     scroll_speed_px_s: float = Field(default=120.0, ge=0.0)
     effect: CameraFxKind | None = None
     fallback_on_matte_error: bool = False
+    allow_matte_download: bool = False
     approved: bool = True
     title: str = ""
     provider: str = "local"
@@ -223,4 +224,5 @@ class MotionApplyResult(BaseModel):
     job_state_path: str = ""
     placement_count: int = Field(default=0, ge=0)
     approved_count: int = Field(default=0, ge=0)
+    result_json_path: str = ""
     warnings: list[str] = Field(default_factory=list)

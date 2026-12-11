@@ -4,13 +4,13 @@ Workspace único das ferramentas de edição VF:
 
 | Componente | Versão | Papel |
 | --- | --- | --- |
-| [`vf-core`](vf-core/README.md) | 1.2.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
+| [`vf-core`](vf-core/README.md) | 1.3.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
 | [`vf-cut`](vf-cut/README.md) | 4.4.1 | Motor standalone de decupagem com MCP, planner e export NLE/Recut |
-| [`vf-captions`](vf-captions/README.md) | 1.3.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
-| [`vf-broll`](vf-broll/README.md) | 1.3.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
-| [`vf-audio`](vf-audio/README.md) | 1.3.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
-| [`vf-shorts`](vf-shorts/README.md) | 1.2.0 | Shorts 9:16 com face tracking, full-face e split-screen |
-| [`vf-motion`](vf-motion/README.md) | 1.2.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
+| [`vf-captions`](vf-captions/README.md) | 1.4.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
+| [`vf-broll`](vf-broll/README.md) | 1.4.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
+| [`vf-audio`](vf-audio/README.md) | 1.4.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
+| [`vf-shorts`](vf-shorts/README.md) | 1.3.0 | Shorts 9:16 com face tracking, full-face e split-screen |
+| [`vf-motion`](vf-motion/README.md) | 1.3.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
 
 ## Origem
 
@@ -43,6 +43,34 @@ vf-studio/
 ├── .env.example                    # modelo de chaves gratuitas opcionais
 └── releases/                       # uma pasta por versão, no máximo 3
 ```
+
+## Novidades v2.3.0
+
+- `vf-core` 1.3.0: QA sheet adaptativa e dirigida por
+  `job_state_path` (timeout proporcional, labels por overlay/motion),
+  pools `audio_pool/`/`cache/` isentos no validator com fallback
+  de catálogo, faixas lógicas `V1`–`V4` por `z_hint` no envelope,
+  `probe_webm_has_alpha()` e `JobState.cut_aligned_words_path`.
+- `vf-motion` 1.3.0: fim do hang — preflight de matte sem download
+  implícito, `rembg` em subprocesso matável, `matte_ok` consistente,
+  gráficos a ≤30 fps, `progress.json` vivo e retorno persistido em
+  `motion_apply_result.json`.
+- `vf-captions` 1.4.0: clamp acústico RMS do fim da fala, teto de
+  palavra final, `tail_linger_sec` transparente com nota, smart sem
+  início truncado, `exclude_terms` e reuso explícito via
+  `cut_aligned_words_path`.
+- `vf-broll` 1.4.0: pool isolado `broll_pool/`, bloqueio NASA fora
+  de tema espacial, vídeo ≥960 px, duração exata sem crop duplo,
+  warning de fonte duplicada e `broll_cleanup_unused`.
+- `vf-audio` 1.4.0: ducking absoluto (sem flat −12 dB nem salto
+  para 0 dB), `audio_pool/`, warnings em busca vazia, sinônimos de
+  whoosh anti-clima e `audio_cleanup_unused`.
+- `vf-cut` 4.4.1: fim do `_final_final`, `cut_aligned_words_path`
+  no JobState, stopword única de overlap, paralelismo retórico
+  ampliado, guard de trim truncado e glossário sem conectores.
+- `vf-shorts` 1.3.0: facecam PIP nos cantos por segmento
+  (`corner_facecam`, `segment_tracking`) e QA sheet vertical por
+  Short (`generate_qa_sheet`).
 
 ## Novidades v2.2.0
 
@@ -143,8 +171,8 @@ são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe o bundle único `vf-studio-v2.2.0-windows.zip` em
-   [`releases/v2.2.0/`](releases/v2.2.0/) e extraia.
+1. Baixe o bundle único `vf-studio-v2.3.0-windows.zip` em
+   [`releases/v2.3.0/`](releases/v2.3.0/) e extraia.
 2. Execute **`instalar_vf_studio.bat`** uma única vez.
    Ele instala `vf-core[asr]`, `vf-cut[align]`, `vf-captions[asr,align]`,
    `vf-broll`, `vf-audio`, `vf-shorts` e `vf-motion[matte]`, valida
@@ -177,13 +205,13 @@ API ficam no modelo `.env.example` (nunca commite valores reais).
 ### Python wheels
 
 ```bash
-uv pip install vf_core-1.2.0-py3-none-any.whl
+uv pip install vf_core-1.3.0-py3-none-any.whl
 uv pip install vf_cut-4.4.1-py3-none-any.whl
-uv pip install vf_captions-1.3.0-py3-none-any.whl
-uv pip install vf_broll-1.3.0-py3-none-any.whl
-uv pip install vf_audio-1.3.0-py3-none-any.whl
-uv pip install vf_shorts-1.2.0-py3-none-any.whl
-uv pip install vf_motion-1.2.0-py3-none-any.whl
+uv pip install vf_captions-1.4.0-py3-none-any.whl
+uv pip install vf_broll-1.4.0-py3-none-any.whl
+uv pip install vf_audio-1.4.0-py3-none-any.whl
+uv pip install vf_shorts-1.3.0-py3-none-any.whl
+uv pip install vf_motion-1.3.0-py3-none-any.whl
 vf-core health
 vf-cut health
 vf-captions health
@@ -204,15 +232,15 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v2.2.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.2.0):
-**vf-studio v2.2.0 — sincronia cirúrgica, `blur_bg`/`custom_bg`,
-Drag & Drop, `camera_fx` na V1 e QA visual**, com `vf-core` 1.2.0,
-`vf-cut` 4.4.1, `vf-captions` 1.3.0, `vf-broll` 1.3.0,
-`vf-audio` 1.3.0, `vf-shorts` 1.2.0 e `vf-motion` 1.2.0. Assets e
-checksums em [`releases/v2.2.0/`](releases/v2.2.0/); o histórico
-fica nas pastas por versão em [`releases/`](releases/). O `v2.1.0`
-fechou a auditoria de sincronia `2b` e atribuição completa; o
-`v2.0.0` trouxe `vf-shorts` + `vf-motion` + perfis.
+O release atual é [`v2.3.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.3.0):
+**vf-studio v2.3.0 — fim dos hangs, sincronia física de legendas,
+pools isolados e defeitos do XML v2.2.0 corrigidos**, com `vf-core`
+1.3.0, `vf-cut` 4.4.1, `vf-captions` 1.4.0, `vf-broll` 1.4.0,
+`vf-audio` 1.4.0, `vf-shorts` 1.3.0 e `vf-motion` 1.3.0. Assets e
+checksums em [`releases/v2.3.0/`](releases/v2.3.0/); o histórico
+fica nas pastas por versão em [`releases/`](releases/). O `v2.2.0`
+trouxe sincronia cirúrgica, `blur_bg`/`custom_bg`, Drag & Drop,
+`camera_fx` na V1 e QA visual.
 
 Cada release exige um repomix novo e mantém no máximo 3 versões em
 `releases/`.

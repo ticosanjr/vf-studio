@@ -42,11 +42,12 @@ from vf_core.kdenlive import (
     KdenliveTransformKeyframe,
 )
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
+from vf_core.qa_sheet import generate_qa_contact_sheet
 from vf_core.transcript import resolve_transcript
 
 from .face_tracker import (
     build_smoothed_crop_keyframes,
-    track_speaker_from_segments,
+    track_speaker_from_segments_detailed,
 )
 from .models import (
     FaceTrackPoint,
@@ -549,6 +550,8 @@ def create_short_project(
     subtitle_ass_path: str = "",
     track_face: bool = True,
     speaker_x_hint: float | None = None,
+    generate_qa_sheet: bool = False,
+    qa_timeout_sec: float = 0.0,
     split_ratio: float = 0.50,
     short_name: str = "short_01",
     target_width: int = 1080,
@@ -663,6 +666,7 @@ def create_short_project(
     clean_name_early = _sanitize_name(short_name)
     points: list[FaceTrackPoint] = []
     tracking_method = "centered_fallback"
+    segment_tracking: list[dict[str, Any]] = []
     short_warnings: list[str] = []
     if speaker_x_hint is not None:
         source_segments = map_edited_window_to_source(
@@ -670,10 +674,12 @@ def create_short_project(
             float(start_sec),
             float(end_sec),
         )
-        points, tracking_method = track_speaker_from_segments(
-            source_video,
-            source_segments,
-            speaker_x_hint=float(speaker_x_hint),
+        points, tracking_method, segment_tracking = (
+            track_speaker_from_segments_detailed(
+                source_video,
+                source_segments,
+                speaker_x_hint=float(speaker_x_hint),
+            )
         )
     elif track_face:
         source_segments = map_edited_window_to_source(
@@ -681,10 +687,12 @@ def create_short_project(
             float(start_sec),
             float(end_sec),
         )
-        points, tracking_method = track_speaker_from_segments(
-            source_video,
-            source_segments,
-            progress_dir=output / clean_name_early / "work",
+        points, tracking_method, segment_tracking = (
+            track_speaker_from_segments_detailed(
+                source_video,
+                source_segments,
+                progress_dir=output / clean_name_early / "work",
+            )
         )
     if tracking_method == "centered_fallback":
         short_warnings.append("face_tracking_fallback_centered")
@@ -1087,6 +1095,26 @@ def create_short_project(
     )
     write_json_atomic(job_path_out, job)
     compile_envelope_kdenlive(job_path_out, kdenlive_path)
+    qa_sheet_path_str = ""
+    if generate_qa_sheet:
+        qa_payload = generate_qa_contact_sheet(
+            kdenlive_path,
+            short_dir,
+            timestamps_sec=[
+                0.2 * short_duration,
+                0.5 * short_duration,
+                0.8 * short_duration,
+            ],
+            timeout_sec=float(qa_timeout_sec),
+            job_state_path=job_path_out,
+        )
+        if qa_payload.get("ok"):
+            qa_sheet_path_str = str(qa_payload.get("qa_sheet_path") or "")
+        else:
+            short_warnings.append(
+                "qa_sheet_failed: "
+                + str(qa_payload.get("error_code") or "unknown")
+            )
     return ShortCreateResult(
         short_name=clean_name,
         output_dir=str(short_dir.resolve()),
@@ -1106,6 +1134,8 @@ def create_short_project(
         ),
         tracking_method=tracking_method,
         speaker_cx_median=speaker_cx_median,
+        qa_sheet_path=qa_sheet_path_str,
+        segment_tracking=segment_tracking,
         warnings=short_warnings,
     )
 

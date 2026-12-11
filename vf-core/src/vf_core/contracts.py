@@ -134,6 +134,7 @@ class JobState(BaseModel):
     base_video: str = ""
     base_timeline_path: str = ""
     edited_transcript_path: str = ""
+    cut_aligned_words_path: str = ""
     kdenlive_path: str = ""
     completed_stages: list[str] = Field(default_factory=list)
     skipped_stages: list[str] = Field(default_factory=list)

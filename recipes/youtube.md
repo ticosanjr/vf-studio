@@ -14,7 +14,8 @@ pasta raiz"*.
 
 1. **Decupagem (`vf-cut`)**: siga a receita `/decupar` com
    `cut_health(probe_aligner=True)` (confira `post_glossary_candidates`
-   no analyze; se `== []`, não repita o ASR), `cut_transcript` paginado
+   no analyze completo — `sample_only=True` não traz candidatos
+   aproveitáveis; se `== []`, não repita o ASR), `cut_transcript` paginado
    até `read_progress.complete == true`, plan com gates/`verify_audio=True`
    até `export_blocked == false` (ajustes sobre plano existente via
    `update_mode="merge"` + `add_trim_clips`/`add_discard_clip_ids`) →
@@ -35,27 +36,32 @@ pasta raiz"*.
    full-frame; mídia não-16:9 com `fit_mode="blur_bg"` dentro do item;
    atenção a avisos `broll_image_upscaled`) → `broll_apply` por
    `candidate_id`, com os fades dentro de cada item e
-   `generate_review_html=True`.
+   `generate_review_html=True` (downloads em `broll_pool/`; depois
+   rode `broll_cleanup_unused`).
 4. **Áudio (`vf-audio`)**: `audio_health` → `audio_suggest_cues` →
    `audio_search` com `allow_vocals=False` (1 música instrumental +
    >= 3 SFX anti-voz distribuídos) → `audio_apply` por `candidate_id`
    com `dialogue_mode="auto"`, `normalize_dialogue=True` e
-   `dialogue_target_lufs=-16.0` (ganhos/loop da cama dentro do item de
+   `dialogue_target_lufs=-16.0` (downloads em `audio_pool/`; depois
+   rode `audio_cleanup_unused`; ganhos/loop da cama dentro do item de
    música); confira `target_reached` (warning
    `dialogue_lufs_target_not_reached` se `-16 LUFS` não for atingido).
-5. **Motion (`vf-motion`)**: `motion_health` →
+5. **Motion (`vf-motion`)**: `motion_health` (confira `matte_ok`,
+   sem download implícito de pesos do matte) →
    `motion_suggest_camera_fx` → `motion_render_graphic` (pelo menos 1
    `kpi_counter`/`bar_chart` + 1 `lower_third`) → `motion_apply` sem
    `project_name` (default `<stem>_final.kdenlive` + `stages/`) com
    itens `camera_fx` na V1, >= 1 gráfico em V3, 1 `perspective_25d` e,
    se `[matte]` estiver disponível, 1 `text_behind` com
-   `fallback_on_matte_error=True`.
+   `fallback_on_matte_error=True`; confira também o
+   `motion_apply_result.json` persistido na saída.
 6. **Validação (`vf-core`)**: via
    `uv run --project <raiz>/vf-core vf-core validate-project
    <saida>/<stem>_final.kdenlive --job-state <job_state_path>` →
    confira `ok == true`, `final_validation_report.json` e `CREDITS.md`;
    em seguida `uv run --project <raiz>/vf-core vf-core qa-sheet
-   <saida>/<stem>_final.kdenlive --output-dir <saida>` para a contact
+   <saida>/<stem>_final.kdenlive --output-dir <saida>
+   --job-state <job_state_path> --timeout 0` para a contact
    sheet de QA visual.
 
 ## Entrega

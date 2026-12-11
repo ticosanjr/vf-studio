@@ -287,6 +287,7 @@ def captions_generate_impl(
     allow_fallback_asr: bool = True,
     project_name: str = "",
     text_corrections: dict[str, str] | None = None,
+    exclude_terms: list[str] | None = None,
 ) -> dict[str, Any]:
     """Generate a Kdenlive-first caption project without intermediate MP4."""
     result = generate_captions_project(
@@ -319,6 +320,7 @@ def captions_generate_impl(
         allow_fallback_asr=allow_fallback_asr,
         project_name=project_name,
         text_corrections=text_corrections,
+        exclude_terms=exclude_terms,
         style_rotation=style_rotation or (),
     )
     return {"ok": True, **result.model_dump()}
@@ -358,6 +360,7 @@ def captions_generate(
     allow_fallback_asr: bool = True,
     project_name: str = "",
     text_corrections: dict[str, str] | None = None,
+    exclude_terms: list[str] | None = None,
 ) -> dict[str, Any]:
     """Generate a Kdenlive-first caption project without intermediate MP4."""
     return captions_generate_impl(
@@ -387,6 +390,7 @@ def captions_generate(
         project_name=project_name,
         text_corrections=text_corrections,
         style_rotation=style_rotation,
+        exclude_terms=exclude_terms,
     )
 
 

@@ -219,35 +219,6 @@ def _video_frames(
     )
 
 
-def _cover_crop_values(
-    src_w: int,
-    src_h: int,
-    canvas_ar: float,
-) -> dict[str, int] | None:
-    if src_w <= 0 or src_h <= 0 or canvas_ar <= 0:
-        return None
-    src_ar = src_w / src_h
-    if abs(src_ar - canvas_ar) < 1e-9:
-        return None
-    if src_ar > canvas_ar:
-        crop_w = max(1, int(round(src_h * canvas_ar)))
-        left = max(0, (src_w - crop_w) // 2)
-        return {
-            "left": left,
-            "right": src_w - left - crop_w,
-            "top": 0,
-            "bottom": 0,
-        }
-    crop_h = max(1, int(round(src_w / canvas_ar)))
-    top = max(0, (src_h - crop_h) // 2)
-    return {
-        "left": 0,
-        "right": 0,
-        "top": top,
-        "bottom": src_h - top - crop_h,
-    }
-
-
 def _save_png_atomic(image: Image.Image, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     temporary = dest.with_name(
@@ -315,22 +286,42 @@ def _prepare_video_clip(
     source_in_sec: float,
     duration_sec: float,
     probe: Any,
+    profile: KdenliveProfile,
 ) -> Path:
+    """Cut one placement window, normalized to the exact canvas frame.
+
+    The prepared ``.mkv`` already carries the cover crop (scale +
+    center crop to canvas size), so envelope clips must never add a
+    second ``avfilter.crop`` on top of it. The output duration is
+    the exact slot duration (looped when the source window is short).
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     temporary = dest.with_name(
         f"{dest.stem}.tmp.{uuid4().hex}{dest.suffix}"
     )
+    width = int(profile.width)
+    height = int(profile.height)
+    fps_value = max(
+        1, int(round(profile.fps_num / max(1, profile.fps_den)))
+    )
+    graph = (
+        f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+        f"crop={width}:{height},fps={fps_value},format=yuv420p"
+    )
+    available_sec = float(probe.duration_sec) - float(source_in_sec)
     args: list[str] = [find_ffmpeg(), "-y"]
-    if float(probe.duration_sec) < source_in_sec + duration_sec:
+    if available_sec < float(duration_sec) + 0.05:
         args += ["-stream_loop", "-1"]
     args += [
         "-ss",
         f"{max(0.0, float(source_in_sec)):.6f}",
-        "-t",
-        f"{float(duration_sec):.6f}",
         "-i",
         str(source),
+        "-vf",
+        graph,
         "-an",
+        "-t",
+        f"{float(duration_sec):.6f}",
         "-c:v",
         "libx264",
         "-preset",
@@ -663,14 +654,8 @@ def _asset_from_placement(
                 source_in_sec=source_in_sec,
                 duration_sec=clip_seconds,
                 probe=probe,
+                profile=profile,
             )
-            crop_values = _cover_crop_values(
-                int(probe.width),
-                int(probe.height),
-                profile.width / profile.height,
-            )
-            if crop_values is not None:
-                meta["crop"] = crop_values
         prepared_probe = probe_media(prepared)
         meta.update(
             {
@@ -889,6 +874,56 @@ def _resolve_background_path(
     return resolved.resolve()
 
 
+def cleanup_unused_broll_pool(output_dir: Path) -> dict[str, Any]:
+    """Delete ``broll_pool/`` downloads not referenced by the manifest.
+
+    Fails closed when ``manifests/broll.json`` is missing. The pool
+    catalog JSON is never removed.
+    """
+    output = Path(output_dir)
+    manifest_path = output / "manifests" / "broll.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError("broll_manifest_missing")
+    payload = json.loads(
+        manifest_path.read_text(encoding="utf-8-sig")
+    )
+    referenced_paths: set[str] = set()
+    referenced_names: set[str] = set()
+    assets = payload.get("assets") if isinstance(payload, dict) else None
+    if isinstance(assets, list):
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            raw = str(asset.get("path") or "")
+            if not raw:
+                continue
+            resolved = Path(raw).expanduser()
+            if not resolved.is_absolute():
+                resolved = output / resolved
+            referenced_paths.add(str(resolved.resolve()))
+            referenced_names.add(Path(raw).name)
+    pool_dir = output / "broll_pool"
+    removed: list[str] = []
+    if pool_dir.is_dir():
+        for candidate in sorted(pool_dir.iterdir()):
+            if not candidate.is_file():
+                continue
+            if candidate.name == "broll_catalog.json":
+                continue
+            if str(candidate.resolve()) in referenced_paths:
+                continue
+            if candidate.name in referenced_names:
+                continue
+            candidate.unlink()
+            removed.append(candidate.name)
+    return {
+        "ok": True,
+        "pool_dir": str(pool_dir.resolve()),
+        "removed": removed,
+        "removed_count": len(removed),
+    }
+
+
 def apply_broll_project(
     *,
     output_dir: Path,
@@ -959,6 +994,24 @@ def apply_broll_project(
     assets: list[AssetEntry] = []
     review_items: list[ReviewItem] = []
     warnings: list[str] = []
+    _seen_sources: set[str] = set()
+    for _placement, _local in resolved:
+        for _key in {
+            f"candidate:{_placement.candidate_id}"
+            if _placement.candidate_id
+            else "",
+            f"url:{_placement.source_url}"
+            if _placement.source_url
+            else "",
+        }:
+            if not _key or _key == "candidate:" or _key == "url:":
+                continue
+            if _key in _seen_sources:
+                warnings.append(
+                    f"broll_duplicate_source: {_key.split(':', 1)[1]}"
+                )
+            else:
+                _seen_sources.add(_key)
     used_ids: set[str] = set()
     for placement, local in resolved:
         asset_id = _unique_id(placement.asset_id, used_ids)

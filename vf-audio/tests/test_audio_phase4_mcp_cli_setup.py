@@ -177,6 +177,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
                 "audio_search",
                 "audio_apply",
                 "audio_render",
+                "audio_cleanup_unused",
             }
             health = await client.call_tool("audio_health", {})
             suggestions = await client.call_tool(
@@ -234,7 +235,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
 
     health, suggestions, search, applied = asyncio.run(_run())
     assert health["ok"] is True
-    assert health["version"] == "1.3.0"
+    assert health["version"] == "1.4.0"
     assert health["providers"]["openverse"]["configured"] is True
     assert health["providers"]["freesound"]["requires_key"] is True
     assert suggestions["ok"] is True
@@ -325,7 +326,7 @@ def test_cli_health_and_suggest_subprocess(tmp_path: Path) -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.3.0"
+    assert health_payload["version"] == "1.4.0"
     assert "providers" in health_payload
     assert "melt_ok" in health_payload
 
@@ -429,7 +430,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.3.0" in wrapper
+        assert "v1.4.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()

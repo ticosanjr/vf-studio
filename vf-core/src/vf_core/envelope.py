@@ -442,6 +442,8 @@ def _allocate_tracks(
     existing_names: set[str],
     assets_out: list[KdenliveAsset],
     bin_asset_ids: dict[tuple[str, str], str] | None = None,
+    preferred_first_name: str | None = None,
+    reserved_names: set[str] | None = None,
 ) -> list[KdenliveTrackSpec]:
     if bin_asset_ids is None:
         bin_asset_ids = {}
@@ -483,8 +485,18 @@ def _allocate_tracks(
                 intervals.append((start, end))
                 break
         if target is None:
-            number = _next_track_number(existing_names, prefix)
-            name = f"{prefix}{number}"
+            if (
+                not buckets
+                and preferred_first_name is not None
+                and preferred_first_name not in existing_names
+            ):
+                name = preferred_first_name
+            else:
+                number = _next_track_number(existing_names, prefix)
+                name = f"{prefix}{number}"
+                while reserved_names and name in reserved_names:
+                    number += 1
+                    name = f"{prefix}{number}"
             existing_names.add(name)
             target = KdenliveTrackSpec(
                 name=name,
@@ -761,6 +773,17 @@ def _apply_v1_camera_fx(
     return v1_track.model_copy(update={"clips": new_clips})
 
 
+def _video_z_band(z_hint: int) -> str:
+    """Logical video band for a ``z_hint`` (see envelope contract)."""
+    if z_hint <= 0:
+        return "source"
+    if z_hint <= 14:
+        return "V2"
+    if z_hint <= 25:
+        return "V3"
+    return "V4"
+
+
 def compile_envelope_kdenlive(
     job_state_path: Path,
     output_kdenlive_path: Path,
@@ -893,17 +916,38 @@ def compile_envelope_kdenlive(
         video_entries,
         key=lambda item: (item[1].z_hint, item[1].start_sec, item[0]),
     )
-    video_tracks = _allocate_tracks(
-        video_entries,
-        kind="video",
-        prefix="V",
-        profile=base.profile,
-        used_asset_ids=used_asset_ids,
-        existing_names=existing_names,
-        assets_out=assets_out,
-        bin_asset_ids=bin_asset_ids,
-    )
-    tracks.extend(video_tracks)
+    # Logical bands: z 1..14 (B-roll) -> V2, 15..25 (graphics /
+    # perspective / web_scroll / sign) -> V3, 26+ (presenter matte)
+    # -> V4. Bands never share a bucket track; V4 is only allocated
+    # when a >=26 entry exists. Overflow inside a band skips the
+    # reserved names of the other bands.
+    band_groups: dict[str, list[tuple[str, AssetEntry]]] = {
+        "V2": [],
+        "V3": [],
+        "V4": [],
+        "source": [],
+    }
+    for item in video_entries:
+        band_groups[_video_z_band(item[1].z_hint)].append(item)
+    reserved_video_names = {"V2", "V3", "V4"}
+    for band in ("V2", "V3", "V4", "source"):
+        band_entries = band_groups[band]
+        if not band_entries:
+            continue
+        band_reserved = reserved_video_names - {band}
+        band_tracks = _allocate_tracks(
+            band_entries,
+            kind="video",
+            prefix="V",
+            profile=base.profile,
+            used_asset_ids=used_asset_ids,
+            existing_names=existing_names,
+            assets_out=assets_out,
+            bin_asset_ids=bin_asset_ids,
+            preferred_first_name=band if band != "source" else None,
+            reserved_names=band_reserved,
+        )
+        tracks.extend(band_tracks)
     assets.extend(assets_out)
 
     if camera_fx_items:

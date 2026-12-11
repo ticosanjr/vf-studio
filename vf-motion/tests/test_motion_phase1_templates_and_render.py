@@ -5,7 +5,6 @@ import importlib.util
 import subprocess
 import sys
 import time
-import types
 from pathlib import Path
 
 import numpy as np
@@ -20,9 +19,15 @@ from vf_core.contracts import (
     EditedWord,
     StageManifest,
 )
-from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, run_ffmpeg_safe
+from vf_core.ffmpeg import (
+    CoreMediaError,
+    find_ffmpeg,
+    probe_webm_has_alpha,
+    run_ffmpeg_safe,
+)
 
 import vf_motion
+import vf_motion.subject_matte as subject_matte
 from vf_motion.camera_fx import (
     build_camera_fx_keyframes,
     suggest_camera_fx,
@@ -446,15 +451,27 @@ def test_matte_init_timeout_slow_session_creation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     video = _make_blue_video(tmp_path / "init_presenter.mp4")
-    fake_rembg = types.ModuleType("rembg")
-
-    def _slow_session(_name: str) -> object:
-        time.sleep(2.0)
-        return object()
-
-    fake_rembg.new_session = _slow_session  # type: ignore[attr-defined]
-    fake_rembg.remove = lambda *a, **k: None  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "rembg", fake_rembg)
+    # The rembg session now runs in a killable subprocess worker, so
+    # the fake must be importable by that subprocess via PYTHONPATH.
+    fake_dir = tmp_path / "fake_rembg_pkg"
+    fake_dir.mkdir()
+    (fake_dir / "rembg.py").write_text(
+        "\n".join(
+            [
+                "import time",
+                "",
+                "def new_session(_name):",
+                "    time.sleep(2.0)",
+                "    return object()",
+                "",
+                "def remove(*args, **kwargs):",
+                "    return None",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(fake_dir))
 
     started = time.monotonic()
     with pytest.raises(TimeoutError, match="matte_timeout"):
@@ -465,6 +482,7 @@ def test_matte_init_timeout_slow_session_creation(
             tmp_path / "init.webm",
             fps=10,
             init_timeout_sec=0.2,
+            allow_matte_download=True,
         )
     assert time.monotonic() - started < 2.0
 
@@ -734,3 +752,94 @@ def test_suggest_camera_fx_drift_pan_on_continuous_speech() -> None:
     drift = next(item for item in suggestions if item.effect == "drift_pan")
     assert drift.start_sec == pytest.approx(100.0)
     assert drift.end_sec > drift.start_sec + 25.0
+
+
+def test_matte_preflight_not_cached_fails_fast(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    video = _make_blue_video(tmp_path / "preflight.mp4")
+    monkeypatch.setattr(
+        subject_matte, "_rembg_available", lambda: True
+    )
+    monkeypatch.setattr(
+        subject_matte, "matte_model_cached", lambda: False
+    )
+    started = time.monotonic()
+    with pytest.raises(
+        FileNotFoundError, match="matte_model_not_cached"
+    ):
+        render_foreground_alpha_webm(
+            video,
+            0.0,
+            1.0,
+            tmp_path / "preflight.webm",
+            fps=10,
+        )
+    assert time.monotonic() - started < 0.5
+
+
+def test_matte_worker_timeout_kills_subprocess(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    video = _make_blue_video(tmp_path / "worker_slow.mp4")
+    fake_dir = tmp_path / "fake_rembg_slow"
+    fake_dir.mkdir()
+    (fake_dir / "rembg.py").write_text(
+        "\n".join(
+            [
+                "import time",
+                "",
+                "def new_session(_name):",
+                "    return object()",
+                "",
+                "def remove(*args, **kwargs):",
+                "    time.sleep(5.0)",
+                "    return None",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(fake_dir))
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="matte_timeout"):
+        render_foreground_alpha_webm(
+            video,
+            0.0,
+            1.0,
+            tmp_path / "worker_slow.webm",
+            fps=10,
+            timeout_sec=0.5,
+            init_timeout_sec=10.0,
+            allow_matte_download=True,
+        )
+    assert time.monotonic() - started < 2.0
+
+
+def test_render_html_alpha_webm_fps_cap_and_has_alpha(
+    tmp_path: Path,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    html_content = render_template(
+        "kinetic_title",
+        {"title": "Cap"},
+        width=320,
+        height=180,
+        duration_sec=1.0,
+    )
+    output = tmp_path / "capped.webm"
+    probe = render_html_alpha_webm(
+        html_content,
+        output,
+        width=320,
+        height=180,
+        fps=60,
+        duration_sec=1.0,
+    )
+    assert probe.fps_den > 0
+    assert probe.fps_num / probe.fps_den <= 30.0
+    assert probe.total_frames <= 31
+    assert probe_webm_has_alpha(output) is True

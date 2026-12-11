@@ -1,4 +1,4 @@
-# vf-broll v1.2.0
+# vf-broll v1.4.0
 
 Busca de B-roll free, revisão e compilação Kdenlive-first (`2b`, sem MP4
 intermediário), com Ken Burns via `qtblend`.
@@ -43,6 +43,7 @@ vf-broll render ./broll/projeto_broll.kdenlive ./broll/preview.mp4 --mode previe
 - `broll_search` — cascata free + download validado + warnings.
 - `broll_apply` — manifesto, `review.html` e `.kdenlive` cumulativo em V2/V3.
 - `broll_render` — render opt-in via `melt`.
+- `broll_cleanup_unused` — remove downloads não referenciados de `broll_pool/`.
 
 ## Movimentos
 

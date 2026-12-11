@@ -162,6 +162,9 @@ def _qa_sheet(args: argparse.Namespace) -> int:
             Path(args.output_dir),
             max_frames=int(args.max_frames),
             timeout_sec=float(args.timeout),
+            job_state_path=(
+                Path(args.job_state) if args.job_state else None
+            ),
         )
     except Exception as exc:
         payload = {
@@ -229,7 +232,8 @@ def main(argv: list[str] | None = None) -> int:
     qa_parser.add_argument("kdenlive")
     qa_parser.add_argument("--output-dir", required=True)
     qa_parser.add_argument("--max-frames", type=int, default=8)
-    qa_parser.add_argument("--timeout", type=float, default=60.0)
+    qa_parser.add_argument("--timeout", type=float, default=0.0)
+    qa_parser.add_argument("--job-state", default=None)
 
     args = parser.parse_args(argv)
     if args.command == "health":

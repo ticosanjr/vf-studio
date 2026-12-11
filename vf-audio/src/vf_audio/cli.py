@@ -13,6 +13,7 @@ configure_clean_cli()
 
 from .mcp_server import (  # noqa: E402
     audio_apply_impl,
+    audio_cleanup_unused_impl,
     audio_health_impl,
     audio_render_impl,
     audio_search_impl,
@@ -120,6 +121,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     apply_parser.add_argument("--project-name", default="")
 
+    cleanup_parser = subparsers.add_parser("cleanup-unused")
+    cleanup_parser.add_argument("--output-dir", required=True)
+
     render_parser = subparsers.add_parser("render")
     render_parser.add_argument("kdenlive_path")
     render_parser.add_argument("output_mp4", nargs="?", default="")
@@ -194,6 +198,10 @@ def main(argv: list[str] | None = None) -> int:
                 generate_review_html=args.generate_review_html,
                 project_name=args.project_name,
             )
+        )
+    if args.command == "cleanup-unused":
+        return _print(
+            audio_cleanup_unused_impl(output_dir=args.output_dir)
         )
     if args.command == "render":
         return _print(

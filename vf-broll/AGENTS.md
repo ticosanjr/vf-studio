@@ -1,4 +1,4 @@
-# vf-broll v1.3.0 — B-roll free Kdenlive-first
+# vf-broll v1.4.0 — B-roll free Kdenlive-first
 
 Você opera o `vf-broll` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -17,7 +17,8 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
    - `PEXELS_API_KEY`/`PIXABAY_API_KEY` são opcionais;
    - sem chaves, usa `openverse`/`wikimedia` (keyless) e `local_media_dir`;
    - busca com retry/backoff (429/5xx), queries em inglês e relevância
-     por título; imagem menor que o canvas gera `broll_image_upscaled`;
+     por título; downloads vão para `broll_pool/` (nada solto na raiz);
+     imagem menor que o canvas gera `broll_image_upscaled`;
    - nunca invente mídia procedural; se nada for válido, retorne `warnings`.
 4. `broll_apply`: envie os `items` aprovados por `local_path` ou
    `candidate_id` (catálogo `broll_catalog.json`), com `start_sec`,
@@ -42,6 +43,8 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
 - Imagem: quadrado/padrão deve cobrir o canvas; use `zoom_factor` 1.06–1.18.
 - Vídeo B-roll: `source_in_sec` é clampado; vídeo inteiro < 0,2 s falha com
   `broll_video_too_short`.
+- `broll_cleanup_unused` remove downloads do `broll_pool/` não
+  referenciados pelo manifesto (exige `broll_apply` prévio).
 - Preserve `opencode.json` local; nunca altere o config global nem grave
   chaves de API em texto.
 - Em erro, use `error_code`/`fix_hint`; não apague artefatos.

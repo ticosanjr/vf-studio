@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -60,4 +60,8 @@ class ShortCreateResult(BaseModel):
     subtitle_ass_path: str = ""
     tracking_method: str = ""
     speaker_cx_median: float = Field(default=0.5, ge=0.0, le=1.0)
+    qa_sheet_path: str = ""
+    segment_tracking: list[dict[str, Any]] = Field(
+        default_factory=list
+    )
     warnings: list[str] = Field(default_factory=list)

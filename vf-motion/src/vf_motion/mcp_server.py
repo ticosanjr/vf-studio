@@ -124,6 +124,10 @@ _FIX_HINTS = {
         "Instale vf-motion[matte] ou use text_behind sem matte."
     ),
     "matte_window_too_long": "Use janelas text_behind de no máximo 8 s.",
+    "matte_model_not_cached": (
+        "Baixe o modelo u2net_human_seg com allow_matte_download=True "
+        "uma vez ou rode text_behind com fallback_on_matte_error=True."
+    ),
     "matte_timeout": (
         "O recorte rembg excedeu o prazo; aumente timeout_sec ou use "
         "fallback_on_matte_error=True para manter só o letreiro."
@@ -155,6 +159,8 @@ def _error_code(exc: Exception) -> str:
         message = str(exc)
         if "motion_render_timeout" in message:
             return "motion_render_timeout"
+        if "matte_model_not_cached" in message:
+            return "matte_model_not_cached"
         if "matte_timeout" in message:
             return "matte_timeout"
     if isinstance(exc, CoreMediaError):
@@ -169,6 +175,10 @@ def _error_code(exc: Exception) -> str:
         "matte_dependency_missing" in str(exc)
     ):
         return "matte_dependency_missing"
+    if isinstance(exc, FileNotFoundError) and (
+        "matte_model_not_cached" in str(exc)
+    ):
+        return "matte_model_not_cached"
     if isinstance(exc, FileNotFoundError):
         message = str(exc)
         for code in (
@@ -187,6 +197,7 @@ def _error_code(exc: Exception) -> str:
         "unknown_motion_template",
         "browser_not_found",
         "matte_dependency_missing",
+        "matte_model_not_cached",
         "matte_timeout",
         "motion_render_timeout",
         "matte_window_too_long",
@@ -262,6 +273,7 @@ def _health_payload(smoke_matte: bool = False) -> dict[str, Any]:
         pass
     melt = find_melt()
     browser = find_windows_browser()
+    matte_report = matte_health_check(smoke_test=smoke_matte)
     return {
         "ok": bool(ffmpeg and ffprobe),
         "version": __version__,
@@ -275,9 +287,10 @@ def _health_payload(smoke_matte: bool = False) -> dict[str, Any]:
         "playwright_ok": (
             importlib.util.find_spec("playwright") is not None
         ),
-        "matte_ok": importlib.util.find_spec("rembg") is not None,
+        "matte_ok": bool(matte_report["ok"]),
+        "matte_installed": bool(matte_report.get("deps_ok")),
         "frei0r_corners_ok": _frei0r_corners_ok(melt),
-        "matte_health": matte_health_check(smoke_test=smoke_matte),
+        "matte_health": matte_report,
     }
 
 
@@ -584,6 +597,7 @@ def motion_apply_impl(
     generate_review_html: bool = True,
     project_name: str = "",
     fallback_on_matte_error: bool = False,
+    allow_matte_download: bool = False,
 ) -> dict[str, Any]:
     """Apply motion items to a cumulative Kdenlive project."""
     result = apply_motion_project(
@@ -601,6 +615,7 @@ def motion_apply_impl(
         generate_review_html=generate_review_html,
         project_name=project_name,
         fallback_on_matte_error=fallback_on_matte_error,
+        allow_matte_download=allow_matte_download,
     )
     return {"ok": True, **result.model_dump()}
 
@@ -615,6 +630,7 @@ def motion_apply(
     generate_review_html: bool = True,
     project_name: str = "",
     fallback_on_matte_error: bool = False,
+    allow_matte_download: bool = False,
 ) -> dict[str, Any]:
     """Apply motion items to a cumulative Kdenlive project."""
     return motion_apply_impl(
@@ -626,6 +642,7 @@ def motion_apply(
         generate_review_html=generate_review_html,
         project_name=project_name,
         fallback_on_matte_error=fallback_on_matte_error,
+        allow_matte_download=allow_matte_download,
     )
 
 

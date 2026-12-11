@@ -95,6 +95,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     apply_parser.add_argument("--project-name", default="")
     apply_parser.add_argument(
+        "--allow-matte-download",
+        action="store_true",
+        help="allow rembg to download u2net weights on first matte use",
+    )
+    apply_parser.add_argument(
         "--fallback-matte-error",
         action="store_true",
         help="text_behind keeps only the sign if matte fails/times out",
@@ -208,6 +213,7 @@ def main(argv: list[str] | None = None) -> int:
                 generate_review_html=args.generate_review_html,
                 project_name=args.project_name,
                 fallback_on_matte_error=args.fallback_matte_error,
+                allow_matte_download=args.allow_matte_download,
             )
         )
     if args.command == "render":

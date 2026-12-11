@@ -24,7 +24,7 @@ from vf_core.envelope import (
     BaseTimeline,
     compile_envelope_kdenlive,
 )
-from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+from vf_core.ffmpeg import find_ffmpeg, probe_media, run_ffmpeg_safe
 from vf_core.kdenlive import (
     KdenliveAsset,
     KdenliveClipItem,
@@ -37,6 +37,7 @@ from vf_core.melt import find_melt, render_kdenlive_mp4
 from vf_broll.models import BrollPlacement
 from vf_broll.pipeline import (
     apply_broll_project,
+    cleanup_unused_broll_pool,
     render_broll_kdenlive,
 )
 from vf_broll.slot_selector import suggest_broll_slots
@@ -1346,3 +1347,105 @@ def test_suggest_slots_conceptual_queries_and_tail_window() -> None:
         assert blocked not in all_queries
     assert any(slot.start_sec >= 855.0 for slot in slots)
     assert any(slot.end_sec > 855.0 for slot in slots)
+
+
+def test_video_clip_exact_duration_no_crop_and_duplicate_warning(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    short_clip = _make_video(
+        tmp_path / "short38.mp4",
+        seconds=3.8,
+        color="green",
+    )
+    job_path = _job_fixture(tmp_path, video, duration_sec=6.0)
+
+    result = apply_broll_project(
+        output_dir=tmp_path / "exact out",
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="clip38",
+                local_path=str(short_clip),
+                kind="video",
+                start_sec=0.5,
+                end_sec=4.5,
+                motion="static",
+                fit_mode="cover",
+                source_url="https://example.test/dup",
+            ),
+            BrollPlacement(
+                asset_id="clip38b",
+                local_path=str(short_clip),
+                kind="video",
+                start_sec=4.6,
+                end_sec=5.6,
+                motion="static",
+                fit_mode="cover",
+                source_url="https://example.test/dup",
+            ),
+        ],
+    )
+
+    manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    first = manifest.assets[0]
+    assert first.path.endswith(".mkv")
+    assert "crop" not in first.meta
+    prepared = probe_media(first.path)
+    assert abs(float(prepared.duration_sec) - 4.0) < 0.1
+    assert (prepared.width, prepared.height) == (WIDTH, HEIGHT)
+    assert any(
+        warning.startswith("broll_duplicate_source:")
+        for warning in result.warnings
+    )
+
+    root = ET.parse(result.kdenlive_path).getroot()
+    services = []
+    for item in root.findall(".//playlist/entry/filter"):
+        prop = item.find("property[@name='mlt_service']")
+        services.append(prop.text if prop is not None else "")
+    assert "avfilter.crop" not in services
+
+
+def test_cleanup_unused_broll_pool(tmp_path: Path) -> None:
+    output = tmp_path / "pool out"
+    pool = output / "broll_pool"
+    pool.mkdir(parents=True)
+    (pool / "used.mp4").write_bytes(b"used")
+    (pool / "unused.mp4").write_bytes(b"unused")
+    (pool / "broll_catalog.json").write_text("{}", encoding="utf-8")
+    manifest = StageManifest(
+        stage="broll",
+        base_video="/tmp/source.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="used",
+                stage="broll",
+                kind="video",
+                path=str((pool / "used.mp4").resolve()),
+                start_sec=0.0,
+                end_sec=1.0,
+                duration_sec=1.0,
+            )
+        ],
+        created_at_utc="2026-12-10T00:00:00Z",
+    )
+    manifests_dir = output / "manifests"
+    manifests_dir.mkdir()
+    write_json_atomic(manifests_dir / "broll.json", manifest)
+
+    result = cleanup_unused_broll_pool(output)
+
+    assert result["removed"] == ["unused.mp4"]
+    assert (pool / "used.mp4").is_file()
+    assert (pool / "broll_catalog.json").is_file()
+    assert not (pool / "unused.mp4").exists()
+
+    with pytest.raises(FileNotFoundError, match="broll_manifest_missing"):
+        cleanup_unused_broll_pool(tmp_path / "no manifest out")

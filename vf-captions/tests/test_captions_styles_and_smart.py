@@ -972,3 +972,117 @@ def test_pipeline_updates_short_kdenlive_in_place(
     )
     assert Path(result.kdenlive_path).is_file()
     assert not (job_path.parent / "source_final.kdenlive").exists()
+
+
+def test_smart_moment_never_starts_mid_sentence() -> None:
+    transcript = _transcript_from_texts(
+        [
+            "o sistema fica complicado demais",
+            "que é muito mais fácil assim",
+            "com 42 resultados importantes agora.",
+            "linha calma do roteiro aqui",
+        ],
+        sentence_sec=4.0,
+        gap_sec=4.0,
+        duration_sec=60.0,
+    )
+    moments = select_smart_caption_ranges(transcript, max_moments=8)
+    for moment in moments:
+        assert not moment.text.lstrip().casefold().startswith(
+            ("que ", "mas ", "ou ")
+        ), moment.text
+    assert any(
+        "sistema fica complicado" in moment.text for moment in moments
+    )
+
+
+def test_smart_hook_covers_strong_4_to_23s_window() -> None:
+    transcript = _transcript_from_texts(
+        [
+            "linha calma inicial aqui",
+            "sao 42 resultados segredo erro",
+            "atencao cuidado importante agora",
+            "linha calma do roteiro aqui",
+            "linha calma do roteiro ali",
+            "linha calma do roteiro acolá",
+        ],
+        sentence_sec=4.0,
+        gap_sec=4.0,
+        duration_sec=120.0,
+    )
+    moments = select_smart_caption_ranges(transcript, max_moments=8)
+    hooks = [moment for moment in moments if moment.is_hook]
+    assert hooks
+    assert any(
+        hook.start_sec < 23.0 and hook.end_sec > 9.0 for hook in hooks
+    ), [(hook.start_sec, hook.end_sec) for hook in hooks]
+
+
+def test_smart_exclude_terms_default_and_disabled() -> None:
+    transcript = _transcript_from_texts(
+        [
+            "porra sao 42 resultados segredo",
+            "linha calma do roteiro aqui",
+            "atencao cuidado importante agora",
+        ],
+        sentence_sec=4.0,
+        gap_sec=4.0,
+        duration_sec=60.0,
+    )
+    default_moments = select_smart_caption_ranges(
+        transcript, max_moments=8
+    )
+    assert all("porra" not in moment.text for moment in default_moments)
+
+    allowed = select_smart_caption_ranges(
+        transcript, max_moments=8, exclude_terms=[]
+    )
+    assert any("porra" in moment.text for moment in allowed)
+
+
+def test_pipeline_reuses_jobstate_cut_aligned_words_path(
+    tmp_path: Path,
+) -> None:
+    import json as _json
+
+    transcript = _transcript_from_texts(
+        ["um dois tres quatro cinco seis sete"],
+        sentence_sec=3.5,
+        duration_sec=10.0,
+    )
+    job_path = _pipeline_case(tmp_path, transcript, name="jobcut")
+    cut_file = tmp_path / "aligned_words.json"
+    words = []
+    sample = 0
+    for word in transcript.sentences[0].words:
+        start_sample = int(word.source_start_sec * 48000)
+        end_sample = int(word.source_end_sec * 48000)
+        words.append(
+            {
+                "index": sample,
+                "text": word.word,
+                "start_sample": start_sample,
+                "end_sample": end_sample,
+            }
+        )
+        sample += 1
+    cut_file.write_text(
+        _json.dumps(
+            {"version": "4.2", "entries": {"sha-cut-1": words}}
+        ),
+        encoding="utf-8",
+    )
+    job = read_json_model(job_path, JobState).model_copy(
+        update={"cut_aligned_words_path": str(cut_file)}
+    )
+    write_json_atomic(job_path, job)
+
+    result = generate_captions_project(
+        output_dir=tmp_path / "cutreuse out",
+        job_state_path=job_path,
+        caption_mode="full",
+        align_words="auto",
+    )
+    assert result.reuse_reason == "ok"
+    assert result.reused_cut_alignments >= 1
+    assert result.alignment_applied is True

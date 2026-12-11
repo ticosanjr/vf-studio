@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 from vf_core.contracts import (
     EditedSentence,
     EditedTranscript,
@@ -757,3 +758,38 @@ def test_split_screen_bottom_blur_bg_proxy(tmp_path: Path) -> None:
     bottom_corner = frame[1270, 10].astype(int)
     assert bottom_pixel[1] > bottom_pixel[0] + 20
     assert bottom_corner[1] > bottom_corner[0] + 20
+
+
+@pytest.mark.integration
+def test_short_qa_sheet_generated_vertical(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    job_path = _job(tmp_path, video)
+
+    result = create_short_project(
+        output_dir=tmp_path / "qa out",
+        start_sec=1.0,
+        end_sec=5.0,
+        job_state_path=job_path,
+        layout="full_face",
+        track_face=True,
+        generate_qa_sheet=True,
+        short_name="short_qa",
+        target_width=720,
+        target_height=1280,
+    )
+
+    assert result.segment_tracking
+    assert Path(result.kdenlive_path).is_file()
+    if find_melt() is None:
+        assert result.qa_sheet_path == ""
+        assert any(
+            warning.startswith("qa_sheet_failed:")
+            for warning in result.warnings
+        )
+        return
+    sheet = Path(result.qa_sheet_path)
+    assert sheet.is_file()
+    assert sheet.name == "qa_contact_sheet.png"
+    with Image.open(sheet) as image:
+        width, height = image.size
+    assert height > width

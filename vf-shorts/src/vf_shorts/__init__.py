@@ -1,3 +1,3 @@
 """9:16 Shorts projects with face tracking and split-screen."""
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"

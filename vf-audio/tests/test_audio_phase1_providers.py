@@ -19,6 +19,7 @@ from vf_audio.models import (
     SfxPlacement,
 )
 from vf_audio.providers import (
+    cleanup_unused_audio_pool,
     prepare_audio_wav,
     providers_status,
     search_audio,
@@ -1023,3 +1024,148 @@ def test_placement_requires_local_path_or_candidate() -> None:
     )
     assert by_candidate.local_path == ""
     assert by_candidate.candidate_id == "openverse-clean1"
+
+
+def test_search_downloads_into_audio_pool_and_zero_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tone_bytes = _tone_bytes(tmp_path, "whoosh.mp3", seconds=1.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "pool1",
+                            "title": "Whoosh transition",
+                            "duration": 1,
+                            "license": "cc0",
+                            "url": "https://cdn.test/whoosh.mp3",
+                            "foreign_landing_url": (
+                                "https://ov.test/pool1"
+                            ),
+                            "creator": "Ada Lovelace",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=tone_bytes)
+
+    candidates, _warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+    assert len(candidates) == 1
+    assert Path(candidates[0].local_path).parent.name == "audio_pool"
+    assert not list((tmp_path / "out").glob("*.wav"))
+
+    empty_dir = tmp_path / "empty media"
+    empty_dir.mkdir()
+    none_candidates, none_warnings = search_audio(
+        "whoosh",
+        tmp_path / "out2",
+        kind="sfx",
+        limit=1,
+        local_audio_dir=empty_dir,
+        providers=["local"],
+    )
+    assert none_candidates == []
+    assert any(
+        "audio_search_no_results" in warning
+        for warning in none_warnings
+    )
+
+
+def test_whoosh_weather_titles_blocked(tmp_path: Path) -> None:
+    tone_bytes = _tone_bytes(tmp_path, "whoosh.mp3", seconds=1.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "snow1",
+                            "title": "snow wind whoosh loop",
+                            "duration": 1,
+                            "license": "cc0",
+                            "url": "https://cdn.test/whoosh.mp3",
+                            "foreign_landing_url": (
+                                "https://ov.test/snow1"
+                            ),
+                            "creator": "Snow Person",
+                        },
+                        {
+                            "id": "clean1",
+                            "title": "Whoosh transition",
+                            "duration": 1,
+                            "license": "cc0",
+                            "url": "https://cdn.test/whoosh.mp3",
+                            "foreign_landing_url": (
+                                "https://ov.test/clean1"
+                            ),
+                            "creator": "Ada Lovelace",
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, content=tone_bytes)
+
+    candidates, _warnings = search_audio(
+        "whoosh",
+        tmp_path / "weather out",
+        kind="sfx",
+        limit=5,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+    assert [c.candidate_id for c in candidates] == [
+        "openverse-clean1"
+    ]
+
+
+def test_cleanup_unused_audio_pool(tmp_path: Path) -> None:
+    output = tmp_path / "cleanup out"
+    pool = output / "audio_pool"
+    pool.mkdir(parents=True)
+    (pool / "used.wav").write_bytes(b"used")
+    (pool / "unused.wav").write_bytes(b"unused")
+    (pool / "audio_catalog.json").write_text("{}", encoding="utf-8")
+    manifests_dir = output / "manifests"
+    manifests_dir.mkdir()
+    (manifests_dir / "audio.json").write_text(
+        json.dumps(
+            {
+                "stage": "audio",
+                "assets": [
+                    {
+                        "asset_id": "used",
+                        "path": str((pool / "used.wav").resolve()),
+                    }
+                ],
+                "meta": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = cleanup_unused_audio_pool(output)
+
+    assert result["removed"] == ["unused.wav"]
+    assert (pool / "used.wav").is_file()
+    assert (pool / "audio_catalog.json").is_file()
+
+    with pytest.raises(
+        FileNotFoundError, match="audio_manifest_missing"
+    ):
+        cleanup_unused_audio_pool(tmp_path / "missing manifest out")

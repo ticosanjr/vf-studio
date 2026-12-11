@@ -1184,3 +1184,173 @@ def test_search_persists_broll_catalog(
     entry = catalog[candidates[0].candidate_id]
     assert entry["creator"] == "Ada Lovelace"
     assert Path(entry["local_path"]).is_file()
+
+
+def test_search_downloads_into_broll_pool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+    image_bytes = _png_bytes(1280, 720)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://api.openverse.org/v1/images/"):
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-pool",
+                            "title": "Cidade",
+                            "creator": "Ada Lovelace",
+                            "license": "cc0",
+                            "url": "https://cdn.test/pool.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/pool"
+                            ),
+                            "width": 1280,
+                            "height": 720,
+                        }
+                    ]
+                },
+            )
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=image_bytes)
+        return httpx.Response(404)
+
+    candidates, _warnings = search_broll(
+        "cidade",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert len(candidates) == 1
+    local = Path(candidates[0].local_path)
+    assert local.parent.name == "broll_pool"
+    assert local.is_file()
+    root_media = [
+        path
+        for path in (tmp_path / "out").iterdir()
+        if path.is_file()
+        and path.suffix.lower()
+        in {".mp4", ".webm", ".png", ".jpg", ".jpeg", ".webp"}
+    ]
+    assert root_media == []
+
+
+def test_nasa_blocked_non_space_unless_explicit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+    video_bytes = _write_mp4(tmp_path / "src.mp4").read_bytes()
+    nasa_calls = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "images-api.nasa.gov/search" in url:
+            nasa_calls["count"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "collection": {
+                        "items": [
+                            {
+                                "href": (
+                                    "https://nasa.test/collection.json"
+                                ),
+                                "data": [
+                                    {
+                                        "media_type": "video",
+                                        "nasa_id": "earth001",
+                                        "title": "Earth orbit",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            )
+        if "nasa.test/collection.json" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    "https://cdn.test/earth_preview.mp4",
+                    "https://cdn.test/earth_orig.mp4",
+                ],
+            )
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=video_bytes)
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    blocked, _warnings = search_broll(
+        "computer work",
+        tmp_path / "blocked out",
+        kind="video",
+        orientation="landscape",
+        limit=1,
+        transport=transport,
+    )
+    assert blocked == []
+    assert nasa_calls["count"] == 0
+
+    allowed, _warnings = search_broll(
+        "computer work",
+        tmp_path / "allowed out",
+        kind="video",
+        orientation="landscape",
+        limit=1,
+        providers=["nasa"],
+        transport=transport,
+    )
+    assert nasa_calls["count"] >= 1
+    assert len(allowed) == 1
+    assert allowed[0].provider == "nasa"
+
+
+def test_local_video_below_960_rejected(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    small = media / "small.mp4"
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=green:s=640x360:d=2:r=30",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            str(small),
+        ],
+        timeout=120.0,
+        stage="broll_small_video",
+    )
+
+    candidates, warnings = search_broll(
+        "small",
+        tmp_path / "out",
+        kind="video",
+        orientation="landscape",
+        limit=1,
+        local_media_dir=media,
+        providers=["local"],
+    )
+
+    assert candidates == []
+    assert any(
+        "asset_below_min_resolution" in warning for warning in warnings
+    )

@@ -943,3 +943,135 @@ def test_post_glossary_rejects_single_letters_and_one_offs() -> None:
         "rarissima" in candidate.casefold() for candidate in candidates
     )
     assert len(candidates) <= 20
+
+
+def test_export_final_suffix_not_duplicated_and_aligned_path(
+    tmp_path: Path,
+    make_mp4,
+) -> None:
+    source = make_mp4("video_final.mp4", seconds=1.0)
+    info = media.probe_media(source)
+    clips = [
+        _word_clip(1, "primeiro assunto", 0.1, 0.45),
+        _word_clip(2, "segundo topico", 0.5, 0.9),
+    ]
+    work = tmp_path / "work_finalname"
+    _write_work_files(work, info, clips)
+    planner.build_cut_plan(
+        work,
+        clips=clips,
+        pad_before_ms=30,
+        pad_after_ms=50,
+        min_silence_ms=100,
+        max_pause_ms=100,
+    )
+    aligned = work / "aligned_words.json"
+    aligned.write_text('{"version": "4.2", "entries": {}}', encoding="utf-8")
+
+    output = tmp_path / "out_finalname"
+    payload = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["kdenlive"],
+        False,
+    )
+
+    assert payload["ok"] is True
+    final = output / "video_final.kdenlive"
+    assert final.is_file()
+    assert not (output / "video_final_final.kdenlive").exists()
+    assert payload["kdenlive_final_path"] == str(final)
+    job_files = list(output.glob("*_job_state.json"))
+    assert len(job_files) == 1
+    job_payload = json.loads(job_files[0].read_text(encoding="utf-8"))
+    assert job_payload["cut_aligned_words_path"] == str(
+        aligned.resolve()
+    )
+
+
+def test_boundary_single_stopword_overlap_not_blocked() -> None:
+    left = _word_clip(1, "vou comprar um", 0.0, 1.5)
+    right = _word_clip(2, "um produto novo chegou", 1.6, 3.0)
+    assert planner_gates._boundary_residuals([left, right], set()) == []
+    assert (
+        planner_gates._short_boundary_echo_residuals(
+            [left, right], set()
+        )
+        == []
+    )
+
+
+def test_validate_suggested_action_drops_trim_before_preposition() -> None:
+    clip = _word_clip(
+        1, "voce teria coragem de mostrar isso tudo", 0.0, 3.5
+    )
+    action = {
+        "clip_id": 1,
+        "trim_end_before_word_index": 3,
+        "expected_end_before_word": "de",
+    }
+    validated = planner_gates._validate_suggested_action(
+        action, {1: clip}
+    )
+    # The only field was the destructive trim: dropping it drops the
+    # whole action (None), never a truncated-phrase trim.
+    assert validated is None
+
+    safe_action = {
+        "clip_id": 1,
+        "trim_end_before_word_index": 6,
+        "expected_end_before_word": "tudo",
+    }
+    validated_safe = planner_gates._validate_suggested_action(
+        safe_action, {1: clip}
+    )
+    assert validated_safe is not None
+    assert validated_safe["trim_end_before_word_index"] == 6
+
+
+def test_rhetorical_parallelism_widened_prefixes() -> None:
+    assert planner_gates._is_rhetorical_parallelism(
+        ["voce", "nao", "vai", "precisar", "de", "dinheiro"],
+        ["voce", "nao", "vai", "precisar", "de", "tempo"],
+    )
+    assert planner_gates._is_rhetorical_parallelism(
+        ["sem", "precisar", "abrir", "o", "app"],
+        ["sem", "precisar", "pagar", "a", "conta"],
+    )
+    assert not planner_gates._is_rhetorical_parallelism(
+        ["nao", "precisa"],
+        ["nao", "precisa", "comprar", "isso", "agora"],
+    )
+
+
+def test_broken_continuity_ordinal_before_anaphora_severity() -> None:
+    previous = _word_clip(1, "vou explicar o processo", 0.0, 2.0)
+    dropped = _word_clip(2, "primeiro o resultado parcial", 2.1, 3.0)
+    current = _word_clip(3, "ela continua o raciocinio", 3.1, 5.0)
+    warnings = planner_gates._broken_continuity_warnings(
+        [previous, dropped, current], {2}
+    )
+    assert len(warnings) == 1
+    assert "severidade alta" in warnings[0].note
+
+
+def test_glossary_candidates_reject_discourse_connectors() -> None:
+    clips = [
+        {
+            "kind": "speech",
+            "text": "Gemini Agent Então brilhou hoje.",
+        },
+        {
+            "kind": "speech",
+            "text": "Gemini Agent Então brilhou hoje.",
+        },
+    ]
+    candidates = asr.extract_post_transcript_glossary_candidates(
+        clips, []
+    )
+    assert all(
+        "então" not in candidate.casefold()
+        and "entao" not in candidate.casefold()
+        for candidate in candidates
+    )
+    assert "Gemini Agent Então" not in candidates

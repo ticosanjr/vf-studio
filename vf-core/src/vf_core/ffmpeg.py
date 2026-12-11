@@ -342,6 +342,100 @@ def _parse_rate(value: object) -> tuple[int, int]:
     return (numerator, 1) if numerator > 0 else (0, 1)
 
 
+def probe_webm_has_alpha(path: str | Path) -> bool:
+    """True only for VP9a-style WebM with a real transparent frame.
+
+    Requires the ``alpha_mode=1`` stream tag (or an alpha pixel
+    format) from ffprobe *and* one frame decoded with ``libvpx-vp9``
+    (the native VP9 decoder drops alpha) whose alpha channel is not
+    fully opaque. Missing/corrupt files return ``False``.
+    """
+    try:
+        source = Path(path).expanduser().resolve()
+        if not source.is_file():
+            return False
+        probe = probe_media(source)
+        if not probe.has_video or probe.width <= 0 or probe.height <= 0:
+            return False
+        ffprobe = find_ffprobe()
+        completed = run_ffmpeg_safe(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-print_format",
+                "json",
+                "-show_streams",
+                str(source),
+            ],
+            timeout=60.0,
+            stage="ffprobe_alpha",
+        )
+        payload = json.loads(completed.stdout)
+        streams = payload.get("streams") if isinstance(payload, dict) else None
+        if not isinstance(streams, list):
+            return False
+        video_stream = next(
+            (
+                stream
+                for stream in streams
+                if isinstance(stream, dict)
+                and stream.get("codec_type") == "video"
+            ),
+            None,
+        )
+        if video_stream is None:
+            return False
+        tags = video_stream.get("tags")
+        tag_ok = (
+            isinstance(tags, dict) and str(tags.get("alpha_mode")) == "1"
+        ) or str(video_stream.get("alpha_mode")) in {"1", "True"}
+        pix_fmt = str(video_stream.get("pix_fmt") or probe.pix_fmt or "")
+        if not tag_ok:
+            tag_ok = pix_fmt.startswith(
+                ("yuva", "argb", "rgba", "abgr", "bgra")
+            )
+        if not tag_ok:
+            return False
+        ffmpeg = find_ffmpeg()
+        decoded = subprocess.run(
+            [
+                ffmpeg,
+                "-v",
+                "error",
+                "-c:v",
+                "libvpx-vp9",
+                "-i",
+                str(source),
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgba",
+                "-",
+            ],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        if decoded.returncode != 0:
+            return False
+        expected = probe.width * probe.height * 4
+        raw = decoded.stdout[:expected]
+        if len(raw) < expected:
+            return False
+        alpha = raw[3::4]
+        return bool(alpha) and min(alpha) < 250
+    except (
+        CoreMediaError,
+        OSError,
+        ValueError,
+        subprocess.TimeoutExpired,
+    ):
+        return False
+
+
 def probe_media(path: str | Path) -> MediaProbe:
     source = Path(path).resolve()
     if not source.is_file():

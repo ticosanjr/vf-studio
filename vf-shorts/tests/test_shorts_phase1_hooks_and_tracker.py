@@ -29,6 +29,7 @@ from vf_shorts.face_tracker import (
     track_speaker,
     track_speaker_centers,
     track_speaker_centers_from_segments,
+    track_speaker_from_segments_detailed,
 )
 from vf_shorts.hook_selector import (
     _ends_with_dangling_token,
@@ -592,3 +593,100 @@ def test_static_video_without_face_is_centered_fallback(
 
     assert points == []
     assert method == "centered_fallback"
+
+
+class _CornerOnlyCascade:
+    """Face-like hit only inside upscaled corner crops (small images)."""
+
+    def empty(self) -> bool:
+        return False
+
+    def detectMultiScale(self, gray, **_kwargs):
+        if gray.shape[1] < 700 and float(gray.mean()) > 15:
+            return [(300, 120, 70, 70)]
+        return []
+
+
+def test_corner_facecam_top_right_detected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    video = tmp_path / "pip.mp4"
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=640x360:d=3:r=30",
+            "-vf",
+            "drawbox=x=520:y=20:w=100:h=90:color=white:t=fill",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            str(video),
+        ],
+        timeout=120.0,
+        stage="shorts_corner_video",
+    )
+    monkeypatch.setattr(
+        face_tracker.cv2,
+        "CascadeClassifier",
+        lambda _path: _CornerOnlyCascade(),
+    )
+
+    points, method = track_speaker(video, 0.0, 3.0)
+
+    assert method == "corner_facecam"
+    assert points
+    median_cx = statistics.median(point.cx for point in points)
+    median_cy = statistics.median(point.cy for point in points)
+    assert median_cx == pytest.approx(0.85, abs=0.06)
+    assert median_cy == pytest.approx(0.20, abs=0.07)
+
+
+def test_segment_tracking_two_segments_breakdown(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    video = _make_black_then_white(tmp_path / "bw_segments.mp4")
+    monkeypatch.setattr(
+        face_tracker.cv2,
+        "CascadeClassifier",
+        lambda _path: _BrightnessCascade(),
+    )
+
+    points, method, segment_tracking = (
+        track_speaker_from_segments_detailed(
+            video,
+            [
+                {
+                    "source_start_sec": 4.0,
+                    "source_end_sec": 6.0,
+                    "edited_start_sec": 0.0,
+                    "duration_sec": 2.0,
+                },
+                {
+                    "source_start_sec": 0.0,
+                    "source_end_sec": 2.0,
+                    "edited_start_sec": 2.0,
+                    "duration_sec": 2.0,
+                },
+            ],
+        )
+    )
+
+    assert points
+    assert method == "haar_face"
+    assert len(segment_tracking) == 2
+    assert segment_tracking[0]["tracking_method"] == "haar_face"
+    assert segment_tracking[0]["points"] > 0
+    assert segment_tracking[0]["cx_median"] is not None
+    assert segment_tracking[1]["tracking_method"] == (
+        "centered_fallback"
+    )
+    assert segment_tracking[1]["points"] == 0

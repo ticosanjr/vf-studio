@@ -15,6 +15,7 @@ from vf_core.ffmpeg import (
     MediaProbe,
     find_ffmpeg,
     probe_media,
+    probe_webm_has_alpha,
 )
 from vf_core.kdenlive import KdenliveCornersSpec
 from vf_core.progress import TaskProgress, compute_task_timeout
@@ -54,45 +55,8 @@ def perspective_preset_corners(
 
 
 def _webm_has_alpha(path: Path) -> bool:
-    """Decode one frame with libvpx (native VP9 decoder drops alpha)."""
-    try:
-        probe = probe_media(path)
-    except Exception:
-        return False
-    if not probe.has_video or probe.width <= 0 or probe.height <= 0:
-        return False
-    try:
-        ffmpeg = find_ffmpeg()
-        completed = subprocess.run(
-            [
-                ffmpeg,
-                "-y",
-                "-c:v",
-                "libvpx-vp9",
-                "-i",
-                str(path),
-                "-frames:v",
-                "1",
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgba",
-                "-",
-            ],
-            capture_output=True,
-            timeout=120,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    if completed.returncode != 0:
-        return False
-    expected = probe.width * probe.height * 4
-    raw = completed.stdout[:expected]
-    if len(raw) < expected:
-        return False
-    alpha = raw[3::4]
-    return bool(alpha) and min(alpha) < 250
+    """Compatibility wrapper over ``vf_core.probe_webm_has_alpha``."""
+    return probe_webm_has_alpha(path)
 
 
 def _kill_process_tree(process: subprocess.Popen[bytes] | None) -> None:
@@ -209,6 +173,7 @@ def _render_html_alpha_webm_sync(
         )
     if width <= 0 or height <= 0 or fps <= 0 or duration_sec <= 0:
         raise ValueError("invalid_render_size")
+    effective_fps = min(int(fps), 30)
     dest = Path(output_webm).expanduser()
     if dest.suffix.lower() != ".webm":
         dest = dest.with_suffix(".webm")
@@ -216,7 +181,7 @@ def _render_html_alpha_webm_sync(
     temporary = dest.with_name(
         f".{dest.stem}.{uuid4().hex}.tmp.webm"
     )
-    total_frames = max(1, int(round(duration_sec * fps)))
+    total_frames = max(1, int(round(duration_sec * effective_fps)))
     budget = _render_budget(total_frames, timeout_sec)
     deadline = time.monotonic() + budget
     progress = TaskProgress(
@@ -256,7 +221,7 @@ def _render_html_alpha_webm_sync(
                         "-vcodec",
                         "png",
                         "-r",
-                        str(int(fps)),
+                        str(int(effective_fps)),
                         "-i",
                         "-",
                         "-c:v",
@@ -277,12 +242,21 @@ def _render_html_alpha_webm_sync(
                     start_new_session=True,
                 )
                 assert process.stdin is not None
+                progress_step = min(
+                    10, max(1, total_frames // 10)
+                )
+                last_progress_at = time.monotonic()
                 for frame in range(total_frames):
                     _check_deadline()
-                    progress.update(frame, f"frame {frame + 1}")
+                    now = time.monotonic()
+                    if frame % progress_step == 0 or (
+                        now - last_progress_at >= 1.0
+                    ):
+                        progress.update(frame, f"frame {frame + 1}")
+                        last_progress_at = now
                     page.evaluate(
                         "t => window.__vfSetTime(t)",
-                        frame / float(fps),
+                        frame / float(effective_fps),
                     )
                     png = page.screenshot(
                         type="png",
@@ -315,7 +289,7 @@ def _render_html_alpha_webm_sync(
                 except Exception:
                     pass
         probe = probe_media(temporary)
-        if not probe.has_video or not _webm_has_alpha(temporary):
+        if not probe.has_video or not probe_webm_has_alpha(temporary):
             raise ValueError("invalid_alpha_webm")
         temporary.replace(dest)
         return probe_media(dest)
