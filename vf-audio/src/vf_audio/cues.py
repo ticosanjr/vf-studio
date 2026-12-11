@@ -67,7 +67,7 @@ def _captions_plan_anchors(
                     (
                         start,
                         5.0,
-                        "whoosh soft",
+                        "whoosh",
                         "captions_hook",
                         ["hook", "captions"],
                     )
@@ -86,7 +86,7 @@ def _captions_plan_anchors(
                         (
                             start,
                             3.0,
-                            "whoosh soft",
+                            "whoosh",
                             "captions_start",
                             ["captions"],
                         )
@@ -114,8 +114,9 @@ def suggest_audio_cues(
         end_sec=duration,
         kind="music",
         suggested_queries=[
-            "corporate ambient tech",
-            "subtle lo-fi background",
+            "ambient instrumental",
+            "electronic instrumental",
+            "piano instrumental",
         ],
         reason="background_bed",
         score=10.0,
@@ -134,7 +135,7 @@ def suggest_audio_cues(
             (
                 sentences[0].edited_start_sec,
                 5.0,
-                "whoosh soft",
+                "whoosh",
                 "hook_start",
                 ["hook"],
             )
@@ -147,7 +148,7 @@ def suggest_audio_cues(
                 (
                     start,
                     3.0,
-                    "pop click subtle",
+                    "click",
                     "metric_moment",
                     ["metric"],
                 )
@@ -161,7 +162,7 @@ def suggest_audio_cues(
                 (
                     start,
                     3.0,
-                    "riser short",
+                    "chime",
                     "editorial_turn",
                     ["editorial_turn"],
                 )
@@ -172,7 +173,7 @@ def suggest_audio_cues(
                 (
                     float(asset.start_sec),
                     4.0,
-                    "whoosh soft",
+                    "whoosh",
                     "broll_transition",
                     ["broll"],
                 )
@@ -200,25 +201,56 @@ def suggest_audio_cues(
                         (
                             float(moment),
                             2.0,
-                            "whoosh soft",
+                            "whoosh",
                             "cut_transition",
                             ["cut"],
                         )
                     )
 
+    # Uniform distribution: one cue per equal bucket across the whole
+    # timeline, so late buckets are never starved by dense early anchors.
+    valid_anchors = [
+        anchor
+        for anchor in anchors
+        if 0 <= anchor[0] < duration
+    ]
     accepted: list[tuple[float, float, str, str, list[str]]] = []
-    for anchor in sorted(anchors, key=lambda item: (-item[1], item[0])):
-        start = anchor[0]
-        if start < 0 or start >= duration:
-            continue
-        if len(accepted) >= max_sfx:
+    fallback_queries = ("whoosh", "click", "chime", "bell")
+    for bucket in range(max_sfx):
+        bucket_start = duration * bucket / max_sfx
+        bucket_end = duration * (bucket + 1) / max_sfx
+        in_bucket = [
+            anchor
+            for anchor in valid_anchors
+            if bucket_start <= anchor[0] < bucket_end
+            or (bucket == max_sfx - 1 and anchor[0] == bucket_end)
+        ]
+        in_bucket.sort(key=lambda item: (-item[1], item[0]))
+        chosen: tuple[float, float, str, str, list[str]] | None = None
+        for anchor in in_bucket:
+            if accepted and (
+                anchor[0] - accepted[-1][0] < min_sfx_gap_sec
+            ):
+                continue
+            chosen = anchor
             break
-        if any(
-            abs(start - chosen[0]) < min_sfx_gap_sec
-            for chosen in accepted
-        ):
-            continue
-        accepted.append(anchor)
+        if chosen is None:
+            midpoint = (bucket_start + bucket_end) / 2.0
+            if accepted:
+                midpoint = max(
+                    midpoint,
+                    accepted[-1][0] + min_sfx_gap_sec,
+                )
+            if midpoint >= bucket_end or midpoint >= duration:
+                continue
+            chosen = (
+                midpoint,
+                1.0,
+                fallback_queries[bucket % len(fallback_queries)],
+                "uniform_distribution",
+                ["uniform"],
+            )
+        accepted.append(chosen)
 
     sfx_cues = [
         AudioCueSuggestion(

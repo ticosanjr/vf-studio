@@ -7,6 +7,7 @@ import importlib.util
 import json
 import re
 import tempfile
+import time
 import unicodedata
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -21,6 +22,7 @@ from vf_core.contracts import (
     EditedWord,
 )
 from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+from vf_core.progress import TaskProgress, compute_task_timeout
 
 MODEL_ID = "lgris/wav2vec2-large-xlsr-open-brazilian-portuguese-v2"
 ALIGNER_PAD_SEC = 0.15
@@ -480,7 +482,11 @@ class _CtcWordAligner:
             token_ids,
             blank_id,
         )
-        total_frames = int(np.asarray(log_probs).shape[0])
+        shape_frames = int(np.asarray(log_probs).shape[0])
+        total_frames = (
+            max((end for _start, end in token_spans), default=shape_frames)
+            or shape_frames
+        )
         if not token_spans or total_frames <= 0:
             relative = _even_spans(len(words))
         else:
@@ -554,6 +560,12 @@ def _aligned_sentence(
         span_end = min(max(span_start, span_end), window_duration)
         source_start = window_start + span_start
         source_end = window_start + span_end
+        if index == len(sentence.words) - 1:
+            source_end = min(
+                source_end, sentence.source_end_sec + 0.04
+            )
+            source_start = min(source_start, source_end)
+            source_end = max(source_end, source_start)
         edited_start = max(
             previous_end,
             min(max(0.0, source_start + offset), edited_duration_sec),
@@ -635,7 +647,7 @@ def _default_cache_dir() -> Path:
     return Path(tempfile.gettempdir()) / "vf_captions_aligner_cache"
 
 
-CUT_MATCH_TOLERANCE_SEC = 0.5
+CUT_MATCH_TOLERANCE_SEC = 1.0
 CUT_SAMPLE_RATE = 48000
 
 
@@ -646,25 +658,30 @@ def _cut_word_key(text: str) -> str:
 
 def _load_cut_aligned_words(
     path: Path | None,
-) -> list[tuple[str, float, float]]:
+) -> tuple[list[tuple[str, float, float]], str | None]:
     """Load vf-cut ``aligned_words.json`` entries as (key, start, end).
 
-    Tolerant by contract: a missing file or unexpected shape yields an
-    empty pool and normal CTC alignment proceeds untouched.
+    Returns ``(pool, status)`` where status is a reuse_reason for the
+    empty-pool cases (not found / invalid JSON); tolerant by contract:
+    normal CTC alignment proceeds untouched on an empty pool.
     """
     if path is None:
-        return []
+        return [], "cut_aligned_words_not_found"
     candidate = Path(path).expanduser()
     if not candidate.is_file():
-        return []
+        return [], "cut_aligned_words_not_found"
     try:
         payload = json.loads(candidate.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
-        return []
+        return [], "invalid_cut_cache_json"
     if not isinstance(payload, dict):
-        return []
+        return [], "invalid_cut_cache_json"
     entries = payload.get("entries")
     if not isinstance(entries, dict):
+        if isinstance(payload.get("version"), str) and not any(
+            isinstance(value, list) for value in payload.values()
+        ):
+            return [], "invalid_cut_cache_json"
         entries = payload
     pool: list[tuple[str, float, float]] = []
     for value in entries.values():
@@ -694,7 +711,7 @@ def _load_cut_aligned_words(
                 continue
             pool.append((_cut_word_key(text), start_sec, end_sec))
     pool.sort(key=lambda item: (item[1], item[2], item[0]))
-    return pool
+    return pool, None
 
 
 def _cut_reuse_spans(
@@ -747,6 +764,8 @@ def align_transcript_ranges(
     model_loader: Callable[..., Any] | None = None,
     cache_dir: Path | None = None,
     cut_aligned_words_path: Path | None = None,
+    work_dir: Path | None = None,
+    timeout_sec: float | None = None,
 ) -> tuple[EditedTranscript, dict[str, Any]]:
     """Optionally align selected sentences against the source video with CTC.
 
@@ -763,24 +782,22 @@ def align_transcript_ranges(
             "applied": False,
             "aligned_sentences": 0,
             "reused_cut_alignments": 0,
+            "reuse_reason": "off",
             "reason": "off",
-        }
-    source = Path(source_video).expanduser()
-    if not source.is_file():
-        if mode == "ctc":
-            raise FileNotFoundError("video_not_found")
-        return transcript, {
-            "applied": False,
-            "aligned_sentences": 0,
-            "reused_cut_alignments": 0,
-            "reason": "video_not_found",
         }
     windows = list(ranges) or [(0.0, transcript.edited_duration_sec)]
     sentences = [
         sentence.model_copy(deep=True)
         for sentence in transcript.sentences
     ]
-    pool = _load_cut_aligned_words(cut_aligned_words_path)
+    pool, pool_status = _load_cut_aligned_words(
+        cut_aligned_words_path
+    )
+    pool_reuse_reason = pool_status or (
+        "no_overlapping_sentences_in_cut_cache"
+        if pool
+        else "cut_aligned_words_not_found"
+    )
     reused_spans: dict[int, list[tuple[float, float]]] = {}
     used_pool: set[int] = set()
     intersecting: list[int] = []
@@ -821,8 +838,29 @@ def align_transcript_ranges(
             "applied": True,
             "aligned_sentences": len(reused_spans),
             "reused_cut_alignments": len(reused_spans),
+            "reuse_reason": "ok",
             "reason": "reused_cut_alignments",
             "device_used": "cut_cache",
+        }
+    source = Path(source_video).expanduser()
+    if not source.is_file():
+        if mode == "ctc":
+            raise FileNotFoundError("video_not_found")
+        if reused_spans:
+            return _apply_reused(), {
+                "applied": True,
+                "aligned_sentences": len(reused_spans),
+                "reused_cut_alignments": len(reused_spans),
+                "reuse_reason": "ok",
+                "reason": "reused_cut_alignments",
+                "device_used": "cut_cache",
+            }
+        return transcript, {
+            "applied": False,
+            "aligned_sentences": 0,
+            "reused_cut_alignments": 0,
+            "reuse_reason": pool_reuse_reason,
+            "reason": "video_not_found",
         }
     if model_loader is None and not _dependencies_available():
         if reused_spans and mode == "auto":
@@ -830,6 +868,7 @@ def align_transcript_ranges(
                 "applied": True,
                 "aligned_sentences": len(reused_spans),
                 "reused_cut_alignments": len(reused_spans),
+                "reuse_reason": "ok",
                 "reason": "reused_cut_alignments",
                 "device_used": "cut_cache",
             }
@@ -839,6 +878,7 @@ def align_transcript_ranges(
             "applied": False,
             "aligned_sentences": 0,
             "reused_cut_alignments": 0,
+            "reuse_reason": pool_reuse_reason,
             "reason": "optional_dependency_missing",
         }
     aligner = (
@@ -857,11 +897,25 @@ def align_transcript_ranges(
     cache = _load_cache(cache_path)
     cache_dirty = False
 
+    progress_dir = (
+        Path(work_dir) if work_dir is not None else resolved_cache_dir
+    )
+    task_progress = TaskProgress(
+        progress_dir, "ctc_align", len(intersecting)
+    )
+    align_deadline = time.monotonic() + (
+        float(timeout_sec)
+        if timeout_sec is not None
+        else compute_task_timeout(len(intersecting))
+    )
+    processed = 0
     aligned = 0
     reused_applied = 0
     for index, sentence in enumerate(transcript.sentences):
         if not sentence.words or not _sentence_intersects(sentence, windows):
             continue
+        if time.monotonic() > align_deadline:
+            raise TimeoutError("ctc_align_timeout")
         window_start = max(
             0.0,
             sentence.source_start_sec - ALIGNER_PAD_SEC,
@@ -881,6 +935,8 @@ def align_transcript_ranges(
             )
             aligned += 1
             reused_applied += 1
+            processed += 1
+            task_progress.update(processed, "ctc_align")
             continue
         key = _cache_key(MODEL_ID, sentence)
         cached = cache.get(key)
@@ -925,6 +981,8 @@ def align_transcript_ranges(
             edited_duration_sec=transcript.edited_duration_sec,
         )
         aligned += 1
+        processed += 1
+        task_progress.update(processed, "ctc_align")
     if cache_dirty:
         _write_cache(cache_path, cache)
     if aligned == 0:
@@ -932,14 +990,19 @@ def align_transcript_ranges(
             "applied": False,
             "aligned_sentences": 0,
             "reused_cut_alignments": 0,
+            "reuse_reason": pool_reuse_reason,
             "reason": "no_aligned_sentences",
             "device_used": device_used,
         }
+    task_progress.done("ok")
     updated = transcript.model_copy(update={"sentences": sentences})
     return updated, {
         "applied": True,
         "aligned_sentences": aligned,
         "reused_cut_alignments": reused_applied,
+        "reuse_reason": (
+            "ok" if reused_applied else pool_reuse_reason
+        ),
         "reason": "ok",
         "device_used": device_used,
     }

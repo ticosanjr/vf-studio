@@ -949,6 +949,9 @@ def _build_clip_plan(
         kept_ids,
         confirmed,
         rms_db_10ms=rms_db_10ms,
+        original_clips_by_id={
+            clip.clip_id: clip for clip in clips
+        },
     )
     review_flags = _clip_review_flags(working_clips, kept_ids)
     review_flags.extend(warnings)

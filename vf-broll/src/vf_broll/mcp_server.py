@@ -345,6 +345,9 @@ def broll_apply_impl(
     transcript_path: str = "",
     generate_review_html: bool = True,
     project_name: str = "",
+    overrides_path: str = "",
+    background_image_path: str = "",
+    default_fit_mode: str = "auto",
 ) -> dict[str, Any]:
     """Apply approved B-roll placements to a cumulative Kdenlive project."""
     result = apply_broll_project(
@@ -361,6 +364,9 @@ def broll_apply_impl(
         ),
         generate_review_html=generate_review_html,
         project_name=project_name,
+        overrides_path=Path(overrides_path) if overrides_path else None,
+        background_image_path=background_image_path,
+        default_fit_mode=default_fit_mode,
     )
     return {"ok": True, **result.model_dump()}
 
@@ -374,6 +380,9 @@ def broll_apply(
     transcript_path: str = "",
     generate_review_html: bool = True,
     project_name: str = "",
+    overrides_path: str = "",
+    background_image_path: str = "",
+    default_fit_mode: str = "auto",
 ) -> dict[str, Any]:
     """Apply approved B-roll placements to a cumulative Kdenlive project."""
     return broll_apply_impl(
@@ -384,6 +393,9 @@ def broll_apply(
         transcript_path=transcript_path,
         generate_review_html=generate_review_html,
         project_name=project_name,
+        overrides_path=overrides_path,
+        background_image_path=background_image_path,
+        default_fit_mode=default_fit_mode,
     )
 
 

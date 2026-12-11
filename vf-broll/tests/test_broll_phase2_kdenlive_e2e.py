@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
@@ -8,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PIL import Image, ImageDraw
+from pydantic import ValidationError
 from vf_core.contracts import (
     AssetEntry,
     EditedSentence,
@@ -594,7 +596,7 @@ def test_broll_cumulative_kdenlive_and_melt(
     )
     assert video_asset.kind == "video"
     assert video_asset.meta["source_in_frame"] == 0
-    assert 55 <= video_asset.meta["asset_duration_frames"] <= 65
+    assert video_asset.meta["asset_duration_frames"] == 30
 
     report = validate_kdenlive_file(Path(result.kdenlive_path))
     assert report["ok"] is True
@@ -955,3 +957,392 @@ def test_apply_broll_upscale_warning_attribution_and_final_path(
     stage_path = output / "stages" / "base_broll.kdenlive"
     assert stage_path.is_file()
     assert stage_path.read_bytes() == Path(result.kdenlive_path).read_bytes()
+
+
+def test_apply_by_candidate_id_and_missing_candidate(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    green = _make_video(
+        tmp_path / "green.mp4",
+        seconds=2.0,
+        color="green",
+    )
+    job_path = _job_fixture(tmp_path, video, duration_sec=6.0)
+    output = tmp_path / "candidate out"
+    output.mkdir(parents=True)
+    (output / "broll_catalog.json").write_text(
+        json.dumps(
+            {
+                "vid-1": {
+                    "local_path": str(green.resolve()),
+                    "kind": "video",
+                    "title": "Green clip",
+                    "creator": "Ada Lovelace",
+                    "license": "CC-BY",
+                    "license_version": "4.0",
+                    "source_url": "https://example.test/green",
+                    "width": WIDTH,
+                    "height": HEIGHT,
+                    "duration_sec": 2.0,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = apply_broll_project(
+        output_dir=output,
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="clip1",
+                candidate_id="vid-1",
+                kind="video",
+                start_sec=0.5,
+                end_sec=1.5,
+                motion="static",
+            )
+        ],
+    )
+
+    manifest = read_json_model(
+        Path(result.manifest_path),
+        StageManifest,
+    )
+    asset = manifest.assets[0]
+    assert asset.creator == "Ada Lovelace"
+    assert asset.license_version == "4.0"
+    assert asset.path.endswith(".mkv")
+    assert Path(asset.path).is_file()
+
+    with pytest.raises(
+        ValueError, match="broll_candidate_not_found"
+    ):
+        apply_broll_project(
+            output_dir=tmp_path / "missing candidate out",
+            job_state_path=job_path,
+            placements=[
+                BrollPlacement(
+                    asset_id="clip2",
+                    candidate_id="nao-existe",
+                    kind="video",
+                    start_sec=0.5,
+                    end_sec=1.5,
+                )
+            ],
+        )
+
+    with pytest.raises(ValidationError):
+        BrollPlacement(
+            asset_id="bad1",
+            kind="video",
+            start_sec=0.0,
+            end_sec=1.0,
+        )
+
+
+@pytest.mark.integration
+def test_blur_bg_portrait_image_melt_no_black_bars(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    portrait = tmp_path / "portrait.png"
+    Image.new("RGB", (600, 900), (220, 30, 30)).save(portrait)
+    job_path = _job_fixture(tmp_path, video, duration_sec=6.0)
+
+    result = apply_broll_project(
+        output_dir=tmp_path / "blur out",
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="portrait1",
+                local_path=str(portrait),
+                kind="image",
+                start_sec=0.5,
+                end_sec=2.5,
+                motion="static",
+                fit_mode="blur_bg",
+            )
+        ],
+    )
+    assert Path(result.kdenlive_path).is_file()
+
+    if find_melt() is None:
+        return
+    rendered = render_broll_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "blur.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_rgb(
+        Path(rendered.output_path),
+        1.0,
+        tmp_path=tmp_path,
+    )
+    center = frame[HEIGHT // 2, WIDTH // 2].astype(int)
+    corner = frame[8, 8].astype(int)
+    assert center[0] > 150
+    assert corner[0] > 15
+
+
+@pytest.mark.integration
+def test_custom_bg_video_43_melt(tmp_path: Path) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    clip43 = tmp_path / "clip43.mp4"
+    ffmpeg = find_ffmpeg()
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=red:s=800x600:d=2:r={FPS}",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "96k",
+            str(clip43),
+        ],
+        timeout=120.0,
+        stage="broll_custom_bg_video",
+    )
+    background = tmp_path / "bg.png"
+    Image.new("RGB", (1280, 720), (20, 20, 220)).save(background)
+    job_path = _job_fixture(tmp_path, video, duration_sec=6.0)
+
+    result = apply_broll_project(
+        output_dir=tmp_path / "custom out",
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="clip43",
+                local_path=str(clip43),
+                kind="video",
+                start_sec=0.5,
+                end_sec=2.5,
+                motion="static",
+                fit_mode="custom_bg",
+                background_image_path=str(background),
+            )
+        ],
+    )
+
+    manifest = read_json_model(
+        Path(result.manifest_path),
+        StageManifest,
+    )
+    assert len(manifest.assets) == 2
+    assert Path(result.kdenlive_path).is_file()
+
+    if find_melt() is None:
+        return
+    rendered = render_broll_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "custom.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_rgb(
+        Path(rendered.output_path),
+        1.0,
+        tmp_path=tmp_path,
+    )
+    corner = frame[8, 8].astype(int)
+    center = frame[HEIGHT // 2, WIDTH // 2].astype(int)
+    assert corner[2] > corner[0] + 40
+    assert center[0] > center[2] + 40
+
+
+def test_review_overrides_swap_and_spoken_context(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    image_a = _make_small_png(tmp_path / "a.png", (220, 30, 30))
+    image_b = _make_small_png(tmp_path / "b.png", (30, 220, 30))
+    job_path = _job_fixture(
+        tmp_path,
+        video,
+        duration_sec=6.0,
+        with_captions=True,
+    )
+    overrides = tmp_path / "review_overrides.json"
+    overrides.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "items": [
+                    {
+                        "asset_id": "img_b",
+                        "slot_index": 0,
+                        "start_sec": 0.5,
+                        "end_sec": 2.5,
+                        "approved": True,
+                        "motion": "zoom_out",
+                    },
+                    {
+                        "asset_id": "img_a",
+                        "slot_index": 1,
+                        "start_sec": 3.0,
+                        "end_sec": 5.0,
+                        "approved": False,
+                        "motion": "static",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    transcript = EditedTranscript(
+        source_video=str(video.resolve()),
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=6.0,
+        sentences=[
+            EditedSentence(
+                id=0,
+                edited_start_sec=0.0,
+                edited_end_sec=6.0,
+                source_start_sec=0.0,
+                source_end_sec=6.0,
+                text="fala do short agora",
+                words=[],
+            )
+        ],
+    )
+    transcript_path = job_path.parent / "edited_transcript.json"
+    write_json_atomic(transcript_path, transcript)
+    job_data = read_json_model(job_path, JobState).model_copy(
+        update={"edited_transcript_path": str(transcript_path)}
+    )
+    write_json_atomic(job_path, job_data)
+
+    result = apply_broll_project(
+        output_dir=tmp_path / "overrides out",
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="img_a",
+                local_path=str(image_a),
+                kind="image",
+                start_sec=0.5,
+                end_sec=2.5,
+            ),
+            BrollPlacement(
+                asset_id="img_b",
+                local_path=str(image_b),
+                kind="image",
+                start_sec=3.0,
+                end_sec=5.0,
+            ),
+        ],
+        overrides_path=overrides,
+    )
+
+    manifest = read_json_model(
+        Path(result.manifest_path),
+        StageManifest,
+    )
+    first, second = manifest.assets
+    assert first.asset_id == "img_b"
+    assert first.start_sec == 0.5
+    assert first.meta["motion"] == "zoom_out"
+    assert second.asset_id == "img_a"
+    assert second.approved is False
+    review_text = Path(result.review_html_path).read_text(
+        encoding="utf-8"
+    )
+    assert "fala do short agora" in review_text
+
+
+def test_suggest_slots_conceptual_queries_and_tail_window() -> None:
+    def sentence(
+        sentence_id: int,
+        start: float,
+        text: str,
+    ) -> EditedSentence:
+        words = text.split()
+        share = 4.0 / len(words)
+        edited_words = [
+            EditedWord(
+                word=word,
+                edited_start_sec=start + index * share,
+                edited_end_sec=start + (index + 1) * share,
+                source_start_sec=start + index * share,
+                source_end_sec=start + (index + 1) * share,
+            )
+            for index, word in enumerate(words)
+        ]
+        return EditedSentence(
+            id=sentence_id,
+            edited_start_sec=start,
+            edited_end_sec=start + 4.0,
+            source_start_sec=start,
+            source_end_sec=start + 4.0,
+            text=text,
+            words=edited_words,
+        )
+
+    sentences = [sentence(0, 0.0, "corrida de ia muito rapida")]
+    sentences += [
+        sentence(index, index * 45.0, "linha calma do roteiro")
+        for index in range(1, 20)
+    ]
+    sentences.append(sentence(20, 860.0, "fechamento calmo final"))
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=895.0,
+        sentences=sentences,
+    )
+
+    slots = suggest_broll_slots(transcript, max_slots=0)
+    all_queries = [
+        query for slot in slots for query in slot.suggested_queries
+    ]
+
+    assert "artificial intelligence chip technology" in all_queries
+    for blocked in (
+        "day footage",
+        "b-roll footage",
+        "house footage",
+        "running footage",
+    ):
+        assert blocked not in all_queries
+    assert any(slot.start_sec >= 855.0 for slot in slots)
+    assert any(slot.end_sec > 855.0 for slot in slots)

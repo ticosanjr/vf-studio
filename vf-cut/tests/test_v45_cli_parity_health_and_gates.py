@@ -719,3 +719,227 @@ def test_export_kdenlive_stage_final_and_cleanup(
     )
     assert payload_again["ok"] is True
     assert not wav.exists()
+
+
+def _flagged_clip(
+    clip_id: int,
+    text: str,
+    *,
+    start_index: int = 0,
+    flags: tuple[str, ...] = ("INTERNAL_RESTART",),
+) -> models.AtomicClip:
+    tokens = text.split()
+    words = [
+        models.Word(
+            index=start_index + position,
+            text=token,
+            start_sample=models.seconds_to_samples(position * 0.2),
+            end_sample=models.seconds_to_samples(position * 0.2 + 0.18),
+        )
+        for position, token in enumerate(tokens)
+    ]
+    return models.AtomicClip(
+        clip_id=clip_id,
+        start_sample=0,
+        end_sample=models.seconds_to_samples(len(tokens) * 0.2 + 0.5),
+        text=text,
+        words=words,
+        flags=list(flags),
+    )
+
+
+def test_merge_mode_rejects_non_add_params(tmp_path: Path) -> None:
+    with pytest.raises(
+        ValueError, match="merge_mode_requires_add_params"
+    ):
+        mcp_server._plan_impl(
+            str(tmp_path / "work"),
+            "balanced",
+            "hard",
+            120,
+            True,
+            None,
+            None,
+            None,
+            None,
+            True,
+            False,
+            False,
+            update_mode="merge",
+            trim_clips=[
+                {
+                    "clip_id": 1,
+                    "trim_start_at_word_index": 1,
+                    "expected_start_word": "x",
+                }
+            ],
+        )
+
+    def _dummy() -> dict[str, object]:
+        return {}
+
+    payload = mcp_server._tool_error(
+        _dummy,
+        ValueError("merge_mode_requires_add_params: use add_*"),
+    )
+    assert payload["ok"] is False
+    assert payload["error_code"] == "merge_mode_requires_add_params"
+
+
+def test_suggested_action_uses_original_word_indices() -> None:
+    working = _flagged_clip(
+        86,
+        "comprar isso agora, comprar isso depois",
+        start_index=19,
+    )
+    residuals = planner_gates._internal_restart_residuals(
+        [working],
+        set(),
+    )
+    assert len(residuals) == 1
+    action = residuals[0].suggested_action or {}
+    # Positional restart at working word 3 must surface as the
+    # original index 22, never the relative 3.
+    assert action.get("trim_start_at_word_index") == 22
+
+    original = _flagged_clip(
+        86,
+        "comprar isso agora, comprar isso depois",
+        start_index=0,
+    )
+    validated = planner_gates._validate_suggested_action(
+        {
+            "clip_id": 86,
+            "trim_start_at_word_index": 22,
+            "expected_start_word": "ERRADO",
+        },
+        {86: working},
+        {86: original},
+    )
+    # Original clip has no word 22 (only 0..5): invalid there, but the
+    # working-clip indices 19..24 with a shifted original do sync.
+    assert validated is None
+
+    shifted_original = _flagged_clip(
+        86,
+        "comprar isso agora, comprar isso depois",
+        start_index=19,
+    )
+    synced = planner_gates._validate_suggested_action(
+        {
+            "clip_id": 86,
+            "trim_start_at_word_index": 22,
+            "expected_start_word": "ERRADO",
+        },
+        {86: working},
+        {86: shifted_original},
+    )
+    assert synced is not None
+    assert synced["expected_start_word"] == "comprar"
+
+
+def test_rhetorical_parallelism_not_blocked_but_retake_is() -> None:
+    parallel = _flagged_clip(
+        16,
+        "nao precisa comprar o produto, nao precisa vender o estoque",
+    )
+    assert (
+        planner_gates._internal_restart_residuals([parallel], set())
+        == []
+    )
+
+    parallel_voce = _flagged_clip(
+        17,
+        "voce nao vai sair da sala, voce nao vai ficar no corredor",
+    )
+    assert (
+        planner_gates._internal_restart_residuals(
+            [parallel_voce], set()
+        )
+        == []
+    )
+
+    retake = _flagged_clip(
+        132,
+        "nao precisa, nao precisa comprar isso agora",
+    )
+    residuals = planner_gates._internal_restart_residuals(
+        [retake],
+        set(),
+    )
+    assert len(residuals) == 1
+    assert residuals[0].kind == "internal_restart"
+
+
+def test_read_progress_complete_requires_full_pagination(
+    tmp_path: Path,
+) -> None:
+    def write_work(name: str, total: int) -> Path:
+        work = tmp_path / name
+        work.mkdir(parents=True)
+        clips = [
+            {
+                "clip_id": index,
+                "kind": "speech",
+                "start_sample": index * 48000,
+                "end_sample": index * 48000 + 48000,
+                "text": f"fala {index}",
+                "flags": [],
+                "words": [],
+            }
+            for index in range(total)
+        ]
+        (work / "transcript.json").write_text(
+            json.dumps({"clips": clips}),
+            encoding="utf-8",
+        )
+        return work
+
+    work = write_work("w141", 141)
+    first = mcp_server._transcript_impl(str(work), 0, 40)
+    assert first["read_progress"]["complete"] is False
+    offset = first["next_offset"]
+    final = first
+    iterations = 0
+    while offset is not None and iterations < 20:
+        final = mcp_server._transcript_impl(str(work), offset, 40)
+        offset = final["next_offset"]
+        iterations += 1
+    assert offset is None
+    assert final["read_progress"]["complete"] is True
+
+    small = write_work("w30", 30)
+    only = mcp_server._transcript_impl(str(small), 0, 40)
+    assert only["next_offset"] is None
+    assert only["read_progress"]["complete"] is True
+
+
+def test_post_glossary_rejects_single_letters_and_one_offs() -> None:
+    clips = [
+        _word_clip(
+            1,
+            "E O A casa grande apareceu rarissima",
+            0.0,
+            3.0,
+        ),
+        _word_clip(
+            2,
+            "a casa grande apareceu de novo",
+            3.0,
+            6.0,
+        ),
+    ]
+
+    candidates = asr.extract_post_transcript_glossary_candidates(
+        clips,
+        [],
+    )
+
+    assert "E" not in candidates
+    assert "O" not in candidates
+    assert "A" not in candidates
+    assert all(len(candidate) >= 2 for candidate in candidates)
+    assert not any(
+        "rarissima" in candidate.casefold() for candidate in candidates
+    )
+    assert len(candidates) <= 20

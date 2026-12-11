@@ -15,8 +15,11 @@ from vf_core.contracts import (
 )
 from vf_core.envelope import (
     BaseTimeline,
+    _apply_v1_camera_fx,
     base_timeline_from_video,
+    canonical_final_kdenlive_path,
     compile_envelope_kdenlive,
+    strip_final_suffix,
     upsert_stage_manifest,
 )
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, run_ffmpeg_safe
@@ -1181,10 +1184,10 @@ def test_crop_corners_propagation_and_z_hint_order(
         props.get("mlt_service")
         for props in _filter_props(early_entry)
     ]
-    assert "crop" in services
+    assert "avfilter.crop" in services
     assert "frei0r.c0rners" in services
     assert "qtblend" in services
-    assert services.index("crop") < services.index("qtblend")
+    assert services.index("avfilter.crop") < services.index("qtblend")
     assert services.index("frei0r.c0rners") < services.index("qtblend")
     for props in _filter_props(early_entry):
         assert "internal_added" not in props
@@ -1195,3 +1198,173 @@ def test_public_envelope_api() -> None:
     assert callable(vf_core.upsert_stage_manifest)
     assert callable(vf_core.compile_envelope_kdenlive)
     assert vf_core.BaseTimeline is BaseTimeline
+
+
+def test_strip_final_suffix_and_canonical_path(tmp_path: Path) -> None:
+    assert strip_final_suffix("video_final_final") == "video"
+    assert strip_final_suffix("video_final") == "video"
+    assert strip_final_suffix("video") == "video"
+    assert canonical_final_kdenlive_path(
+        tmp_path, "video_final_final"
+    ) == tmp_path / "video_final.kdenlive"
+    assert canonical_final_kdenlive_path(tmp_path, "video") == (
+        tmp_path / "video_final.kdenlive"
+    )
+
+
+def test_v1_camera_fx_splits_preserving_total_frames(
+    tmp_path: Path,
+) -> None:
+    timeline, _path = _base_timeline(tmp_path)
+    v1 = next(
+        track for track in timeline.tracks if track.name == "V1"
+    )
+    keyframes = [
+        {
+            "frame_offset": 0,
+            "x": 0,
+            "y": 0,
+            "width": 1280,
+            "height": 720,
+            "opacity": 1.0,
+            "rotation": 0.0,
+        },
+        {
+            "frame_offset": 30,
+            "x": -40,
+            "y": 0,
+            "width": 1360,
+            "height": 720,
+            "opacity": 1.0,
+            "rotation": 0.0,
+        },
+    ]
+    result = _apply_v1_camera_fx(
+        v1,
+        [
+            {
+                "start_sec": 1.0,
+                "end_sec": 3.0,
+                "effect": "zoom_in",
+                "keyframes": keyframes,
+            },
+            {
+                "start_sec": 2.0,
+                "end_sec": 3.5,
+                "effect": "zoom_out",
+                "keyframes": keyframes,
+            },
+        ],
+        timeline.profile,
+    )
+
+    assert sum(clip.duration_frames for clip in result.clips) == 120
+    assert [clip.timeline_in_frame for clip in result.clips] == [
+        0,
+        30,
+        60,
+        90,
+    ]
+    assert result.clips[1].source_in_frame == 45
+    assert result.clips[1].transform_keyframes
+    assert result.clips[1].transform_keyframes[0].frame_offset == 0
+    assert result.clips[2].transform_keyframes
+    assert all(
+        clip.av_group_key == "" for clip in result.clips
+    )
+
+
+def test_camera_fx_and_source_in_clamp_in_compiled_envelope(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    broll_file = tmp_path / "broll_clamp.mp4"
+    broll_file.write_bytes(b"broll clamp")
+    motion = _manifest(
+        stage="motion",
+        base_video=str(source),
+        assets=[],
+        meta={
+            "v1_camera_fx": [
+                {
+                    "start_sec": 1.0,
+                    "end_sec": 3.0,
+                    "effect": "zoom_in",
+                    "keyframes": [
+                        {
+                            "frame_offset": 0,
+                            "x": 0,
+                            "y": 0,
+                            "width": 1280,
+                            "height": 720,
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+    motion_path = _write_manifest(tmp_path, "motion.json", motion)
+    broll = _manifest(
+        stage="broll",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="clamped",
+                stage="broll",
+                kind="video",
+                path=str(broll_file),
+                start_sec=0.0,
+                end_sec=2.0,
+                duration_sec=2.0,
+                meta={
+                    "source_in_frame": 100,
+                    "asset_duration_frames": 90,
+                    "width": 1280,
+                    "height": 720,
+                    "fps_num": 30,
+                    "fps_den": 1,
+                },
+            )
+        ],
+    )
+    broll_path = _write_manifest(tmp_path, "broll.json", broll)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={
+            "motion": str(motion_path),
+            "broll": str(broll_path),
+        },
+    )
+    output = tmp_path / "fx_clamp.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    report = validate_kdenlive_file(output)
+    assert report["ok"] is True
+
+    root = ET.parse(output).getroot()
+    _playlist, broll_entry = _entry_for_resource(
+        root, "broll_clamp.mp4"
+    )
+    assert broll_entry.get("in") == frames_to_mlt_timecode(30, 30, 1)
+    # Camera-FX keyframes land on the V1 source entries as qtblend.
+    producers = {
+        element.get("id") or "": element
+        for element in root
+        if element.get("id")
+    }
+    fx_services: set[str] = set()
+    for playlist in root.findall("playlist"):
+        if playlist.get("id") == "main_bin":
+            continue
+        for entry in playlist.findall("entry"):
+            producer = producers.get(entry.get("producer") or "")
+            if producer is None:
+                continue
+            if _xml_property(producer, "resource").endswith("source.mp4"):
+                fx_services.update(
+                    props.get("mlt_service", "")
+                    for props in _filter_props(entry)
+                )
+    assert "qtblend" in fx_services

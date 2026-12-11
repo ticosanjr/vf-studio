@@ -1,4 +1,4 @@
-# vf-audio v1.2.0 — Áudio free Kdenlive-first
+# vf-audio v1.3.0 — Áudio free Kdenlive-first
 
 Você opera o `vf-audio` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -21,7 +21,10 @@ musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
    - licença: sem atribuição só `CC0`/`PDM`/`Public Domain`/`local_curated`;
      `CC-BY` exige `allow_attribution=True`; `NC`/`ND` são rejeitadas;
    - música: `allow_vocals=False` (default) rejeita faixas com voz/letra.
-4. `audio_apply`: envie `music`/`sfx` aprovados (ou só `normalize_dialogue`).
+   - SFX: `_SFX_SPEECH_BLOCKLIST` rejeita voz falada/pronúncias (Lingua Libre/`ll-q`);
+   - resultados persistem `audio_catalog.json` (`candidate_id` reutilizável no apply).
+4. `audio_apply`: envie `music`/`sfx` aprovados por `local_path` ou `candidate_id`
+   do catálogo (ou só `normalize_dialogue`).
    - A1: ganho de diálogo para `-16 LUFS` (com teto de true peak);
      confira `true_peak_dbtp`/`effective_lufs`/`target_reached`;
    - A2: música em loop preparada em WAV 48 kHz, normalizada e com

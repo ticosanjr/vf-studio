@@ -51,6 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     create_parser.add_argument("--bottom-media", default="")
     create_parser.add_argument("--bottom-start", type=float, default=0.0)
+    create_parser.add_argument(
+        "--bottom-fit-mode",
+        choices=("cover", "blur_bg"),
+        default="cover",
+    )
     create_parser.add_argument("--subtitle", default="")
     create_parser.add_argument(
         "--track-face",
@@ -58,6 +63,9 @@ def main(argv: list[str] | None = None) -> int:
         default=True,
     )
     create_parser.add_argument("--split-ratio", type=float, default=0.50)
+    create_parser.add_argument(
+        "--speaker-x", type=float, default=None, dest="speaker_x"
+    )
     create_parser.add_argument("--short-name", default="short_01")
 
     render_parser = subparsers.add_parser("render")
@@ -100,8 +108,10 @@ def main(argv: list[str] | None = None) -> int:
                 layout=args.layout,
                 bottom_media_path=args.bottom_media,
                 bottom_media_start_sec=args.bottom_start,
+                bottom_fit_mode=args.bottom_fit_mode,
                 subtitle_ass_path=args.subtitle,
                 track_face=args.track_face,
+                speaker_x_hint=args.speaker_x,
                 split_ratio=args.split_ratio,
                 short_name=args.short_name,
             )

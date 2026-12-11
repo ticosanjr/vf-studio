@@ -64,6 +64,7 @@ def _line_groups(
 
 def _active_word_events(
     chunks: Sequence[CaptionChunk],
+    animate: bool = True,
 ) -> list[tuple[float, float, str, str]]:
     events: list[tuple[float, float, str, str]] = []
     for chunk in chunks:
@@ -92,22 +93,34 @@ def _active_word_events(
                     if word is active:
                         color = chunk.preset.active_ass_color
                         scale = chunk.preset.active_scale_pct
-                        parts.append(
-                            f"{{\\c{color}&\\fscx{scale}\\fscy{scale}}}"
-                            f"{text}"
-                        )
+                        if animate and chunk.preset.animate_pop:
+                            pop = scale + 6
+                            parts.append(
+                                f"{{\\c{color}&\\fscx100\\fscy100"
+                                f"\\t(0,70,\\fscx{pop}\\fscy{pop})"
+                                f"\\t(70,170,\\fscx{scale}\\fscy{scale})}}"
+                                f"{text}"
+                            )
+                        else:
+                            parts.append(
+                                f"{{\\c{color}&\\fscx{scale}\\fscy{scale}}}"
+                                f"{text}"
+                            )
                     else:
                         color = chunk.preset.primary_ass_color
                         parts.append(
                             f"{{\\c{color}&\\fscx100\\fscy100}}{text}"
                         )
                 rendered_lines.append(" ".join(parts))
+            event_text = "\\N".join(rendered_lines)
+            if index == 0 and animate and chunk.preset.animate_pop:
+                event_text = "{\\fad(50,30)}" + event_text
             events.append(
                 (
                     start,
                     end,
                     chunk.preset.name,
-                    "\\N".join(rendered_lines),
+                    event_text,
                 )
             )
             previous_end = end
@@ -116,6 +129,7 @@ def _active_word_events(
 
 def _karaoke_events(
     chunks: Sequence[CaptionChunk],
+    animate: bool = True,
 ) -> list[tuple[float, float, str, str]]:
     events: list[tuple[float, float, str, str]] = []
     for chunk in chunks:
@@ -128,12 +142,15 @@ def _karaoke_events(
                     f"{{\\kf{centis}}}{_rendered_word(word, chunk)}"
                 )
             lines.append(" ".join(parts))
+        event_text = "\\N".join(lines)
+        if animate and chunk.preset.animate_pop:
+            event_text = "{\\fad(50,30)}" + event_text
         events.append(
             (
                 chunk.start_sec,
                 max(chunk.end_sec, chunk.start_sec + 0.01),
                 chunk.preset.name,
-                "\\N".join(lines),
+                event_text,
             )
         )
     return events
@@ -173,13 +190,14 @@ def _style_line(chunk: CaptionChunk, highlight_mode: HighlightMode) -> str:
 def render_ass(
     chunks: Sequence[CaptionChunk],
     highlight_mode: HighlightMode = "active_word",
+    animate: bool = True,
 ) -> str:
     if not chunks:
         raise ValueError("empty_ass_events")
     if highlight_mode == "karaoke_fill":
-        events = _karaoke_events(chunks)
+        events = _karaoke_events(chunks, animate=animate)
     else:
-        events = _active_word_events(chunks)
+        events = _active_word_events(chunks, animate=animate)
     if not events:
         raise ValueError("empty_ass_events")
     presets: list[CaptionChunk] = []
@@ -283,10 +301,11 @@ def write_captions_files(
     srt_path: Path,
     *,
     highlight_mode: HighlightMode = "active_word",
+    animate: bool = True,
 ) -> tuple[Path, Path]:
     if not chunks:
         raise ValueError("empty_ass_events")
-    ass_text = render_ass(chunks, highlight_mode)
+    ass_text = render_ass(chunks, highlight_mode, animate=animate)
     srt_text = render_srt(chunks)
     _atomic_write(Path(ass_path), ass_text)
     _atomic_write(Path(srt_path), srt_text)

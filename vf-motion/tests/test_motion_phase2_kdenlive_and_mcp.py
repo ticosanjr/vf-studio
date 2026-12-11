@@ -290,6 +290,10 @@ def _fake_segment(frame: np.ndarray) -> np.ndarray:
     return mask
 
 
+def _raising_segment(frame: np.ndarray) -> np.ndarray:
+    raise RuntimeError("matte_dependency_missing")
+
+
 def _extract_rgb(
     path: Path,
     seconds: float,
@@ -467,6 +471,7 @@ def test_mcp_tools_templates_render_and_errors(tmp_path: Path) -> None:
                 "motion_capture_web_scroll",
                 "motion_apply",
                 "motion_render",
+                "motion_suggest_camera_fx",
             }
             templates = await client.call_tool("motion_templates", {})
             unknown = await client.call_tool(
@@ -497,6 +502,8 @@ def test_mcp_tools_templates_render_and_errors(tmp_path: Path) -> None:
     assert "browser_path" in health
     assert "playwright_ok" in health
     assert "matte_ok" in health
+    assert "matte_health" in health
+    assert "model_cached" in health["matte_health"]
     assert "frei0r_corners_ok" in health
 
     if find_windows_browser() is not None:
@@ -579,7 +586,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.1.0"
+    assert health_payload["version"] == "1.2.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -665,7 +672,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.1.0" in wrapper
+        assert "v1.2.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -676,6 +683,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
         "motion_render_graphic",
         "motion_apply",
         "motion_render",
+        "motion_suggest_camera_fx",
     ):
         assert tool in agents
         assert tool in readme
@@ -978,3 +986,188 @@ def test_pipeline_web_scroll_kind(tmp_path: Path) -> None:
     assert asset.source_url == url
     report = validate_kdenlive_file(Path(result.kdenlive_path))
     assert report["ok"] is True
+
+
+@pytest.mark.integration
+def test_camera_fx_zoom_and_punch_melt_on_v1(tmp_path: Path) -> None:
+    # Static white bar on black: zooming V1 moves the bar outward.
+    patterned = tmp_path / "pattern.mp4"
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=black:s={WIDTH}x{HEIGHT}:d=6:r={FPS}",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=6",
+            "-vf",
+            "drawbox=x=1150:y=0:w=40:h=720:color=white:t=fill",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(patterned),
+        ],
+        timeout=120.0,
+        stage="motion_camera_fx_video",
+    )
+    job_path = _job(tmp_path, patterned)
+    output = tmp_path / "camera fx out"
+    result = apply_motion_project(
+        output_dir=output,
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "fx_zoom",
+                "kind": "camera_fx",
+                "effect": "zoom_in",
+                "start_sec": 0.5,
+                "end_sec": 2.5,
+            },
+            {
+                "asset_id": "fx_punch",
+                "kind": "camera_fx",
+                "effect": "punch_in",
+                "start_sec": 3.0,
+                "end_sec": 5.0,
+            },
+            {
+                "asset_id": "fx_tiny",
+                "kind": "camera_fx",
+                "effect": "zoom_out",
+                "start_sec": 5.5,
+                "end_sec": 5.8,
+            },
+        ],
+    )
+    assert result.warnings == ["camera_fx_clip_too_short:fx_tiny"]
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    fx_items = manifest.meta["v1_camera_fx"]
+    assert [item["effect"] for item in fx_items] == [
+        "zoom_in",
+        "punch_in",
+    ]
+    punch_widths = [int(kf["width"]) for kf in fx_items[1]["keyframes"]]
+    assert max(punch_widths) == int(round(WIDTH * 1.14))
+    assert Path(result.kdenlive_path).is_file()
+
+    root = ET.parse(result.kdenlive_path).getroot()
+    rects = []
+    for item in root.findall(".//playlist/entry/filter"):
+        service_el = item.find("property[@name='mlt_service']")
+        rect_el = item.find("property[@name='rect']")
+        if (
+            service_el is not None
+            and service_el.text == "qtblend"
+            and rect_el is not None
+            and rect_el.text
+        ):
+            rects.append(rect_el.text)
+    assert any(str(int(round(WIDTH * 1.14))) in rect for rect in rects)
+
+    if find_melt() is None:
+        return
+    rendered = render_motion_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "camera_fx.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+
+    def bar_centroid(seconds: float) -> float:
+        frame = _extract_rgb(Path(rendered.output_path), seconds, tmp_path)
+        band = frame[300:420].astype(int)
+        white = (
+            (band[:, :, 0] > 200)
+            & (band[:, :, 1] > 200)
+            & (band[:, :, 2] > 200)
+        )
+        _ys, xs = np.nonzero(white)
+        assert len(xs) > 100
+        return float(xs.mean())
+
+    early = bar_centroid(0.6)
+    late = bar_centroid(2.4)
+    assert late > early + 20.0
+
+
+def test_perspective_blur_bg_prepares_divergent_aspect(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4")
+    portrait = tmp_path / "portrait.png"
+    Image.new("RGB", (600, 900), (220, 30, 30)).save(portrait)
+    job_path = _job(tmp_path, video)
+
+    result = apply_motion_project(
+        output_dir=tmp_path / "persp blur out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "persp_blur",
+                "kind": "perspective_25d",
+                "start_sec": 0.5,
+                "end_sec": 2.0,
+                "local_path": str(portrait),
+                "preset": "tilt_left",
+            }
+        ],
+    )
+
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    assert len(manifest.assets) == 1
+    asset = manifest.assets[0]
+    assert asset.path.endswith("_blur.png")
+    assert Path(asset.path).is_file()
+    assert asset.meta["blur_bg"] is True
+    assert (asset.meta["width"], asset.meta["height"]) == (WIDTH, HEIGHT)
+
+
+@pytest.mark.integration
+def test_text_behind_matte_fallback_keeps_sign(tmp_path: Path) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    item = {
+        "asset_id": "behind_fb",
+        "kind": "text_behind",
+        "start_sec": 4.5,
+        "end_sec": 6.0,
+        "text": "SINAL QUE FICA",
+    }
+
+    with pytest.raises(RuntimeError, match="matte_dependency_missing"):
+        apply_motion_project(
+            output_dir=tmp_path / "behind strict out",
+            job_state_path=job_path,
+            items=[item],
+            matte_segment_fn=_raising_segment,
+        )
+
+    result = apply_motion_project(
+        output_dir=tmp_path / "behind fallback out",
+        job_state_path=job_path,
+        items=[item],
+        matte_segment_fn=_raising_segment,
+        fallback_on_matte_error=True,
+    )
+    assert result.warnings == [
+        "text_behind_matte_fallback:behind_fb:matte_dependency_missing"
+    ]
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    assert len(manifest.assets) == 1
+    sign = manifest.assets[0]
+    assert sign.meta.get("text_behind") is True
+    assert sign.z_hint == 20
+    assert Path(sign.path).is_file()
+    assert Path(result.kdenlive_path).is_file()

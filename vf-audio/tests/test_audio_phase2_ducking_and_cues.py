@@ -346,15 +346,18 @@ def test_suggest_audio_cues_music_broll_and_gaps(tmp_path: Path) -> None:
     assert len(music) == 1
     assert music[0].start_sec == 0.0
     assert music[0].end_sec == 60.0
-    assert "corporate ambient tech" in music[0].suggested_queries
-    assert 1 <= len(sfx) <= 5
+    assert "ambient instrumental" in music[0].suggested_queries
+    assert len(sfx) == 5
     assert any(
-        cue.start_sec == 20.0 and "whoosh soft" in cue.suggested_queries
+        cue.start_sec == 20.0 and "whoosh" in cue.suggested_queries
         for cue in sfx
     )
-    assert any(
-        "pop click subtle" in cue.suggested_queries for cue in sfx
-    )
+    assert sfx[-1].start_sec >= 48.0
+    assert {
+        query
+        for cue in sfx
+        for query in cue.suggested_queries
+    } <= {"whoosh", "click", "chime", "bell"}
     for previous, following in zip(sfx, sfx[1:], strict=False):
         assert following.start_sec - previous.start_sec >= 6.0
 
@@ -416,3 +419,45 @@ def test_build_normalized_dialogue_wav(tmp_path: Path) -> None:
     assert built["channels"] == 2
     assert built["measured_lufs"] is not None
     assert abs(built["measured_lufs"] - (-16.0)) <= 2.5
+
+
+def test_suggest_audio_cues_uniform_distribution_900s() -> None:
+    transcript = _transcript(
+        [
+            _sentence(0, 0.0, 4.0, "gancho inicial forte aqui"),
+            _sentence(1, 450.0, 454.0, "Atenção: segredo importante!"),
+            _sentence(2, 890.0, 894.0, "fechamento calmo final agora"),
+        ],
+        duration=900.0,
+    )
+
+    cues = suggest_audio_cues(
+        transcript,
+        max_sfx=10,
+        min_sfx_gap_sec=6.0,
+    )
+
+    music = [cue for cue in cues if cue.kind == "music"]
+    sfx = [cue for cue in cues if cue.kind == "sfx"]
+    assert len(music) == 1
+    assert music[0].suggested_queries == [
+        "ambient instrumental",
+        "electronic instrumental",
+        "piano instrumental",
+    ]
+    assert len(sfx) == 10
+    starts = [cue.start_sec for cue in sfx]
+    assert starts[0] < 90.0
+    assert starts[-1] >= 810.0
+    for bucket in range(10):
+        assert any(
+            bucket * 90.0 <= start < (bucket + 1) * 90.0
+            for start in starts
+        ), f"bucket {bucket} sem SFX: {starts}"
+    for previous, following in zip(sfx, sfx[1:], strict=False):
+        assert following.start_sec - previous.start_sec >= 6.0
+    assert {
+        query
+        for cue in sfx
+        for query in cue.suggested_queries
+    } <= {"whoosh", "click", "chime", "bell"}

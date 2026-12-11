@@ -273,6 +273,7 @@ def captions_generate_impl(
     smart_max_coverage: float = 0.28,
     smart_hook_window_sec: float = 30.0,
     smart_hook_preset: str = "",
+    style_rotation: list[str] | None = None,
     highlight_mode: Literal["active_word", "karaoke_fill"] = "active_word",
     max_words_per_line: int = 0,
     max_lines: int = 0,
@@ -318,6 +319,7 @@ def captions_generate_impl(
         allow_fallback_asr=allow_fallback_asr,
         project_name=project_name,
         text_corrections=text_corrections,
+        style_rotation=style_rotation or (),
     )
     return {"ok": True, **result.model_dump()}
 
@@ -342,6 +344,7 @@ def captions_generate(
     smart_max_coverage: float = 0.28,
     smart_hook_window_sec: float = 30.0,
     smart_hook_preset: str = "",
+    style_rotation: list[str] | None = None,
     highlight_mode: Literal["active_word", "karaoke_fill"] = "active_word",
     max_words_per_line: int = 0,
     max_lines: int = 0,
@@ -383,6 +386,7 @@ def captions_generate(
         allow_fallback_asr=allow_fallback_asr,
         project_name=project_name,
         text_corrections=text_corrections,
+        style_rotation=style_rotation,
     )
 
 
@@ -397,6 +401,7 @@ def captions_suggest_smart_impl(
     min_gap_sec: float = 18.0,
     hook_preset: str = "opus_punch",
     body_preset: str = "editorial_gold",
+    style_rotation: list[str] | None = None,
 ) -> dict[str, Any]:
     """Suggest smart caption moments without writing project files."""
     transcript = _suggest_transcript(
@@ -412,6 +417,7 @@ def captions_suggest_smart_impl(
         min_gap_sec=min_gap_sec,
         hook_preset=hook_preset,
         body_preset=body_preset,
+        style_rotation=style_rotation or (),
     )
     total = sum(
         moment.end_sec - moment.start_sec for moment in moments
@@ -451,6 +457,7 @@ def captions_suggest_smart(
     min_gap_sec: float = 18.0,
     hook_preset: str = "opus_punch",
     body_preset: str = "editorial_gold",
+    style_rotation: list[str] | None = None,
 ) -> dict[str, Any]:
     """Suggest smart caption moments without writing project files."""
     return captions_suggest_smart_impl(
@@ -463,6 +470,7 @@ def captions_suggest_smart(
         min_gap_sec=min_gap_sec,
         hook_preset=hook_preset,
         body_preset=body_preset,
+        style_rotation=style_rotation,
     )
 
 

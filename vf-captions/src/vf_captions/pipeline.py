@@ -249,6 +249,7 @@ def generate_captions_project(
     allow_fallback_asr: bool = True,
     project_name: str = "",
     text_corrections: Mapping[str, str] | None = None,
+    style_rotation: Sequence[str] = (),
 ) -> CaptionGenerateResult:
     configure_clean_cli()
     if job_state_path is None and video_path is None:
@@ -317,6 +318,7 @@ def generate_captions_project(
             max_coverage_ratio=smart_max_coverage,
             hook_preset=smart_hook_preset,
             body_preset=preset,
+            style_rotation=style_rotation,
         )
         if not selected_moments:
             raise ValueError("empty_ass_events")
@@ -338,9 +340,14 @@ def generate_captions_project(
         range_windows = [
             (0.0, transcript.edited_duration_sec)
         ]
+    find_dirs: list[Path] = []
+    if job_state_path:
+        find_dirs.append(Path(job_state_path).parent)
+    if job.project_dir:
+        find_dirs.append(Path(job.project_dir))
     cut_aligned_words_path = _find_cut_aligned_words(
         job_path,
-        [Path(job_state_path).parent] if job_state_path else [],
+        find_dirs,
     )
     transcript, alignment = align_transcript_ranges(
         transcript,
@@ -348,6 +355,7 @@ def generate_captions_project(
         range_windows,
         mode=align_words,
         cut_aligned_words_path=cut_aligned_words_path,
+        work_dir=output,
     )
     reused_cut_alignments = int(
         alignment.get("reused_cut_alignments", 0)
@@ -359,10 +367,11 @@ def generate_captions_project(
     )
     alignment_applied = bool(alignment.get("applied"))
     effective_tail_linger_sec = (
-        min(tail_linger_sec, 0.14)
+        min(tail_linger_sec, 0.12)
         if alignment_applied
         else tail_linger_sec
     )
+    chunk_warnings: list[str] = []
     max_sentence_tail_expand_sec = (
         0.12 if alignment_applied else 0.45
     )
@@ -380,13 +389,32 @@ def generate_captions_project(
         timing_offset_ms=timing_offset_ms,
         max_sentence_tail_expand_sec=max_sentence_tail_expand_sec,
         text_corrections=text_corrections,
+        alignment_applied=alignment_applied,
+        warnings_out=chunk_warnings,
     )
     range_presets = _range_presets(computed_ranges, selected_moments)
     source_stem = Path(job.source_video).stem
     stage_path: Path | None = None
+    job_stem = (
+        job_path.name[: -len("_job_state.json")]
+        if job_path.name.endswith("_job_state.json")
+        else ""
+    )
+    short_stem = (
+        job_stem
+        if job_stem.startswith("short_")
+        else (
+            job_path.parent.name
+            if job_path.parent.name.startswith("short_")
+            else ""
+        )
+    )
     if project_name:
         stem = _project_stem(job, project_name)
         kdenlive_path = output / f"{stem}.kdenlive"
+    elif short_stem:
+        stem = f"{short_stem}_captions"
+        kdenlive_path = job_path.parent / f"{short_stem}.kdenlive"
     else:
         stem = f"{source_stem}_captions"
         kdenlive_path = canonical_final_kdenlive_path(
@@ -478,6 +506,9 @@ def generate_captions_project(
             alignment.get("aligned_sentences", 0)
         ),
         reused_cut_alignments=reused_cut_alignments,
+        reuse_reason=str(alignment.get("reuse_reason", "")),
+        effective_tail_linger_sec=float(effective_tail_linger_sec),
+        warnings=chunk_warnings,
         range_presets=range_presets,
         alignment_reason=str(alignment.get("reason", "")),
         caption_mode=effective_mode,

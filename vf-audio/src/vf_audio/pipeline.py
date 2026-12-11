@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -204,6 +205,80 @@ def _prepare_music_file(
         return prepare_audio_wav(local, dest)
 
 
+def _load_audio_catalogs(
+    bases: list[Path],
+) -> dict[str, dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for base in bases:
+        catalog_path = Path(base) / "audio_catalog.json"
+        if not catalog_path.is_file():
+            continue
+        try:
+            payload = json.loads(
+                catalog_path.read_text(encoding="utf-8-sig")
+            )
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        for key, value in payload.items():
+            if isinstance(value, dict):
+                merged[str(key)] = value
+    return merged
+
+
+def _resolve_music_candidate(
+    placement: MusicPlacement,
+    catalog: dict[str, dict[str, Any]],
+) -> MusicPlacement:
+    if placement.local_path or not placement.candidate_id:
+        return placement
+    entry = catalog.get(placement.candidate_id)
+    if entry is None:
+        raise ValueError("audio_candidate_not_found")
+    update: dict[str, Any] = {
+        "local_path": str(entry.get("local_path") or ""),
+        "title": placement.title or str(entry.get("title") or ""),
+        "creator": placement.creator
+        or str(entry.get("creator") or ""),
+        "license_version": placement.license_version
+        or str(entry.get("license_version") or ""),
+        "source_url": placement.source_url
+        or str(entry.get("source_url") or ""),
+    }
+    if placement.provider == "local" and entry.get("provider"):
+        update["provider"] = str(entry["provider"])
+    if placement.license == "local_curated" and entry.get("license"):
+        update["license"] = str(entry["license"])
+    return placement.model_copy(update=update)
+
+
+def _resolve_sfx_candidate(
+    placement: SfxPlacement,
+    catalog: dict[str, dict[str, Any]],
+) -> SfxPlacement:
+    if placement.local_path or not placement.candidate_id:
+        return placement
+    entry = catalog.get(placement.candidate_id)
+    if entry is None:
+        raise ValueError("audio_candidate_not_found")
+    update: dict[str, Any] = {
+        "local_path": str(entry.get("local_path") or ""),
+        "title": placement.title or str(entry.get("title") or ""),
+        "creator": placement.creator
+        or str(entry.get("creator") or ""),
+        "license_version": placement.license_version
+        or str(entry.get("license_version") or ""),
+        "source_url": placement.source_url
+        or str(entry.get("source_url") or ""),
+    }
+    if placement.provider == "local" and entry.get("provider"):
+        update["provider"] = str(entry["provider"])
+    if placement.license == "local_curated" and entry.get("license"):
+        update["license"] = str(entry["license"])
+    return placement.model_copy(update=update)
+
+
 def apply_audio_project(
     *,
     output_dir: Path,
@@ -244,18 +319,16 @@ def apply_audio_project(
     ):
         raise ValueError("empty_audio_plan")
     output = Path(output_dir)
-    resolved_music = [
-        (placement, _resolve_local(placement.local_path, output))
-        for placement in parsed_music
-    ]
-    resolved_sfx = [
-        (placement, _resolve_local(placement.local_path, output))
-        for placement in parsed_sfx
-    ]
+    for placement in [*parsed_music, *parsed_sfx]:
+        if not placement.local_path:
+            continue
+        _resolve_local(placement.local_path, output)
     output.mkdir(parents=True, exist_ok=True)
 
     transcript: EditedTranscript
+    original_job_dir: Path | None = None
     if job_state_path is not None:
+        original_job_dir = Path(job_state_path).expanduser().parent
         job_path = _prepare_job_copy(Path(job_state_path), output)
         job = read_json_model(job_path, JobState)
         transcript = _load_transcript(
@@ -270,6 +343,26 @@ def apply_audio_project(
             video,
             Path(transcript_path) if transcript_path else None,
         )
+    catalog_bases = [output, job_path.parent]
+    if original_job_dir is not None:
+        catalog_bases.append(original_job_dir)
+    catalog = _load_audio_catalogs(catalog_bases)
+    parsed_music = [
+        _resolve_music_candidate(placement, catalog)
+        for placement in parsed_music
+    ]
+    parsed_sfx = [
+        _resolve_sfx_candidate(placement, catalog)
+        for placement in parsed_sfx
+    ]
+    resolved_music = [
+        (placement, _resolve_local(placement.local_path, output))
+        for placement in parsed_music
+    ]
+    resolved_sfx = [
+        (placement, _resolve_local(placement.local_path, output))
+        for placement in parsed_sfx
+    ]
     base = _load_base_timeline(job, job_path)
     profile = base.profile
     edited_duration = float(transcript.edited_duration_sec)

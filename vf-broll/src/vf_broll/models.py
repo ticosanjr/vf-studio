@@ -11,6 +11,7 @@ from pydantic import (
     model_validator,
 )
 
+FitMode = Literal["auto", "cover", "blur_bg", "custom_bg"]
 KenBurnsMotion = Literal[
     "zoom_in",
     "zoom_out",
@@ -77,7 +78,8 @@ class BrollPlacement(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     asset_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
-    local_path: str = Field(min_length=1)
+    candidate_id: str = ""
+    local_path: str = ""
     kind: BrollKind
     start_sec: float = Field(ge=0.0)
     end_sec: float = Field(gt=0.0)
@@ -95,11 +97,15 @@ class BrollPlacement(BaseModel):
     license: str = "unknown"
     license_version: str = ""
     source_url: str = ""
+    fit_mode: FitMode = "auto"
+    background_image_path: str = ""
 
     @model_validator(mode="after")
     def _check_bounds(self) -> BrollPlacement:
         if self.end_sec <= self.start_sec:
             raise ValueError("placement_invalid_bounds")
+        if not self.local_path and not self.candidate_id:
+            raise ValueError("missing_broll_local_path")
         return self
 
 

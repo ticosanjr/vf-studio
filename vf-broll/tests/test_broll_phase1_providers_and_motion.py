@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import sys
 from io import BytesIO
 from pathlib import Path
@@ -16,6 +17,7 @@ import vf_broll
 from vf_broll.models import BrollCandidate, BrollPlacement, BrollSlotSuggestion
 from vf_broll.motion import build_ken_burns_keyframes
 from vf_broll.providers import (
+    _download_with_limit,
     download_candidate,
     providers_status,
     search_broll,
@@ -1050,3 +1052,135 @@ def test_wikimedia_creator_license_version_and_truncated_url(
     assert candidates[0].license == "CC BY-SA"
     assert candidates[0].license_version == "4.0"
     assert candidates[0].source_url == ""
+
+
+def test_download_head_over_40mb_rejected_before_get(
+    tmp_path: Path,
+) -> None:
+    calls = {"head": 0, "get": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "HEAD":
+            calls["head"] += 1
+            return httpx.Response(
+                200,
+                headers={"content-length": str(41 * 1024 * 1024)},
+            )
+        calls["get"] += 1
+        return httpx.Response(200, content=b"x" * 1024)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with pytest.raises(ValueError, match="broll_video_too_large"):
+        _download_with_limit(
+            client,
+            "https://cdn.test/huge.mp4",
+            tmp_path / "huge.mp4.tmp",
+            is_video=True,
+        )
+    assert calls["head"] == 1
+    assert calls["get"] == 0
+
+
+def test_archive_video_over_180s_rejected(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "archive.org/advancedsearch.php" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "response": {
+                        "docs": [
+                            {
+                                "identifier": "long_item",
+                                "title": "Long Ocean Film",
+                                "duration": "3:30",
+                            }
+                        ]
+                    }
+                },
+            )
+        if "archive.org/metadata/" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "metadata": {
+                        "title": "Long Ocean Film",
+                        "license": "publicdomain",
+                        "duration": "3:30",
+                    },
+                    "files": [
+                        {"name": "long.mp4", "size": "4096"},
+                    ],
+                },
+            )
+        return httpx.Response(200, content=b"video-bytes")
+
+    candidates, warnings = search_broll(
+        "ocean",
+        tmp_path / "out",
+        kind="video",
+        orientation="landscape",
+        limit=1,
+        providers=["archive"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert candidates == []
+    assert any(
+        "broll_video_too_long" in warning for warning in warnings
+    )
+
+
+def test_search_persists_broll_catalog(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+    image_bytes = _png_bytes(800, 600)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://api.openverse.org/v1/images/"):
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-cat",
+                            "title": "Cidade",
+                            "creator": "Ada Lovelace",
+                            "license": "cc0",
+                            "url": "https://cdn.test/cat.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/cat"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        }
+                    ]
+                },
+            )
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=image_bytes)
+        return httpx.Response(404)
+
+    candidates, _warnings = search_broll(
+        "cidade",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert len(candidates) == 1
+    catalog = json.loads(
+        (tmp_path / "out" / "broll_catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    entry = catalog[candidates[0].candidate_id]
+    assert entry["creator"] == "Ada Lovelace"
+    assert Path(entry["local_path"]).is_file()

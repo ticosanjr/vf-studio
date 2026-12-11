@@ -1,4 +1,4 @@
-# vf-shorts v1.1.0
+# vf-shorts v1.2.0
 
 Projetos `.kdenlive` verticais 9:16 (Shorts) a partir do envelope do vídeo
 longo, em modo Kdenlive-first (`2b`, sem MP4 intermediário).

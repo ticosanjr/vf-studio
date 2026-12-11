@@ -329,7 +329,17 @@ def test_split_screen_short_project_and_melt(tmp_path: Path) -> None:
         for item in root.findall(".//playlist/entry/filter")
         if _xml_property(item, "mlt_service") == "qtblend"
     ]
-    assert any("=0 640 720 640" in rect for rect in rects)
+    crop_services = [
+        _xml_property(item, "mlt_service")
+        for item in root.findall(".//playlist/entry/filter")
+    ]
+    # Bottom half is cover-cropped with avfilter.crop (full-frame rect
+    # anchored at y=640), not a static 720x640 placement.
+    assert crop_services.count("avfilter.crop") >= 2
+    assert any(
+        rect.split("=", 1)[-1].startswith("-209 640 1138 640")
+        for rect in rects
+    )
 
     if find_melt() is None:
         return
@@ -350,6 +360,11 @@ def test_split_screen_short_project_and_melt(tmp_path: Path) -> None:
     bottom_pixel = frame[1100, 360].astype(int)
     assert top_pixel[2] > top_pixel[0] + 20
     assert bottom_pixel[1] > bottom_pixel[0] + 20
+    # 100% fill: corners of both halves carry media, never black bars.
+    top_corner = frame[10, 10].astype(int)
+    bottom_corner = frame[1270, 10].astype(int)
+    assert top_corner[2] > top_corner[0] + 20
+    assert bottom_corner[1] > bottom_corner[0] + 20
 
 
 def test_create_short_validation_errors(tmp_path: Path) -> None:
@@ -616,3 +631,129 @@ def test_pipeline_face_tracking_uses_source_segments_2b(
         target_height=1280,
     )
     assert black_second.face_points == 0
+
+
+def test_short_tracking_manual_hint_and_centered_fallback(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    job_path = _job(tmp_path, video)
+
+    manual = create_short_project(
+        output_dir=tmp_path / "manual out",
+        start_sec=1.0,
+        end_sec=7.0,
+        job_state_path=job_path,
+        layout="full_face",
+        track_face=False,
+        speaker_x_hint=0.62,
+        short_name="short_manual",
+        target_width=720,
+        target_height=1280,
+    )
+    assert manual.tracking_method == "manual_hint"
+    assert manual.speaker_cx_median == pytest.approx(0.62)
+    assert manual.face_points > 0
+    assert manual.warnings == []
+    assert Path(manual.kdenlive_path).is_file()
+
+    centered = create_short_project(
+        output_dir=tmp_path / "centered out",
+        start_sec=1.0,
+        end_sec=7.0,
+        job_state_path=job_path,
+        layout="full_face",
+        track_face=False,
+        short_name="short_centered",
+        target_width=720,
+        target_height=1280,
+    )
+    assert centered.tracking_method == "centered_fallback"
+    assert centered.speaker_cx_median == pytest.approx(0.5)
+    assert "face_tracking_fallback_centered" in centered.warnings
+
+    with pytest.raises(ValueError, match="invalid_speaker_x_hint"):
+        create_short_project(
+            output_dir=tmp_path / "bad hint out",
+            start_sec=1.0,
+            end_sec=7.0,
+            job_state_path=job_path,
+            speaker_x_hint=1.5,
+        )
+
+    if find_melt() is None:
+        return
+    rendered = render_short_kdenlive(
+        Path(manual.kdenlive_path),
+        tmp_path / "manual.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_frame(
+        Path(rendered.output_path),
+        1.0,
+        width=720,
+        height=1280,
+        tmp_path=tmp_path,
+    )
+    center = frame[640, 360].astype(int)
+    assert center[2] > center[0] + 20
+
+
+@pytest.mark.integration
+def test_split_screen_bottom_blur_bg_proxy(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    green = _make_video(tmp_path / "green.mp4", color="green", seconds=2.0)
+    job_path = _job(tmp_path, video)
+
+    result = create_short_project(
+        output_dir=tmp_path / "blur out",
+        start_sec=0.0,
+        end_sec=4.0,
+        job_state_path=job_path,
+        layout="split_screen",
+        bottom_media_path=str(green),
+        bottom_fit_mode="blur_bg",
+        track_face=False,
+        short_name="split_blur",
+        target_width=720,
+        target_height=1280,
+    )
+
+    from vf_core.contracts import read_json_model as _read_model
+
+    sliced = _read_model(Path(result.base_timeline_path), BaseTimeline)
+    bottom_assets = [
+        asset
+        for asset in sliced.assets
+        if asset.path.endswith("_bottom_blur.mkv")
+    ]
+    assert len(bottom_assets) == 1
+    assert (bottom_assets[0].width, bottom_assets[0].height) == (720, 640)
+    assert Path(bottom_assets[0].path).is_file()
+    bottom_track = next(
+        track for track in sliced.tracks if track.name == "V2"
+    )
+    assert len(bottom_track.clips) == 1
+    assert bottom_track.clips[0].duration_frames == 120
+    assert bottom_track.clips[0].crop is None
+
+    if find_melt() is None:
+        return
+    rendered = render_short_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "split_blur.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_frame(
+        Path(rendered.output_path),
+        2.0,
+        width=720,
+        height=1280,
+        tmp_path=tmp_path,
+    )
+    bottom_pixel = frame[1100, 360].astype(int)
+    bottom_corner = frame[1270, 10].astype(int)
+    assert bottom_pixel[1] > bottom_pixel[0] + 20
+    assert bottom_corner[1] > bottom_corner[0] + 20

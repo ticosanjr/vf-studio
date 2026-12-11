@@ -48,7 +48,8 @@ class MusicPlacement(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     asset_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
-    local_path: str = Field(min_length=1)
+    candidate_id: str = ""
+    local_path: str = ""
     start_sec: float = Field(default=0.0, ge=0.0)
     end_sec: float = Field(default=0.0, ge=0.0)
     loop: bool = True
@@ -66,6 +67,8 @@ class MusicPlacement(BaseModel):
 
     @model_validator(mode="after")
     def _check_bounds(self) -> MusicPlacement:
+        if not self.local_path and not self.candidate_id:
+            raise ValueError("missing_audio_path")
         if self.end_sec != 0.0 and self.end_sec <= self.start_sec:
             raise ValueError("placement_invalid_bounds")
         if self.duck_gain_db > self.base_gain_db:
@@ -77,8 +80,15 @@ class SfxPlacement(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     asset_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
-    local_path: str = Field(min_length=1)
+    candidate_id: str = ""
+    local_path: str = ""
     at_sec: float = Field(ge=0.0)
+
+    @model_validator(mode="after")
+    def _check_path(self) -> SfxPlacement:
+        if not self.local_path and not self.candidate_id:
+            raise ValueError("missing_audio_path")
+        return self
     max_duration_sec: float = Field(default=2.5, gt=0.05, le=15.0)
     gain_db: float = Field(default=-10.0, ge=-48.0, le=6.0)
     fade_in_sec: float = Field(default=0.01, ge=0.0, le=0.5)

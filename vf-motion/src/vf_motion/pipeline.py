@@ -7,8 +7,9 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps, UnidentifiedImageError
 from pydantic import ValidationError
 from vf_core.contracts import (
     AssetEntry,
@@ -30,12 +31,13 @@ from vf_core.envelope import (
     stage_kdenlive_path,
     upsert_stage_manifest,
 )
-from vf_core.ffmpeg import CoreMediaError, probe_media
+from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, probe_media, run_ffmpeg_safe
 from vf_core.kdenlive import KdenliveProfile
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.review import build_review_html
 from vf_core.transcript import resolve_transcript
 
+from .camera_fx import build_camera_fx_keyframes
 from .models import (
     MotionApplyResult,
     MotionGraphicSpec,
@@ -255,6 +257,106 @@ def _video_entry_meta(
     }
 
 
+def _aspect_diverges(
+    source_width: int,
+    source_height: int,
+    profile: KdenliveProfile,
+) -> bool:
+    if source_width <= 0 or source_height <= 0 or profile.height <= 0:
+        return False
+    src_ar = source_width / source_height
+    canvas_ar = profile.width / profile.height
+    return abs(src_ar / canvas_ar - 1.0) > 0.22
+
+
+def _prepare_blur_bg_image(
+    source: Path,
+    dest: Path,
+    profile: KdenliveProfile,
+) -> Path:
+    target_size = (int(profile.width), int(profile.height))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dest.with_name(f"{dest.stem}.tmp.{uuid4().hex}.png")
+    try:
+        with Image.open(source) as image:
+            rgb = ImageOps.exif_transpose(image).convert("RGB")
+            background = ImageOps.fit(
+                rgb, target_size, method=Image.LANCZOS
+            )
+            background = background.filter(ImageFilter.GaussianBlur(24))
+            background = ImageEnhance.Brightness(background).enhance(0.65)
+            foreground = ImageOps.contain(
+                rgb, target_size, method=Image.LANCZOS
+            )
+            canvas = background.copy()
+            offset = (
+                (target_size[0] - foreground.width) // 2,
+                (target_size[1] - foreground.height) // 2,
+            )
+            canvas.paste(foreground, offset)
+        canvas.save(temporary, format="PNG")
+        temporary.replace(dest)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dest.resolve()
+
+
+def _prepare_blur_bg_video(
+    source: Path,
+    dest: Path,
+    *,
+    profile: KdenliveProfile,
+    probe: Any,
+    start_sec: float,
+    duration_sec: float,
+) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dest.with_name(f"{dest.stem}.tmp.{uuid4().hex}{dest.suffix}")
+    width = int(profile.width)
+    height = int(profile.height)
+    graph = (
+        "[0:v]split=2[a][b];"
+        f"[a]scale={width}:{height}:force_original_aspect_ratio=increase,"
+        f"crop={width}:{height},gblur=sigma=20,"
+        "eq=brightness=-0.3[bg];"
+        f"[b]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
+        "[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]"
+    )
+    args: list[str] = [find_ffmpeg(), "-y"]
+    if float(probe.duration_sec) < float(start_sec) + float(duration_sec):
+        args += ["-stream_loop", "-1"]
+    args += [
+        "-ss",
+        f"{max(0.0, float(start_sec)):.6f}",
+        "-t",
+        f"{float(duration_sec):.6f}",
+        "-i",
+        str(source),
+        "-filter_complex",
+        graph,
+        "-map",
+        "[v]",
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "18",
+        str(temporary),
+    ]
+    try:
+        run_ffmpeg_safe(
+            args,
+            timeout=360.0,
+            stage="motion_perspective_blur_bg",
+        )
+        temporary.replace(dest)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dest.resolve()
+
+
 def apply_motion_project(
     *,
     output_dir: Path,
@@ -265,6 +367,8 @@ def apply_motion_project(
     generate_review_html: bool = True,
     project_name: str = "",
     matte_segment_fn: SegmentFrameFn | None = None,
+    fallback_on_matte_error: bool = False,
+    matte_timeout_sec: float | None = None,
 ) -> MotionApplyResult:
     """Apply motion graphics to a cumulative Kdenlive envelope."""
     configure_clean_cli()
@@ -325,6 +429,8 @@ def apply_motion_project(
     entries: list[AssetEntry] = []
     review_items: list[ReviewItem] = []
     used_ids: set[str] = set()
+    warnings: list[str] = []
+    camera_fx_items: list[dict[str, Any]] = []
 
     for placement, local in resolved:
         uid = _unique_id(placement.asset_id, used_ids)
@@ -394,8 +500,18 @@ def apply_motion_project(
                 )
             )
             suffix = local.suffix.lower()
+            asset_path = local
+            blur_bg = False
             if suffix in _IMAGE_EXTENSIONS:
                 width, height = _image_size(local)
+                if _aspect_diverges(width, height, profile):
+                    asset_path = _prepare_blur_bg_image(
+                        local,
+                        assets_dir / f"{uid}_blur.png",
+                        profile,
+                    )
+                    width, height = _image_size(asset_path)
+                    blur_bg = True
                 kind: Literal["image", "video"] = "image"
                 meta: dict[str, Any] = {
                     "width": width,
@@ -404,6 +520,7 @@ def apply_motion_project(
                         duration, profile
                     ),
                     "corners": corners.model_dump(mode="json"),
+                    "blur_bg": blur_bg,
                 }
                 review_kind: Literal["video", "image"] = "image"
             elif suffix in _VIDEO_EXTENSIONS:
@@ -415,13 +532,29 @@ def apply_motion_project(
                     raise ValueError("invalid_motion_video") from exc
                 if not probe.has_video:
                     raise ValueError("invalid_motion_video")
+                source_in_frame = _frame_at(
+                    max(0.0, float(placement.source_start_sec)),
+                    profile,
+                )
+                if _aspect_diverges(
+                    int(probe.width), int(probe.height), profile
+                ):
+                    asset_path = _prepare_blur_bg_video(
+                        local,
+                        assets_dir / f"{uid}_blur.mkv",
+                        profile=profile,
+                        probe=probe,
+                        start_sec=float(placement.source_start_sec),
+                        duration_sec=duration,
+                    )
+                    probe = probe_media(asset_path)
+                    source_in_frame = 0
+                    blur_bg = True
                 meta = {
                     **_video_entry_meta(probe, profile),
                     "corners": corners.model_dump(mode="json"),
-                    "source_in_frame": _frame_at(
-                        max(0.0, float(placement.source_start_sec)),
-                        profile,
-                    ),
+                    "blur_bg": blur_bg,
+                    "source_in_frame": source_in_frame,
                 }
             else:
                 raise ValueError("invalid_motion_media")
@@ -430,7 +563,7 @@ def apply_motion_project(
                     asset_id=uid,
                     stage="motion",
                     kind=kind,
-                    path=str(local),
+                    path=str(asset_path),
                     start_sec=float(placement.start_sec),
                     end_sec=float(placement.end_sec),
                     duration_sec=duration,
@@ -515,6 +648,30 @@ def apply_motion_project(
                     source_url=_clean_source_url(placement.url),
                 )
             )
+        elif placement.kind == "camera_fx":
+            effect = placement.effect or "zoom_in"
+            if duration < 0.5:
+                warnings.append(f"camera_fx_clip_too_short:{uid}")
+            else:
+                duration_frames = max(
+                    1,
+                    _frame_at(float(placement.end_sec), profile)
+                    - _frame_at(float(placement.start_sec), profile),
+                )
+                camera_fx_items.append(
+                    {
+                        "asset_id": uid,
+                        "start_sec": float(placement.start_sec),
+                        "end_sec": float(placement.end_sec),
+                        "effect": effect,
+                        "keyframes": build_camera_fx_keyframes(
+                            effect,
+                            duration_frames=duration_frames,
+                            width=int(profile.width),
+                            height=int(profile.height),
+                        ),
+                    }
+                )
         else:  # text_behind
             sign_dest = assets_dir / f"{uid}_sign.webm"
             sign_probe = _render_graphic(
@@ -536,15 +693,41 @@ def apply_motion_project(
             )
             if not source_segments:
                 raise ValueError("motion_out_of_bounds")
-            presenter_probe = (
-                render_foreground_alpha_webm_from_segments(
-                    source_video,
-                    source_segments,
-                    presenter_dest,
-                    fps=profile.fps_num,
-                    segment_frame_fn=matte_segment_fn,
+            presenter_probe = None
+            matte_error: Exception | None = None
+            matte_code = ""
+            try:
+                presenter_probe = (
+                    render_foreground_alpha_webm_from_segments(
+                        source_video,
+                        source_segments,
+                        presenter_dest,
+                        fps=profile.fps_num,
+                        segment_frame_fn=matte_segment_fn,
+                        timeout_sec=matte_timeout_sec,
+                    )
                 )
-            )
+            except TimeoutError as exc:
+                if "matte_timeout" not in str(exc):
+                    raise
+                matte_error = exc
+                matte_code = "matte_timeout"
+            except RuntimeError as exc:
+                if "matte_dependency_missing" not in str(exc):
+                    raise
+                matte_error = exc
+                matte_code = "matte_dependency_missing"
+            if matte_error is not None:
+                if (
+                    fallback_on_matte_error
+                    or placement.fallback_on_matte_error
+                ):
+                    warnings.append(
+                        f"text_behind_matte_fallback:{uid}:{matte_code}"
+                    )
+                    presenter_probe = None
+                else:
+                    raise matte_error
             entries.append(
                 AssetEntry(
                     asset_id=uid,
@@ -568,28 +751,29 @@ def apply_motion_project(
                     },
                 )
             )
-            entries.append(
-                AssetEntry(
-                    asset_id=f"{uid}_fg"[:64],
-                    stage="motion",
-                    kind="video",
-                    path=str(presenter_dest.resolve()),
-                    start_sec=float(placement.start_sec),
-                    end_sec=float(placement.end_sec),
-                    duration_sec=duration,
-                    z_hint=30,
-                    provider=placement.provider,
-                    creator=placement.creator,
-                    license=placement.license,
-                    license_version=placement.license_version,
-                    source_url=_clean_source_url(placement.source_url),
-                    approved=placement.approved,
-                    meta={
-                        **_video_entry_meta(presenter_probe, profile),
-                        "text_behind_presenter": True,
-                    },
+            if presenter_probe is not None:
+                entries.append(
+                    AssetEntry(
+                        asset_id=f"{uid}_fg"[:64],
+                        stage="motion",
+                        kind="video",
+                        path=str(presenter_dest.resolve()),
+                        start_sec=float(placement.start_sec),
+                        end_sec=float(placement.end_sec),
+                        duration_sec=duration,
+                        z_hint=30,
+                        provider=placement.provider,
+                        creator=placement.creator,
+                        license=placement.license,
+                        license_version=placement.license_version,
+                        source_url=_clean_source_url(placement.source_url),
+                        approved=placement.approved,
+                        meta={
+                            **_video_entry_meta(presenter_probe, profile),
+                            "text_behind_presenter": True,
+                        },
+                    )
                 )
-            )
             review_items.append(
                 ReviewItem(
                     asset_id=uid,
@@ -599,7 +783,11 @@ def apply_motion_project(
                     end_sec=float(placement.end_sec),
                     spoken_context=placement.text,
                     title=placement.title or placement.text,
-                    note="text_behind sign+presenter",
+                    note=(
+                        "text_behind sign only (matte fallback)"
+                        if presenter_probe is None
+                        else "text_behind sign+presenter"
+                    ),
                     creator=placement.creator,
                     license=placement.license,
                     license_version=placement.license_version,
@@ -625,6 +813,11 @@ def apply_motion_project(
         assets=entries,
         kdenlive_path=str(kdenlive_path.resolve()),
         created_at_utc=datetime.now(UTC).isoformat(),
+        meta=(
+            {"v1_camera_fx": camera_fx_items}
+            if camera_fx_items
+            else {}
+        ),
     )
     manifest_path = output / "manifests" / "motion.json"
     upsert_stage_manifest(
@@ -656,6 +849,7 @@ def apply_motion_project(
         job_state_path=str(job_path.resolve()),
         placement_count=len(parsed),
         approved_count=sum(1 for item in parsed if item.approved),
+        warnings=warnings,
     )
 
 

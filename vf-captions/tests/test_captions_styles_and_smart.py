@@ -36,6 +36,7 @@ from vf_captions.presets import (
 )
 from vf_captions.smart_selector import (
     _candidate_windows,
+    _ends_with_blocked_token,
     _ends_with_dangling_token,
     select_first_seconds_range,
     select_smart_caption_ranges,
@@ -871,3 +872,103 @@ def test_smart_moment_rejects_invalid_bounds() -> None:
             score=1.0,
             unexpected=True,
         )
+
+
+def test_smart_moments_never_end_with_ellipsis() -> None:
+    transcript = _transcript_from_texts(
+        [
+            "Workspace Education...",
+            "continua o assunto aqui agora",
+            "segredo importante revelado hoje",
+            "respira fundo e continua devagar",
+        ],
+        gap_sec=5.0,
+        sentence_sec=3.5,
+        duration_sec=20.0,
+    )
+
+    moments = select_smart_caption_ranges(transcript, max_moments=4)
+
+    assert moments
+    for moment in moments:
+        assert not _ends_with_blocked_token(moment.text)
+        assert not moment.text.rstrip().endswith("...")
+
+
+def test_pop_animation_tags_preserve_active_scale() -> None:
+    transcript = _transcript_from_texts(
+        ["ola mundo novo chegou"],
+        duration_sec=20.0,
+    )
+    chunks = build_caption_chunks(
+        transcript,
+        [{"start_sec": 0.0, "end_sec": 20.0}],
+        preset="editorial_gold",
+    )
+    ass_text = render_ass(chunks)
+
+    assert "\\t(0,70,\\fscx110\\fscy110)" in ass_text
+    assert "\\t(70,170,\\fscx104\\fscy104)" in ass_text
+    assert "{\\fad(50,30)}" in ass_text
+
+
+def test_style_rotation_cycles_body_presets(tmp_path: Path) -> None:
+    transcript = _transcript_from_texts(_LONG_TEXTS)
+    job_path = _pipeline_case(tmp_path, transcript, name="rotation-job")
+
+    result = generate_captions_project(
+        output_dir=tmp_path / "rotation-out",
+        job_state_path=job_path,
+        caption_mode="smart",
+        preset="editorial_gold",
+        smart_hook_preset="opus_punch",
+        smart_max_moments=10,
+        style_rotation=[
+            "editorial_gold",
+            "cyber_neon",
+            "cinema_pill",
+            "mono_terminal",
+            "opus_punch",
+        ],
+    )
+
+    body_presets = {
+        moment.preset
+        for moment in result.selected_moments
+        if not moment.is_hook
+    }
+    assert len(body_presets) >= 3
+    ass_text = Path(result.ass_path).read_text(encoding="utf-8")
+    assert "Style: cyber_neon," in ass_text
+    assert "Style: cinema_pill," in ass_text
+    assert "\\t(0,70," in ass_text
+
+    with pytest.raises(ValueError, match="unknown_caption_preset"):
+        select_smart_caption_ranges(
+            transcript,
+            style_rotation=["nao-existe"],
+        )
+
+
+def test_pipeline_updates_short_kdenlive_in_place(
+    tmp_path: Path,
+) -> None:
+    transcript = _transcript_from_texts(
+        _LONG_TEXTS[:4],
+        duration_sec=20.0,
+    )
+    job_path = _pipeline_case(tmp_path, transcript, name="short_01")
+    renamed_job = job_path.parent / "short_01_job_state.json"
+    job_path.rename(renamed_job)
+
+    result = generate_captions_project(
+        output_dir=job_path.parent,
+        job_state_path=renamed_job,
+        caption_mode="full",
+    )
+
+    assert Path(result.kdenlive_path) == (
+        job_path.parent / "short_01.kdenlive"
+    )
+    assert Path(result.kdenlive_path).is_file()
+    assert not (job_path.parent / "source_final.kdenlive").exists()

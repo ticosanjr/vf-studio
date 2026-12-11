@@ -17,6 +17,7 @@ from .mcp_server import (  # noqa: E402
     motion_health_impl,
     motion_render_graphic_impl,
     motion_render_impl,
+    motion_suggest_camera_fx_impl,
     motion_templates_impl,
 )
 
@@ -39,8 +40,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="vf-motion")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    subparsers.add_parser("health")
+    health_parser = subparsers.add_parser("health")
+    health_parser.add_argument(
+        "--smoke-matte",
+        action="store_true",
+        help="run a local rembg smoke test (never downloads weights)",
+    )
     subparsers.add_parser("templates")
+
+    camera_fx_parser = subparsers.add_parser("suggest-camera-fx")
+    camera_fx_parser.add_argument("--job-state", default="")
+    camera_fx_parser.add_argument("--video", default="")
+    camera_fx_parser.add_argument("--transcript", default="")
+    camera_fx_parser.add_argument("--max-effects", type=int, default=12)
+    camera_fx_parser.add_argument("--min-gap", type=float, default=18.0)
 
     graphic_parser = subparsers.add_parser("render-graphic")
     graphic_parser.add_argument("--output-dir", required=True)
@@ -81,6 +94,11 @@ def main(argv: list[str] | None = None) -> int:
         dest="generate_review_html",
     )
     apply_parser.add_argument("--project-name", default="")
+    apply_parser.add_argument(
+        "--fallback-matte-error",
+        action="store_true",
+        help="text_behind keeps only the sign if matte fails/times out",
+    )
 
     render_parser = subparsers.add_parser("render")
     render_parser.add_argument("kdenlive_path")
@@ -98,7 +116,19 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.command == "health":
-        return _print(motion_health_impl(""))
+        return _print(
+            motion_health_impl("", smoke_matte=args.smoke_matte)
+        )
+    if args.command == "suggest-camera-fx":
+        return _print(
+            motion_suggest_camera_fx_impl(
+                job_state_path=args.job_state,
+                video_path=args.video,
+                transcript_path=args.transcript,
+                max_effects=args.max_effects,
+                min_gap_sec=args.min_gap,
+            )
+        )
     if args.command == "templates":
         return _print(motion_templates_impl())
     if args.command == "render-graphic":
@@ -177,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
                 transcript_path=args.transcript,
                 generate_review_html=args.generate_review_html,
                 project_name=args.project_name,
+                fallback_on_matte_error=args.fallback_matte_error,
             )
         )
     if args.command == "render":

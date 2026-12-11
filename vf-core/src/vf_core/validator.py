@@ -197,6 +197,17 @@ def _audio_summary(
     return "not_applicable", empty
 
 
+def _license_requires_attribution(label: str) -> bool:
+    normalized = " ".join(str(label or "").upper().split()).replace(
+        " ", "-"
+    )
+    return (
+        normalized.startswith("CC-BY")
+        or normalized.startswith("BY-")
+        or normalized == "BY"
+    )
+
+
 def _collect_attributions(
     manifests: list[tuple[str, Path, dict[str, Any]]],
 ) -> tuple[list[dict[str, str]], list[str]]:
@@ -220,10 +231,19 @@ def _collect_attributions(
                 "source_url": str(asset.get("source_url") or ""),
             }
             attributions.append(entry)
-            external = entry["provider"] not in {"", "local"}
-            if external and (
-                not entry["creator"]
-                or entry["license"] in {"", "unknown"}
+            generated_exempt = (
+                stage in {"captions", "motion"}
+                and entry["license"].strip().casefold() == "generated"
+            )
+            provider_exempt = entry["provider"].strip().casefold() in {
+                "local",
+                "generated",
+            }
+            if (
+                _license_requires_attribution(entry["license"])
+                and not entry["creator"]
+                and not provider_exempt
+                and not generated_exempt
             ):
                 incomplete.append(entry["asset_id"] or entry["path"])
     return attributions, incomplete
@@ -254,7 +274,21 @@ def _credits_markdown(
             "|---|---|---|---|---|---|---|",
         ]
     )
+    seen_credits: set[tuple[str, str, str]] = set()
     for entry in attributions:
+        resolved_key = (
+            str(Path(entry["path"]).expanduser().resolve())
+            if entry["path"]
+            else ""
+        )
+        credit_key = (
+            resolved_key,
+            entry["license"],
+            entry["creator"],
+        )
+        if credit_key in seen_credits:
+            continue
+        seen_credits.add(credit_key)
         filename = Path(entry["path"]).name or entry["path"]
         source = entry["source_url"]
         source_cell = (
@@ -367,6 +401,7 @@ def validate_final_project(
         else {}
     )
     audio_manifest_declared = "audio" in manifest_map
+    referenced_mp4: set[Path] = set()
     for stage, raw_path in manifest_map.items():
         manifest_path = _resolve(raw_path, [job_path.parent])
         checked += 1
@@ -387,6 +422,9 @@ def validate_final_project(
             [job_path.parent, kdenlive.parent],
         ):
             checked += 1
+            for candidate in candidates:
+                if candidate.suffix.lower() == ".mp4":
+                    referenced_mp4.add(candidate.resolve())
             if not any(candidate.is_file() for candidate in candidates):
                 missing.append(raw_ref)
     files_ok = not missing
@@ -408,6 +446,17 @@ def validate_final_project(
                 source_resolved is not None
                 and candidate.resolve() == source_resolved
             ):
+                continue
+            if candidate.resolve() in referenced_mp4:
+                continue
+            try:
+                rel_parts = candidate.relative_to(out_dir).parts
+            except ValueError:
+                rel_parts = ()
+            if rel_parts[:1] == ("broll_pool",) or rel_parts[:2] in {
+                ("assets", "broll"),
+                ("assets", "motion"),
+            }:
                 continue
             try:
                 mp4_files.append(

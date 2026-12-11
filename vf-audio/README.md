@@ -1,4 +1,4 @@
-# vf-audio v1.2.0
+# vf-audio v1.3.0
 
 Música e SFX free, ganho de diálogo `-16 LUFS`, ducking e compilação
 Kdenlive-first (`2b`, sem MP4 intermediário) para o VF Studio.

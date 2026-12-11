@@ -412,7 +412,7 @@ def test_cli_health_and_check_transcript(
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.1.0"
+    assert health_payload["version"] == "1.2.0"
     assert health_payload["ffmpeg"]
     assert "melt_path" in health_payload
     assert "melt_ok" in health_payload

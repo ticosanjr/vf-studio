@@ -31,7 +31,12 @@ from vf_core.kdenlive import (
     KdenliveProfile,
     KdenliveTrackSpec,
 )
-from vf_core.validator import validate_final_project
+from vf_core.review import build_review_html
+from vf_core.validator import (
+    _collect_attributions,
+    _credits_markdown,
+    validate_final_project,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -573,9 +578,172 @@ def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
 
 
 def test_public_phase5_api() -> None:
-    assert vf_core.__version__ == "1.1.0"
+    assert vf_core.__version__ == "1.2.0"
     assert callable(vf_core.configure_clean_cli)
     assert callable(vf_core.map_edited_window_to_source)
     assert callable(vf_core.canonical_final_kdenlive_path)
     assert callable(vf_core.stage_kdenlive_path)
     assert callable(vf_core.validate_final_project)
+
+
+def test_task_progress_and_timeout(tmp_path: Path) -> None:
+    assert vf_core.compute_task_timeout(0) == 30.0
+    assert vf_core.compute_task_timeout(100) == 130.0
+    assert vf_core.compute_task_timeout(9999) == 300.0
+    assert vf_core.compute_task_timeout(-5) == 30.0
+
+    progress = vf_core.TaskProgress(tmp_path, "render", 10)
+    progress.update(4, "metade")
+    payload = json.loads(
+        (tmp_path / "progress.json").read_text(encoding="utf-8")
+    )
+    assert payload["stage"] == "render"
+    assert payload["current"] == 4
+    assert payload["total"] == 10
+    assert payload["percent"] == 40.0
+    assert payload["message"] == "metade"
+    assert "updated_at_utc" in payload
+    assert payload["elapsed_sec"] >= 0
+
+    progress.done()
+    done_payload = json.loads(
+        (tmp_path / "progress.json").read_text(encoding="utf-8")
+    )
+    assert done_payload["current"] == 10
+    assert done_payload["percent"] == 100.0
+
+
+def test_validator_exempts_pool_mp4s(tmp_path: Path) -> None:
+    kdenlive, job_path, out_dir = _project(tmp_path)
+    pool_dir = out_dir / "broll_pool"
+    pool_dir.mkdir(parents=True)
+    (pool_dir / "pool.mp4").write_bytes(b"pool")
+    motion_assets = out_dir / "assets" / "motion"
+    motion_assets.mkdir(parents=True)
+    (motion_assets / "clip.mp4").write_bytes(b"motion")
+
+    result = validate_final_project(kdenlive, job_path)
+
+    assert result["ok"] is True, result["errors"]
+    assert result["mp4_count"] == 0
+
+
+def test_attribution_required_only_for_by_licenses() -> None:
+    def manifest_with(asset: dict[str, object]) -> list:
+        return [
+            (
+                "broll",
+                Path("/tmp/manifests/broll.json"),
+                {"assets": [asset]},
+            )
+        ]
+
+    _entries, incomplete = _collect_attributions(
+        manifest_with(
+            {
+                "asset_id": "by_missing",
+                "path": "/tmp/a.mp4",
+                "creator": "",
+                "license": "CC-BY",
+                "provider": "openverse",
+            }
+        )
+    )
+    assert incomplete == ["by_missing"]
+
+    _entries, incomplete_local = _collect_attributions(
+        manifest_with(
+            {
+                "asset_id": "local_by",
+                "path": "/tmp/a.mp4",
+                "creator": "",
+                "license": "CC-BY",
+                "provider": "local",
+            }
+        )
+    )
+    assert incomplete_local == []
+
+    _entries, incomplete_cc0 = _collect_attributions(
+        manifest_with(
+            {
+                "asset_id": "cc0_asset",
+                "path": "/tmp/a.mp4",
+                "creator": "",
+                "license": "CC0",
+                "provider": "openverse",
+            }
+        )
+    )
+    assert incomplete_cc0 == []
+
+
+def test_credits_dedupes_identical_lines() -> None:
+    entry = {
+        "asset_id": "one",
+        "stage": "broll",
+        "path": "/tmp/shared.mp4",
+        "creator": "Ada Lovelace",
+        "license": "CC-BY",
+        "license_version": "4.0",
+        "provider": "openverse",
+        "source_url": "https://example.test/shared",
+    }
+    markdown = _credits_markdown(
+        [entry, {**entry, "asset_id": "two"}],
+        "video_final.kdenlive",
+    )
+
+    data_lines = [
+        line for line in markdown.splitlines() if line.startswith("| `")
+    ]
+    assert len(data_lines) == 1
+
+
+def test_review_html_drag_drop_and_overrides(tmp_path: Path) -> None:
+    media_a = tmp_path / "a.png"
+    media_a.write_bytes(b"png-a")
+    media_b = tmp_path / "b.png"
+    media_b.write_bytes(b"png-b")
+    items = [
+        ReviewItem(
+            asset_id="asset_a",
+            kind="image",
+            local_path=str(media_a),
+            start_sec=1.0,
+            end_sec=3.0,
+            spoken_context="frase falada do slot A",
+            title="Asset A",
+            creator="Ada Lovelace",
+            license="CC-BY",
+            license_version="4.0",
+            provider="openverse",
+            source_url="https://example.test/a",
+            motion="zoom_in",
+            slot_index=3,
+        ),
+        ReviewItem(
+            asset_id="asset_b",
+            kind="image",
+            local_path=str(media_b),
+            start_sec=5.0,
+            end_sec=7.0,
+            spoken_context="frase falada do slot B",
+            title="Asset B",
+            motion="pan_left",
+        ),
+    ]
+
+    output = build_review_html(tmp_path, items)
+    text = output.read_text(encoding="utf-8")
+
+    assert 'draggable="true"' in text
+    assert 'data-slot-index="3"' in text
+    assert 'data-start-sec="1.0"' in text
+    assert "frase falada do slot A" in text
+    assert "Baixar review_overrides.json" in text
+    assert "Copiar JSON" in text
+    assert "dragstart" in text and "dragover" in text and "drop" in text
+    assert "review_overrides.json" in text
+    assert "motion-select" in text
+    assert "00:01" in text and "00:03" in text

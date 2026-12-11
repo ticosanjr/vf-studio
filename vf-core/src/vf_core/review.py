@@ -83,7 +83,7 @@ def build_review_html(
     base = Path(project_dir).resolve()
     validated = _validated_items(base, items)
     cards: list[str] = []
-    for item, local_path in validated:
+    for slot_position, (item, local_path) in enumerate(validated):
         clock = (
             f"[{_format_clock(item.start_sec)}–"
             f"{_format_clock(item.end_sec)}]"
@@ -112,16 +112,56 @@ def build_review_html(
                 f"{html.escape(item.source_url)}</a></p>"
             )
         asset_id = html.escape(item.asset_id, quote=True)
+        slot_index = (
+            item.slot_index if item.slot_index >= 0 else slot_position
+        )
+        timecode = (
+            f"{_format_clock(item.start_sec)} \u2192 "
+            f"{_format_clock(item.end_sec)}"
+        )
+        motion_badge = (
+            f'<span class="motion-badge">{html.escape(item.motion)}</span>'
+            if item.motion
+            else ""
+        )
+        motion_options = ""
+        for motion_value in (
+            "zoom_in",
+            "zoom_out",
+            "pan_left",
+            "pan_right",
+            "static",
+        ):
+            selected = (
+                " selected"
+                if (item.motion or "zoom_in") == motion_value
+                else ""
+            )
+            motion_options += (
+                f'<option value="{motion_value}"{selected}>'
+                f"{motion_value}</option>"
+            )
+        motion_select = (
+            '<select class="motion-select" '
+            f'data-asset-id="{asset_id}">{motion_options}</select>'
+        )
         cards.append(
             '<article class="item" '
-            f'data-asset-id="{asset_id}">'
-            f"{_asset_markup(item, local_path, base)}"
-            f'<div class="badge">{clock}</div>'
+            f'data-asset-id="{asset_id}" '
+            f'data-start-sec="{item.start_sec}" '
+            f'data-end-sec="{item.end_sec}" '
+            f'data-slot-index="{slot_index}" '
+            'draggable="true">'
+            f'<div class="asset-media" data-media-owner="{asset_id}">'
+            f"{_asset_markup(item, local_path, base)}</div>"
+            f'<div class="badge">{clock} '
+            f'<span class="timecode">{timecode}</span> {motion_badge}</div>'
             f"<h2>{html.escape(item.title or item.asset_id)}</h2>"
             f"{context}"
             f'<p class="meta">{html.escape(metadata)}</p>'
             f"{source_link}"
             f'<p class="note">{html.escape(item.note)}</p>'
+            f"{motion_select}"
             '<div class="actions">'
             f'<button type="button" data-decision="approve" '
             f'data-asset-id="{asset_id}">Aprovar</button>'
@@ -162,12 +202,21 @@ button {{ border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; }}
 .item.rejected {{ outline: 3px solid #dc2626; }}
 #copy-decisions {{ background: #1c1917; color: white; }}
 #decision-fallback {{ width: 100%; min-height: 100px; margin-top: 12px; }}
+.context {{ background: #fef9c3; border-radius: 6px; padding: 6px 8px; }}
+.timecode {{ font-variant-numeric: tabular-nums; font-weight: 700; }}
+.motion-badge {{ background: #dbeafe; color: #1d4ed8; border-radius: 999px;
+  padding: 1px 8px; font-size: 12px; }}
+.motion-select {{ margin-top: 8px; padding: 4px 6px; }}
+.item[draggable="true"] {{ cursor: grab; }}
+.item.drag-over {{ outline: 3px dashed #2563eb; }}
 </style>
 </head>
 <body>
 <header>
 <h1>{html.escape(title)}</h1>
 <button id="copy-decisions" type="button">Copiar Decisões (JSON)</button>
+<button id="download-overrides" type="button">Baixar review_overrides.json</button>
+<button id="copy-overrides" type="button">Copiar JSON</button>
 <textarea id="decision-fallback" hidden></textarea>
 </header>
 <main>
@@ -191,6 +240,81 @@ document.querySelectorAll('[data-decision]').forEach((button) => {{
       ? 'approved' : 'rejected';
     setDecision(button.dataset.assetId, decision);
   }});
+}});
+function collectOverrides() {{
+  const items = [];
+  document.querySelectorAll('.item').forEach((card) => {{
+    const media = card.querySelector('.asset-media');
+    const select = card.querySelector('.motion-select');
+    items.push({{
+      asset_id: media ? media.dataset.mediaOwner : card.dataset.assetId,
+      slot_index: parseInt(card.dataset.slotIndex, 10),
+      start_sec: parseFloat(card.dataset.startSec),
+      end_sec: parseFloat(card.dataset.endSec),
+      approved: !card.classList.contains('rejected'),
+      motion: select ? select.value : '',
+    }});
+  }});
+  return {{ schema_version: 1, items: items }};
+}}
+function swapCardMedia(sourceCard, targetCard) {{
+  const sourceMedia = sourceCard.querySelector('.asset-media');
+  const targetMedia = targetCard.querySelector('.asset-media');
+  if (!sourceMedia || !targetMedia || sourceMedia === targetMedia) {{
+    return;
+  }}
+  const sourceHtml = sourceMedia.innerHTML;
+  const sourceOwner = sourceMedia.dataset.mediaOwner;
+  sourceMedia.innerHTML = targetMedia.innerHTML;
+  sourceMedia.dataset.mediaOwner = targetMedia.dataset.mediaOwner;
+  targetMedia.innerHTML = sourceHtml;
+  targetMedia.dataset.mediaOwner = sourceOwner;
+}}
+document.querySelectorAll('.item[draggable="true"]').forEach((card) => {{
+  card.addEventListener('dragstart', (event) => {{
+    event.dataTransfer.setData('text/plain', card.dataset.assetId);
+    event.dataTransfer.effectAllowed = 'move';
+  }});
+  card.addEventListener('dragover', (event) => {{
+    event.preventDefault();
+    card.classList.add('drag-over');
+  }});
+  card.addEventListener('dragleave', () => {{
+    card.classList.remove('drag-over');
+  }});
+  card.addEventListener('drop', (event) => {{
+    event.preventDefault();
+    card.classList.remove('drag-over');
+    const dragged = document.querySelector(
+      '.item[data-asset-id="' + event.dataTransfer.getData('text/plain') + '"]'
+    );
+    if (dragged && dragged !== card) {{
+      swapCardMedia(dragged, card);
+    }}
+  }});
+}});
+document.getElementById('download-overrides').addEventListener('click', () => {{
+  const blob = new Blob(
+    [JSON.stringify(collectOverrides(), null, 2)],
+    {{ type: 'application/json' }}
+  );
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = 'review_overrides.json';
+  link.click();
+  URL.revokeObjectURL(link.href);
+}});
+document.getElementById('copy-overrides').addEventListener('click', async () => {{
+  const payload = JSON.stringify(collectOverrides(), null, 2);
+  try {{
+    await navigator.clipboard.writeText(payload);
+  }} catch (error) {{
+    const fallback = document.getElementById('decision-fallback');
+    fallback.value = payload;
+    fallback.hidden = false;
+    fallback.focus();
+    fallback.select();
+  }}
 }});
 document.getElementById('copy-decisions').addEventListener('click', async () => {{
   const payload = JSON.stringify(decisions, null, 2);

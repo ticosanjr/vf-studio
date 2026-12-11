@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 import time
@@ -24,7 +25,9 @@ USER_AGENT = (
     "VFStudio/2.0 (https://github.com/ticosanjr/vf-studio; "
     "contact@bernardes.ai) httpx"
 )
-ARCHIVE_MAX_VIDEO_BYTES = 60 * 1024 * 1024
+MAX_VIDEO_BYTES = 40 * 1024 * 1024
+MAX_VIDEO_DURATION_SEC = 180.0
+ARCHIVE_MAX_VIDEO_BYTES = MAX_VIDEO_BYTES
 HTTP_TIMEOUT_SEC = 20.0
 MIN_LONG_SIDE = 640
 SearchKind = Literal["any", "video", "image"]
@@ -90,11 +93,18 @@ def _request_with_retry(
     params: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
     retry_delays: Sequence[float] | None = None,
+    timeout: float | None = None,
 ) -> httpx.Response:
     delays = list(RETRY_DELAYS if retry_delays is None else retry_delays)
     while True:
         try:
-            response = client.get(url, params=params, headers=headers)
+            request_kwargs: dict[str, Any] = {
+                "params": params,
+                "headers": headers,
+            }
+            if timeout is not None:
+                request_kwargs["timeout"] = timeout
+            response = client.get(url, **request_kwargs)
         except httpx.TimeoutException:
             if not delays:
                 raise
@@ -468,6 +478,7 @@ def _wikimedia_candidates(
                 creator=_clean_creator(
                     (metadata.get("Artist") or {}).get("value")
                     or (metadata.get("Credit") or {}).get("value")
+                    or (metadata.get("Attribution") or {}).get("value")
                 ),
                 license=license_label,
                 license_version=license_version,
@@ -775,6 +786,41 @@ def _candidate_filename(candidate: BrollCandidate) -> str:
     return f"{stem}{_video_suffix(candidate.download_url)}"
 
 
+def _download_with_limit(
+    client: httpx.Client,
+    url: str,
+    dest_tmp: Path,
+    *,
+    is_video: bool,
+) -> int:
+    if is_video:
+        try:
+            head = client.head(url, timeout=60.0)
+        except httpx.HTTPError:
+            head = None
+        if head is not None and head.status_code < 400:
+            length_header = head.headers.get("content-length")
+            if length_header is not None:
+                try:
+                    declared = int(length_header)
+                except ValueError:
+                    declared = 0
+                if declared > MAX_VIDEO_BYTES:
+                    raise ValueError("broll_video_too_large")
+    total = 0
+    with client.stream("GET", url, timeout=60.0) as response:
+        response.raise_for_status()
+        with dest_tmp.open("wb") as handle:
+            for chunk in response.iter_bytes():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if is_video and total > MAX_VIDEO_BYTES:
+                    raise ValueError("broll_video_too_large")
+                handle.write(chunk)
+    return total
+
+
 def _validated_candidate(
     candidate: BrollCandidate,
     destination_dir: Path,
@@ -813,9 +859,12 @@ def _validated_candidate(
         f"{destination.name}.tmp.{uuid4().hex}"
     )
     try:
-        response = _request_with_retry(client, candidate.download_url)
-        response.raise_for_status()
-        temporary.write_bytes(response.content)
+        _download_with_limit(
+            client,
+            candidate.download_url,
+            temporary,
+            is_video=candidate.kind == "video",
+        )
         if candidate.kind == "image":
             width, height = _validate_image_file(
                 temporary,
@@ -841,6 +890,8 @@ def _validated_candidate(
                 temporary,
                 min_long_side,
             )
+            if duration > MAX_VIDEO_DURATION_SEC:
+                raise ValueError("broll_video_too_long")
             if not _orientation_matches(width, height, orientation):
                 raise ValueError("asset_orientation_mismatch")
             temporary.replace(destination)
@@ -891,6 +942,52 @@ def _provider_order(
 
 
 
+def _persist_catalog(
+    output_dir: Path,
+    candidates: Sequence[BrollCandidate],
+) -> None:
+    catalog_path = Path(output_dir) / "broll_catalog.json"
+    catalog: dict[str, Any] = {}
+    if catalog_path.is_file():
+        try:
+            existing = json.loads(
+                catalog_path.read_text(encoding="utf-8-sig")
+            )
+        except (OSError, ValueError):
+            existing = None
+        if isinstance(existing, dict):
+            catalog = existing
+    for candidate in candidates:
+        if not candidate.local_path:
+            continue
+        catalog[candidate.candidate_id] = {
+            "local_path": candidate.local_path,
+            "kind": candidate.kind,
+            "title": candidate.title,
+            "creator": candidate.creator,
+            "license": candidate.license,
+            "license_version": candidate.license_version,
+            "source_url": candidate.source_url,
+            "width": candidate.width,
+            "height": candidate.height,
+            "duration_sec": candidate.duration_sec,
+        }
+    if not catalog:
+        return
+    catalog_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = catalog_path.with_name(
+        f".{catalog_path.name}.tmp.{uuid4().hex}"
+    )
+    try:
+        temporary.write_text(
+            json.dumps(catalog, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        temporary.replace(catalog_path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def search_broll(
     query: str,
     output_dir: Path,
@@ -932,7 +1029,7 @@ def search_broll(
             if provider == "local" and not local_media_dir:
                 continue
             remaining = limit - len(results)
-            fetch_limit = min(50, max(remaining * 4, 12))
+            fetch_limit = min(50, max(remaining * 6, 12))
             try:
                 if provider == "local":
                     candidates = _local_candidates(
@@ -994,6 +1091,17 @@ def search_broll(
                     f"{provider}: {type(exc).__name__}: {exc}"
                 )
                 continue
+            if current_kind == "video":
+                kept_videos: list[BrollCandidate] = []
+                for candidate in candidates:
+                    if candidate.duration_sec > MAX_VIDEO_DURATION_SEC:
+                        warnings.append(
+                            f"{provider}: broll_video_too_long "
+                            f"dropped {candidate.candidate_id}"
+                        )
+                        continue
+                    kept_videos.append(candidate)
+                candidates = kept_videos
             if provider != "local":
                 candidates = [
                     candidate.model_copy(
@@ -1021,6 +1129,12 @@ def search_broll(
                     candidates = sorted(
                         relevant,
                         key=lambda item: -item.relevance_score,
+                    )
+                if current_kind == "image":
+                    candidates = sorted(
+                        candidates,
+                        key=lambda item: item.width >= 1600,
+                        reverse=True,
                     )
             for candidate in candidates:
                 if len(results) >= limit:
@@ -1061,4 +1175,5 @@ def search_broll(
                     results[index] = results[index].model_copy(
                         update={"query": query}
                     )
+    _persist_catalog(output, results)
     return results, warnings

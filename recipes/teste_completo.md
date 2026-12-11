@@ -31,9 +31,14 @@ Ao adicionar um MCP futuro ao `mcp_registry.json`, some a etapa dele aqui.
 `cut_health(probe_aligner=True)` → `cut_analyze` (com auto-glossário
 `sample_only=True` se o usuário não passou glossário; confira
 `post_glossary_candidates` e, havendo termos novos, repita com
-`glossary=[...]`) → `cut_transcript` (ler 100%) → `cut_plan`
-(resolver gates + `verify_audio=True` até `verify_passed == true` e
-`export_blocked == false`) → `cut_export(targets=["kdenlive"],
+`glossary=[...]` — se `post_glossary_candidates == []`, **não repita o
+ASR**) → `cut_transcript` paginado: repita com
+`offset=next_offset` até `read_progress.complete == true` →
+`cut_plan` (resolver gates + `verify_audio=True` até
+`verify_passed == true` e `export_blocked == false`; para ajustar um
+plano existente use `update_mode="merge"` sempre acompanhado de
+`add_trim_clips=[...]` e/ou `add_discard_clip_ids=[...]` — merge sem
+`add_*` falha fechado) → `cut_export(targets=["kdenlive"],
 output_dir="teste_completo_out")` (grava o cumulativo em
 `stages/<stem>_cut.kdenlive` e `<stem>_final.kdenlive`).
 
@@ -41,22 +46,26 @@ Confira a criação de `*_job_state.json`, `*_base_timeline.json` e
 `*_edited_transcript.json`, e `0` arquivos `.mp4` gerados nesta etapa.
 Guarde o `job_state_path` retornado: ele alimenta todas as etapas seguintes.
 
-## Etapa 2 — `vf-captions` (smart captions v1.2)
+## Etapa 2 — `vf-captions` (smart captions v1.3)
 
 `captions_health` → `captions_presets` → `captions_suggest_smart` →
 `captions_generate` usando `job_state_path` da Etapa 1,
 `caption_mode="smart"`, `smart_max_moments=0` (auto-escala 12–22% em
 vídeos longos), `smart_hook_preset="opus_punch"`,
-`preset="editorial_gold"`, `highlight_mode="active_word"`,
-`tail_linger_sec=0.22`, `min_last_word_sec=0.22`, `align_words="auto"`
+`style_rotation=["editorial_gold", "cyber_neon", "cinema_pill", "mono_terminal", "opus_punch"]`
+(os 5 estilos alternam ciclicamente nos momentos do corpo; o gancho
+mantém o preset do hook), `preset="editorial_gold"` (base),
+`highlight_mode="active_word"`, `tail_linger_sec=0.22`,
+`min_last_word_sec=0.22`, `align_words="auto"`
 (reusa `aligned_words.json` do `vf-cut` quando presente) e
 `text_corrections` se necessário (ex.: `{"team minis": "Gemini"}`).
 
 Confira `selected_moments` (gancho `is_hook` nos primeiros 30 s, nenhum
 terminando em conector suspenso), `range_presets`, o status do
 alinhamento (`alignment_applied`/`alignment_reason`/
-`reused_cut_alignments`) e ausência de `.mp4`. Sem `project_name`, grava
-`stages/<stem>_captions.kdenlive` + `<stem>_final.kdenlive`.
+`reused_cut_alignments`/`reuse_reason`) e ausência de `.mp4`. Sem
+`project_name`, grava `stages/<stem>_captions.kdenlive` +
+`<stem>_final.kdenlive`.
 
 ## Etapa 3 — `vf-broll` (B-roll denso + Ken Burns + `review.html`)
 
@@ -64,23 +73,35 @@ alinhamento (`alignment_applied`/`alignment_reason`/
 → `broll_search` buscando em cascata pelo menos o suficiente para aplicar
 **pelo menos 1 vídeo e 1 imagem para cada 45 segundos** do vídeo editado
 (queries em inglês, relevância por título e variedade de `zoom_in`,
-`zoom_out`, `pan_left`, `pan_right` com cover-crop full-frame) →
-`broll_apply` com o `job_state_path` atualizado,
-`fade_in_sec=0.20`, `fade_out_sec=0.20` e `generate_review_html=True`.
+`zoom_out`, `pan_left`, `pan_right` com cover-crop full-frame; mídia que
+não preenche 16:9 usa `fit_mode="blur_bg"` no item — ou
+`default_fit_mode` no apply — em vez de distorcer) → `broll_apply` com o
+`job_state_path` atualizado e `generate_review_html=True`, enviando cada
+item por `candidate_id` (o do `broll_catalog.json` da busca; título,
+licença e créditos são herdados do catálogo) e com
+`fade_in_sec`/`fade_out_sec` **dentro de cada item**, nunca como
+argumentos do apply. Limites duros da busca: vídeo `<= 40 MB` e
+`<= 180 s` (pré-corte `.mkv` na aplicação).
 
 Confira o `review.html`, a contagem vídeo+imagem por janela de 45 s
 (meta `1+1 / 45 s`), avisos `broll_image_upscaled` quando houver, e
-`0` `.mp4` gerados.
+`0` `.mp4` gerados. Se o usuário rearranjar a revisão interativa
+(Drag & Drop), reaplique passando
+`overrides_path` = `review_overrides.json` exportado.
 
 ## Etapa 4 — `vf-audio` (A1 `-16 LUFS` + A2 ducking + A3 SFX)
 
-`audio_health` → `audio_suggest_cues(max_sfx=4)` → `audio_search`
-buscando `1` trilha `kind="music"` com `allow_vocals=False` (sem voz) e
-`>= 3` efeitos `kind="sfx"` (cascata free/keyless/local, zero síntese
-procedural) → `audio_apply` com o `job_state_path` atualizado,
-`dialogue_mode="auto"`, `normalize_dialogue=True`,
-`dialogue_target_lufs=-16.0`, `loop=True`, `base_gain_db=-18.0`,
-`duck_gain_db=-30.0` e `generate_review_html=True`.
+`audio_health` → `audio_suggest_cues(max_sfx=4)` (SFX distribuídos
+uniformemente pela timeline) → `audio_search` buscando `1` trilha
+`kind="music"` com `allow_vocals=False` (sem voz) e `>= 3` efeitos
+`kind="sfx"` sem voz falada (bloqueio anti-pronúncia da cascata
+free/keyless/local, zero síntese procedural) → `audio_apply` com o
+`job_state_path` atualizado, `dialogue_mode="auto"`,
+`normalize_dialogue=True`, `dialogue_target_lufs=-16.0` e
+`generate_review_html=True`, referenciando música e SFX por
+`candidate_id` do `audio_catalog.json`. Os ganhos e o loop da cama vão
+**dentro do item de música** (`loop`, `base_gain_db` e `duck_gain_db`
+de cada item), nunca como argumentos do apply.
 
 Confira o `review_audio.html`, o `dialogue_mode_used` (track_gain ou
 normalized_wav com `dialogue_a1_norm.wav`), `true_peak_dbtp`/
@@ -89,12 +110,17 @@ normalized_wav com `dialogue_a1_norm.wav`), `true_peak_dbtp`/
 
 ## Etapa 5 — `vf-motion` (compilação final unificada do vídeo longo)
 
-`motion_health` → `motion_render_graphic` (pelo menos 1 gráfico
+`motion_health` (confira `matte_ok`/`matte_health`) →
+`motion_suggest_camera_fx` (sugestões de câmera sincronizadas à fala,
+desviando de B-roll) → `motion_render_graphic` (pelo menos 1 gráfico
 `kpi_counter` ou `bar_chart` + 1 `lower_third`) → `motion_apply` sem
 `project_name` (default) e `generate_review_html=True`, incluindo
-`>= 1` gráfico Web Animation em `V3`, `1` efeito `perspective_25d` e (se
-`[matte]` disponível) `1` efeito `text_behind` sincronizado pelos
-segmentos-fonte da decupagem.
+`camera_fx` na V1 (efeitos `zoom_in`, `zoom_out`, `punch_in`,
+`punch_out`, `drift_pan` combinados a partir das sugestões),
+`>= 1` gráfico Web Animation em `V3`, `1` efeito `perspective_25d` e
+(se `[matte]` disponível) `1` efeito `text_behind` sincronizado pelos
+segmentos-fonte da decupagem, com `fallback_on_matte_error=True` para
+o letreiro nunca travar o fluxo.
 
 Isto atualiza **1 único arquivo `.kdenlive` final**
 (`teste_completo_out/<stem>_final.kdenlive`, estágios em
@@ -111,32 +137,46 @@ ganchos distintos** (sem terminar em conector suspenso) e chame
 
 - `short_01/short_01.kdenlive` com `layout="full_face"`;
 - `short_02/short_02.kdenlive` com `layout="split_screen"` usando um
-  B-roll da Etapa 3 em `bottom_media_path`;
-- `short_03/short_03.kdenlive` com `layout="split_screen"` ou
-  `layout="full_face"`.
+  B-roll da Etapa 3 em `bottom_media_path` (`bottom_fit_mode="cover"`,
+  metade inferior 100% preenchida com `avfilter.crop`);
+- `short_03/short_03.kdenlive` com `layout="split_screen"` e
+  `bottom_fit_mode="blur_bg"` (mídia inferior não-16:9 composta sobre
+  fundo desfocado); sem mídia inferior adequada, `layout="full_face"`.
+
+Confira `tracking_method`/`warnings` de cada Short
+(`face_tracking_fallback_centered` quando o rastreio cai no centro;
+`speaker_x_hint` força `manual_hint`).
 
 Para cada Short, rode `captions_generate(..., caption_mode="full",
-preset="opus_punch", align_words="auto")` sobre o `job_state_path` daquele
-Short, atualizando cada `short_0X.kdenlive` com legendas 9:16.
+preset="opus_punch", align_words="auto")` sobre o `job_state_path`
+daquele Short, atualizando cada `short_0X.kdenlive` **no lugar**
+(in-place, sem criar `<stem>_final.kdenlive` novo) com legendas 9:16.
 
 Se o vídeo for curto demais (< 90 s) para 3 janelas sem sobreposição,
 gere quantas couberem e avise explicitamente quais faltaram.
 
-## Etapa 7 — Validação final (`vf-core validate-project`)
+## Etapa 7 — Validação final (`vf-core validate-project` + QA visual)
 
-`vf-core validate-project teste_completo_out/<stem>_final.kdenlive
---job-state <job_state_path_updated>` (obrigatória) → confira
-`ok == true` no relatório e a geração de
+Via CLI do `vf-core`, sem depender do binário no `PATH`:
+
+```bash
+uv run --project <raiz>/vf-core vf-core validate-project teste_completo_out/<stem>_final.kdenlive --job-state <job_state_path>
+uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/<stem>_final.kdenlive --output-dir teste_completo_out
+```
+
+Confira `ok == true` no relatório de validação, a geração de
 `final_validation_report.json` e **`CREDITS.md`** (tabela de
-atribuições pronta para a descrição) na saída.
+atribuições pronta para a descrição), além das imagens da contact
+sheet de QA visual.
 
 ## Etapa 8 — Relatório final (zero `.mp4` automático)
 
 Entregue um resumo estruturado contendo:
 
 - caminho do `.kdenlive` longo unificado (`<stem>_final.kdenlive`),
-  contendo V1/A1 (cortes), V2/V3/V4 (B-roll + motion), `.ass` smart
-  alinhado, A1/A2/A3 de áudio, e os intermediários em `stages/`;
+  contendo V1 com `camera_fx`/A1 (cortes), V2/V3/V4 (B-roll + motion),
+  `.ass` smart alinhado, A1/A2/A3 de áudio, e os intermediários em
+  `stages/`;
 - caminhos dos 3 projetos de Shorts (`short_01`, `short_02`, `short_03`);
 - caminhos de `review.html`, `review_audio.html` e `review_motion.html`;
 - caminhos de `final_validation_report.json` e `CREDITS.md`;
@@ -144,7 +184,8 @@ Entregue um resumo estruturado contendo:
 - estatísticas: vídeos/imagens de B-roll aplicados vs. meta `1+1 / 45 s`,
   status do alinhamento CTC (`alignment_applied`/`alignment_reason`/
   `reused_cut_alignments`), modo de normalização da A1
-  (`dialogue_mode_used`/`target_reached`);
+  (`dialogue_mode_used`/`target_reached`), efeitos `camera_fx` na V1 e
+  `tracking_method` de cada Short;
 - pergunta única final oferecendo renderização opt-in via
   `motion_render` (`melt.exe`) apenas se o usuário pedir.
 

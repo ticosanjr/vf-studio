@@ -72,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     suggest_parser.add_argument("--hook-window", type=float, default=30.0)
     suggest_parser.add_argument("--max-moments", type=int, default=0)
     suggest_parser.add_argument("--max-coverage", type=float, default=0.28)
+    suggest_parser.add_argument("--style-rotation", default="")
     suggest_parser.add_argument("--min-gap", type=float, default=18.0)
     suggest_parser.add_argument(
         "--hook-preset",
@@ -156,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         default=True,
     )
     generate_parser.add_argument("--project-name", default="")
+    generate_parser.add_argument("--style-rotation", default="")
     generate_parser.add_argument(
         "--text-corrections",
         default="",
@@ -198,6 +200,12 @@ def main(argv: list[str] | None = None) -> int:
                 min_gap_sec=args.min_gap,
                 hook_preset=args.hook_preset,
                 body_preset=args.body_preset,
+                style_rotation=[
+                    item.strip()
+                    for item in args.style_rotation.split(",")
+                    if item.strip()
+                ]
+                or None,
             )
         )
     if args.command == "generate":
@@ -259,6 +267,12 @@ def main(argv: list[str] | None = None) -> int:
                 allow_fallback_asr=args.allow_fallback_asr,
                 project_name=args.project_name,
                 text_corrections=text_corrections,
+                style_rotation=[
+                    item.strip()
+                    for item in args.style_rotation.split(",")
+                    if item.strip()
+                ]
+                or None,
             )
         )
     if args.command == "render":

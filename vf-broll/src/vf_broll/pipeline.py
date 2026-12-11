@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps, UnidentifiedImageError
 from vf_core.contracts import (
     AssetEntry,
+    EditedTranscript,
     JobState,
     ReviewItem,
     StageManifest,
@@ -28,7 +30,12 @@ from vf_core.envelope import (
     stage_kdenlive_path,
     upsert_stage_manifest,
 )
-from vf_core.ffmpeg import probe_media
+from vf_core.ffmpeg import (
+    CoreMediaError,
+    find_ffmpeg,
+    probe_media,
+    run_ffmpeg_safe,
+)
 from vf_core.kdenlive import KdenliveProfile
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.review import build_review_html
@@ -106,11 +113,11 @@ def _standalone_job(
     output_dir: Path,
     video_path: Path,
     transcript_path: Path | None,
-) -> tuple[JobState, Path]:
+) -> tuple[JobState, Path, EditedTranscript]:
     base = base_timeline_from_video(video_path)
     base_path = output_dir / "base_timeline.json"
     write_json_atomic(base_path, base)
-    _transcript, resolved = resolve_transcript(
+    transcript, resolved = resolve_transcript(
         video_path,
         transcript_path=transcript_path,
         work_dir=output_dir / "work",
@@ -127,7 +134,7 @@ def _standalone_job(
     )
     job_path = output_dir / "job_state.json"
     write_json_atomic(job_path, job)
-    return job, job_path
+    return job, job_path, transcript
 
 
 def _project_stem(
@@ -212,13 +219,319 @@ def _video_frames(
     )
 
 
+def _cover_crop_values(
+    src_w: int,
+    src_h: int,
+    canvas_ar: float,
+) -> dict[str, int] | None:
+    if src_w <= 0 or src_h <= 0 or canvas_ar <= 0:
+        return None
+    src_ar = src_w / src_h
+    if abs(src_ar - canvas_ar) < 1e-9:
+        return None
+    if src_ar > canvas_ar:
+        crop_w = max(1, int(round(src_h * canvas_ar)))
+        left = max(0, (src_w - crop_w) // 2)
+        return {
+            "left": left,
+            "right": src_w - left - crop_w,
+            "top": 0,
+            "bottom": 0,
+        }
+    crop_h = max(1, int(round(src_w / canvas_ar)))
+    top = max(0, (src_h - crop_h) // 2)
+    return {
+        "left": 0,
+        "right": 0,
+        "top": top,
+        "bottom": src_h - top - crop_h,
+    }
+
+
+def _save_png_atomic(image: Image.Image, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dest.with_name(
+        f"{dest.stem}.tmp.{uuid4().hex}.png"
+    )
+    try:
+        image.save(temporary, format="PNG")
+        temporary.replace(dest)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dest.resolve()
+
+
+def _prepare_blur_bg_image(
+    source: Path,
+    dest: Path,
+    profile: KdenliveProfile,
+) -> Path:
+    target_size = (
+        _even_dimension(profile.width * 1.20),
+        _even_dimension(profile.height * 1.20),
+    )
+    with Image.open(source) as image:
+        rgb = ImageOps.exif_transpose(image).convert("RGB")
+        background = ImageOps.fit(rgb, target_size, method=Image.LANCZOS)
+        background = background.filter(ImageFilter.GaussianBlur(24))
+        background = ImageEnhance.Brightness(background).enhance(0.65)
+        foreground = ImageOps.contain(rgb, target_size, method=Image.LANCZOS)
+        canvas = background.convert("RGBA")
+        offset = (
+            (target_size[0] - foreground.width) // 2,
+            (target_size[1] - foreground.height) // 2,
+        )
+        canvas.paste(foreground, offset)
+    return _save_png_atomic(canvas.convert("RGB"), dest)
+
+
+def _prepare_contain_rgba(
+    source: Path,
+    dest: Path,
+    profile: KdenliveProfile,
+) -> Path:
+    target_size = (
+        _even_dimension(profile.width * 1.20),
+        _even_dimension(profile.height * 1.20),
+    )
+    with Image.open(source) as image:
+        rgba = ImageOps.exif_transpose(image).convert("RGBA")
+        foreground = ImageOps.contain(
+            rgba, target_size, method=Image.LANCZOS
+        )
+        canvas = Image.new("RGBA", target_size, (0, 0, 0, 0))
+        offset = (
+            (target_size[0] - foreground.width) // 2,
+            (target_size[1] - foreground.height) // 2,
+        )
+        canvas.paste(foreground, offset, foreground)
+    return _save_png_atomic(canvas, dest)
+
+
+def _prepare_video_clip(
+    source: Path,
+    dest: Path,
+    *,
+    source_in_sec: float,
+    duration_sec: float,
+    probe: Any,
+) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dest.with_name(
+        f"{dest.stem}.tmp.{uuid4().hex}{dest.suffix}"
+    )
+    args: list[str] = [find_ffmpeg(), "-y"]
+    if float(probe.duration_sec) < source_in_sec + duration_sec:
+        args += ["-stream_loop", "-1"]
+    args += [
+        "-ss",
+        f"{max(0.0, float(source_in_sec)):.6f}",
+        "-t",
+        f"{float(duration_sec):.6f}",
+        "-i",
+        str(source),
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        str(temporary),
+    ]
+    try:
+        run_ffmpeg_safe(
+            args,
+            timeout=360.0,
+            stage="broll_prepare_video_clip",
+        )
+        temporary.replace(dest)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dest.resolve()
+
+
+def _prepare_blur_bg_video(
+    source: Path,
+    dest: Path,
+    *,
+    source_in_sec: float,
+    duration_sec: float,
+    profile: KdenliveProfile,
+    probe: Any,
+) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dest.with_name(
+        f"{dest.stem}.tmp.{uuid4().hex}{dest.suffix}"
+    )
+    width = int(profile.width)
+    height = int(profile.height)
+    graph = (
+        "[0:v]split=2[a][b];"
+        f"[a]scale={width}:{height}:force_original_aspect_ratio=increase,"
+        f"crop={width}:{height},gblur=sigma=20,"
+        "eq=brightness=-0.3[bg];"
+        f"[b]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
+        "[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]"
+    )
+    args: list[str] = [find_ffmpeg(), "-y"]
+    if float(probe.duration_sec) < source_in_sec + duration_sec:
+        args += ["-stream_loop", "-1"]
+    args += [
+        "-ss",
+        f"{max(0.0, float(source_in_sec)):.6f}",
+        "-t",
+        f"{float(duration_sec):.6f}",
+        "-i",
+        str(source),
+        "-filter_complex",
+        graph,
+        "-map",
+        "[v]",
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "18",
+        str(temporary),
+    ]
+    try:
+        run_ffmpeg_safe(
+            args,
+            timeout=360.0,
+            stage="broll_prepare_blur_bg_video",
+        )
+        temporary.replace(dest)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dest.resolve()
+
+
+def _prepare_custom_fg_video(
+    source: Path,
+    dest: Path,
+    *,
+    source_in_sec: float,
+    duration_sec: float,
+    profile: KdenliveProfile,
+    probe: Any,
+) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dest.with_name(
+        f"{dest.stem}.tmp.{uuid4().hex}{dest.suffix}"
+    )
+    width = int(profile.width)
+    height = int(profile.height)
+    fps_value = max(1, int(round(profile.fps_num / max(1, profile.fps_den))))
+    graph = (
+        "[0:v]format=yuva420p,geq=r='0':g='0':b='0':a='0'[bg];"
+        f"[1:v]scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        "format=yuva420p,setpts=PTS-STARTPTS[fg];"
+        "[bg][fg]overlay=(W-w)/2:(H-h)/2,format=yuva420p[v]"
+    )
+    args: list[str] = [
+        find_ffmpeg(),
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        f"color=c=black@0.0:s={width}x{height}:d={float(duration_sec):.6f}:r={fps_value}",
+    ]
+    if float(probe.duration_sec) < source_in_sec + duration_sec:
+        args += ["-stream_loop", "-1"]
+    args += [
+        "-ss",
+        f"{max(0.0, float(source_in_sec)):.6f}",
+        "-t",
+        f"{float(duration_sec):.6f}",
+        "-i",
+        str(source),
+        "-filter_complex",
+        graph,
+        "-map",
+        "[v]",
+        "-an",
+        "-c:v",
+        "libvpx-vp9",
+        "-pix_fmt",
+        "yuva420p",
+        "-auto-alt-ref",
+        "0",
+        "-b:v",
+        "0",
+        "-crf",
+        "30",
+        str(temporary),
+    ]
+    try:
+        run_ffmpeg_safe(
+            args,
+            timeout=360.0,
+            stage="broll_prepare_custom_fg_video",
+        )
+        temporary.replace(dest)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dest.resolve()
+
+
+def _background_asset_entry(
+    placement: BrollPlacement,
+    bg_prepared: Path,
+    profile: KdenliveProfile,
+    *,
+    asset_id: str,
+    duration_frames: int,
+) -> AssetEntry:
+    width, height = _image_size(bg_prepared)
+    return AssetEntry(
+        asset_id=asset_id,
+        stage="broll",
+        kind="image",
+        path=str(bg_prepared),
+        start_sec=placement.start_sec,
+        end_sec=placement.end_sec,
+        duration_sec=placement.end_sec - placement.start_sec,
+        z_hint=max(0, placement.z_hint - 1),
+        provider=placement.provider,
+        creator=placement.creator,
+        license=placement.license,
+        license_version=placement.license_version,
+        source_url="",
+        approved=placement.approved,
+        meta={
+            "width": width,
+            "height": height,
+            "asset_duration_frames": duration_frames,
+            "transform_keyframes": [
+                {
+                    "frame_offset": 0,
+                    "x": 0,
+                    "y": 0,
+                    "width": profile.width,
+                    "height": profile.height,
+                    "opacity": 1.0,
+                    "rotation": 0.0,
+                }
+            ],
+        },
+    )
+
+
 def _asset_from_placement(
     placement: BrollPlacement,
     local: Path,
     profile: KdenliveProfile,
     *,
     asset_id: str,
-) -> AssetEntry:
+    prepared_dir: Path,
+    fit_mode: str,
+    background_path: Path | None = None,
+) -> tuple[AssetEntry, AssetEntry | None]:
     duration_frames = max(
         1,
         _frame_at(
@@ -247,8 +560,41 @@ def _asset_from_placement(
         "video_fade_in_frames": fade_in_frames,
         "video_fade_out_frames": fade_out_frames,
     }
+    bg_entry: AssetEntry | None = None
     if placement.kind == "image":
-        width, height = _image_size(local)
+        if fit_mode == "blur_bg":
+            prepared = _prepare_blur_bg_image(
+                local,
+                prepared_dir / f"{asset_id}.png",
+                profile,
+            )
+        elif fit_mode == "custom_bg":
+            if background_path is None or not background_path.is_file():
+                raise FileNotFoundError("broll_background_missing")
+            bg_prepared = _prepare_cover_image(
+                background_path,
+                prepared_dir / f"{asset_id}_bg.png",
+                profile,
+            )
+            bg_entry = _background_asset_entry(
+                placement,
+                bg_prepared,
+                profile,
+                asset_id=f"{asset_id}_bg"[:64],
+                duration_frames=duration_frames,
+            )
+            prepared = _prepare_contain_rgba(
+                local,
+                prepared_dir / f"{asset_id}.png",
+                profile,
+            )
+        else:
+            prepared = _prepare_cover_image(
+                local,
+                prepared_dir / f"{asset_id}.png",
+                profile,
+            )
+        width, height = _image_size(prepared)
         meta.update(
             {
                 "width": width,
@@ -263,42 +609,85 @@ def _asset_from_placement(
             duration_frames=duration_frames,
             zoom_factor=placement.zoom_factor,
         )
+        asset_path = prepared
+        kind: Literal["image", "video"] = "image"
     else:
         probe = probe_media(local)
         if not probe.has_video:
             raise ValueError("invalid_broll_video")
         if probe.duration_sec < 0.2:
             raise ValueError("broll_video_too_short")
+        if probe.duration_sec > 180.0:
+            raise ValueError("broll_video_too_long")
         clip_seconds = placement.end_sec - placement.start_sec
         source_in_sec = min(
             placement.source_in_sec,
-            max(0.0, probe.duration_sec - clip_seconds),
+            max(0.0, float(probe.duration_sec) - clip_seconds),
         )
+        if fit_mode == "custom_bg":
+            if background_path is None or not background_path.is_file():
+                raise FileNotFoundError("broll_background_missing")
+            bg_prepared = _prepare_cover_image(
+                background_path,
+                prepared_dir / f"{asset_id}_bg.png",
+                profile,
+            )
+            bg_entry = _background_asset_entry(
+                placement,
+                bg_prepared,
+                profile,
+                asset_id=f"{asset_id}_bg"[:64],
+                duration_frames=duration_frames,
+            )
+            prepared = _prepare_custom_fg_video(
+                local,
+                prepared_dir / f"{asset_id}.webm",
+                source_in_sec=source_in_sec,
+                duration_sec=clip_seconds,
+                profile=profile,
+                probe=probe,
+            )
+        elif fit_mode == "blur_bg":
+            prepared = _prepare_blur_bg_video(
+                local,
+                prepared_dir / f"{asset_id}.mkv",
+                source_in_sec=source_in_sec,
+                duration_sec=clip_seconds,
+                profile=profile,
+                probe=probe,
+            )
+        else:
+            prepared = _prepare_video_clip(
+                local,
+                prepared_dir / f"{asset_id}.mkv",
+                source_in_sec=source_in_sec,
+                duration_sec=clip_seconds,
+                probe=probe,
+            )
+            crop_values = _cover_crop_values(
+                int(probe.width),
+                int(probe.height),
+                profile.width / profile.height,
+            )
+            if crop_values is not None:
+                meta["crop"] = crop_values
+        prepared_probe = probe_media(prepared)
         meta.update(
             {
-                "source_in_frame": _frame_at(
-                    source_in_sec,
-                    profile.fps_num,
-                    profile.fps_den,
-                ),
-                "asset_duration_frames": _video_frames(
-                    probe.total_frames,
-                    probe.duration_sec,
-                    probe.fps_num,
-                    probe.fps_den,
-                ),
-                "width": probe.width,
-                "height": probe.height,
-                "fps_num": probe.fps_num,
-                "fps_den": probe.fps_den,
-                "video_index": max(0, probe.video_stream_index),
+                "source_in_frame": 0,
+                "asset_duration_frames": duration_frames,
+                "width": prepared_probe.width,
+                "height": prepared_probe.height,
+                "fps_num": prepared_probe.fps_num or profile.fps_num,
+                "fps_den": prepared_probe.fps_den or profile.fps_den,
+                "video_index": max(0, prepared_probe.video_stream_index),
                 "audio_index": (
-                    max(0, probe.audio_stream_index)
-                    if probe.has_audio
+                    max(0, prepared_probe.audio_stream_index)
+                    if prepared_probe.has_audio
                     else -1
                 ),
-                "file_size": probe.file_size,
-                "bit_rate": probe.bit_rate,
+                "file_size": prepared_probe.file_size,
+                "bit_rate": prepared_probe.bit_rate,
             }
         )
         if placement.motion != "static":
@@ -309,11 +698,13 @@ def _asset_from_placement(
                 duration_frames=duration_frames,
                 zoom_factor=placement.zoom_factor,
             )
-    return AssetEntry(
+        asset_path = prepared
+        kind = "video"
+    entry = AssetEntry(
         asset_id=asset_id,
         stage="broll",
-        kind=placement.kind,
-        path=str(local),
+        kind=kind,
+        path=str(asset_path),
         start_sec=placement.start_sec,
         end_sec=placement.end_sec,
         duration_sec=placement.end_sec - placement.start_sec,
@@ -326,6 +717,176 @@ def _asset_from_placement(
         approved=placement.approved,
         meta=meta,
     )
+    return entry, bg_entry
+
+
+def _load_transcript_for_broll(
+    job: JobState,
+    job_path: Path,
+    transcript_path: Path | None,
+) -> EditedTranscript | None:
+    if transcript_path is not None:
+        return read_json_model(transcript_path, EditedTranscript)
+    if not job.edited_transcript_path:
+        return None
+    resolved = _resolve_path(job_path.parent, job.edited_transcript_path)
+    if not resolved.is_file():
+        return None
+    return read_json_model(resolved, EditedTranscript)
+
+
+def _spoken_context_for(
+    transcript: EditedTranscript | None,
+    start_sec: float,
+) -> str:
+    if transcript is None:
+        return ""
+    for sentence in transcript.sentences:
+        if sentence.edited_start_sec <= start_sec < sentence.edited_end_sec:
+            return sentence.text.strip()
+    return ""
+
+
+def _load_broll_catalogs(
+    output_dir: Path,
+    job_path: Path,
+) -> dict[str, dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for base in (Path(output_dir), job_path.parent):
+        catalog_path = base / "broll_catalog.json"
+        if not catalog_path.is_file():
+            continue
+        try:
+            payload = json.loads(
+                catalog_path.read_text(encoding="utf-8-sig")
+            )
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        for key, value in payload.items():
+            if isinstance(value, dict):
+                merged[str(key)] = value
+    return merged
+
+
+def _resolve_candidate(
+    placement: BrollPlacement,
+    catalog: dict[str, dict[str, Any]],
+) -> BrollPlacement:
+    if placement.local_path or not placement.candidate_id:
+        return placement
+    entry = catalog.get(placement.candidate_id)
+    if entry is None:
+        raise ValueError("broll_candidate_not_found")
+    return placement.model_copy(
+        update={
+            "local_path": str(entry.get("local_path") or ""),
+            "creator": placement.creator
+            or str(entry.get("creator") or ""),
+            "license": (
+                placement.license
+                if placement.license != "unknown"
+                else str(entry.get("license") or "unknown")
+            ),
+            "license_version": placement.license_version
+            or str(entry.get("license_version") or ""),
+            "source_url": placement.source_url
+            or str(entry.get("source_url") or ""),
+            "title": placement.title or str(entry.get("title") or ""),
+        }
+    )
+
+
+def _apply_review_overrides(
+    placements: list[BrollPlacement],
+    overrides_path: Path,
+) -> list[BrollPlacement]:
+    try:
+        payload = json.loads(
+            Path(overrides_path).read_text(encoding="utf-8-sig")
+        )
+    except (OSError, ValueError) as exc:
+        raise ValueError("invalid_review_overrides") from exc
+    items = payload.get("items") if isinstance(payload, dict) else payload
+    if not isinstance(items, list) or not items:
+        return placements
+    by_asset = {placement.asset_id: placement for placement in placements}
+
+    def slot_key(pair: tuple[int, object]) -> tuple[int, int]:
+        position, item = pair
+        raw_slot = item.get("slot_index") if isinstance(item, dict) else None
+        slot = (
+            raw_slot
+            if isinstance(raw_slot, int) and not isinstance(raw_slot, bool)
+            else position
+        )
+        return (slot, position)
+
+    result: list[BrollPlacement] = []
+    for _position, item in sorted(enumerate(items), key=slot_key):
+        if not isinstance(item, dict):
+            continue
+        base_placement = by_asset.get(str(item.get("asset_id") or ""))
+        if base_placement is None:
+            raise ValueError("broll_candidate_not_found")
+        update: dict[str, Any] = {}
+        if item.get("start_sec") is not None:
+            update["start_sec"] = float(item["start_sec"])  # type: ignore[arg-type]
+        if item.get("end_sec") is not None:
+            update["end_sec"] = float(item["end_sec"])  # type: ignore[arg-type]
+        if isinstance(item.get("approved"), bool):
+            update["approved"] = item["approved"]
+        if item.get("motion"):
+            update["motion"] = str(item["motion"])
+        result.append(base_placement.model_copy(update=update))
+    return result or placements
+
+
+def _resolve_fit_mode(
+    placement: BrollPlacement,
+    default_fit_mode: str,
+    local: Path,
+    profile: KdenliveProfile,
+) -> str:
+    mode = placement.fit_mode
+    if mode == "auto" and default_fit_mode != "auto":
+        mode = default_fit_mode
+    if mode != "auto":
+        return mode
+    try:
+        if placement.kind == "image":
+            src_w, src_h = _image_size(local)
+        else:
+            probed = probe_media(local)
+            src_w, src_h = int(probed.width), int(probed.height)
+    except (CoreMediaError, OSError, ValueError):
+        return "cover"
+    if src_w <= 0 or src_h <= 0 or profile.height <= 0:
+        return "cover"
+    src_ar = src_w / src_h
+    canvas_ar = profile.width / profile.height
+    return (
+        "blur_bg"
+        if abs(src_ar / canvas_ar - 1.0) > 0.22
+        else "cover"
+    )
+
+
+def _resolve_background_path(
+    placement: BrollPlacement,
+    default_background: str,
+    output: Path,
+) -> Path:
+    raw = placement.background_image_path or default_background
+    if not raw:
+        raise FileNotFoundError("broll_background_missing")
+    resolved = Path(raw).expanduser()
+    if not resolved.is_absolute():
+        resolved = output / resolved
+    if not resolved.is_file():
+        raise FileNotFoundError("broll_background_missing")
+    return resolved.resolve()
 
 
 def apply_broll_project(
@@ -337,6 +898,9 @@ def apply_broll_project(
     transcript_path: Path | None = None,
     generate_review_html: bool = True,
     project_name: str = "",
+    overrides_path: Path | None = None,
+    default_fit_mode: str = "auto",
+    background_image_path: str = "",
 ) -> BrollApplyResult:
     """Compile B-roll placements into a cumulative Kdenlive project."""
     configure_clean_cli()
@@ -351,34 +915,53 @@ def apply_broll_project(
     if not parsed:
         raise ValueError("empty_broll_placements")
     output = Path(output_dir)
-    resolved: list[tuple[BrollPlacement, Path]] = []
     for placement in parsed:
-        local = Path(placement.local_path).expanduser()
-        if not local.is_absolute():
-            local = output / local
-        if not local.is_file():
+        if not placement.local_path:
+            continue
+        candidate_local = Path(placement.local_path).expanduser()
+        if not candidate_local.is_absolute():
+            candidate_local = output / candidate_local
+        if not candidate_local.is_file():
             raise FileNotFoundError("broll_asset_missing")
-        resolved.append((placement, local.resolve()))
     output.mkdir(parents=True, exist_ok=True)
+    if overrides_path is not None:
+        parsed = _apply_review_overrides(parsed, Path(overrides_path))
+    transcript: EditedTranscript | None
     if job_state_path is not None:
         job_path = _prepare_job_copy(Path(job_state_path), output)
         job = read_json_model(job_path, JobState)
+        transcript = _load_transcript_for_broll(
+            job,
+            job_path,
+            Path(transcript_path) if transcript_path else None,
+        )
     else:
         video = Path(str(video_path)).expanduser().resolve()
-        job, job_path = _standalone_job(
+        job, job_path, transcript = _standalone_job(
             output,
             video,
             Path(transcript_path) if transcript_path else None,
         )
     base = _load_base_timeline(job, job_path)
     profile = base.profile
+    catalog = _load_broll_catalogs(output, job_path)
+    resolved: list[tuple[BrollPlacement, Path]] = []
+    for placement in parsed:
+        placement = _resolve_candidate(placement, catalog)
+        local = Path(placement.local_path).expanduser()
+        if not local.is_absolute():
+            local = output / local
+        if not local.is_file():
+            raise FileNotFoundError("broll_asset_missing")
+        resolved.append((placement, local.resolve()))
+    prepared_dir = output / "assets" / "broll"
+    prepared_dir.mkdir(parents=True, exist_ok=True)
     assets: list[AssetEntry] = []
     review_items: list[ReviewItem] = []
     warnings: list[str] = []
     used_ids: set[str] = set()
     for placement, local in resolved:
         asset_id = _unique_id(placement.asset_id, used_ids)
-        asset_local = local
         if placement.kind == "image":
             source_width, source_height = _image_size(local)
             if source_width < profile.width:
@@ -387,27 +970,42 @@ def apply_broll_project(
                     f"{source_width}x{source_height} -> canvas "
                     f"{profile.width}x{profile.height}"
                 )
-            asset_local = _prepare_cover_image(
-                local,
-                output / "assets" / "broll" / f"{asset_id}.png",
-                profile,
-            )
-        assets.append(
-            _asset_from_placement(
-                placement,
-                asset_local,
-                profile,
-                asset_id=asset_id,
-            )
+        fit_mode = _resolve_fit_mode(
+            placement,
+            default_fit_mode,
+            local,
+            profile,
         )
+        bg_path = (
+            _resolve_background_path(
+                placement,
+                background_image_path,
+                output,
+            )
+            if fit_mode == "custom_bg"
+            else None
+        )
+        entry, bg_entry = _asset_from_placement(
+            placement,
+            local,
+            profile,
+            asset_id=asset_id,
+            prepared_dir=prepared_dir,
+            fit_mode=fit_mode,
+            background_path=bg_path,
+        )
+        if bg_entry is not None:
+            assets.append(bg_entry)
+        assets.append(entry)
         review_items.append(
             ReviewItem(
                 asset_id=asset_id,
                 kind=placement.kind,
-                local_path=str(asset_local),
+                local_path=entry.path,
                 start_sec=placement.start_sec,
                 end_sec=placement.end_sec,
-                spoken_context=placement.spoken_context,
+                spoken_context=placement.spoken_context
+                or _spoken_context_for(transcript, placement.start_sec),
                 title=placement.title or local.stem,
                 note=f"motion={placement.motion}",
                 creator=placement.creator,
@@ -415,6 +1013,7 @@ def apply_broll_project(
                 license_version=placement.license_version,
                 provider=placement.provider,
                 source_url=_clean_source_url(placement.source_url),
+                motion=placement.motion,
             )
         )
     source_stem = Path(job.source_video).stem

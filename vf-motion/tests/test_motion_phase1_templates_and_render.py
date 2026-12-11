@@ -4,6 +4,8 @@ import ast
 import importlib.util
 import subprocess
 import sys
+import time
+import types
 from pathlib import Path
 
 import numpy as np
@@ -11,9 +13,20 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 from vf_core.browser import find_windows_browser
+from vf_core.contracts import (
+    AssetEntry,
+    EditedSentence,
+    EditedTranscript,
+    EditedWord,
+    StageManifest,
+)
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, run_ffmpeg_safe
 
 import vf_motion
+from vf_motion.camera_fx import (
+    build_camera_fx_keyframes,
+    suggest_camera_fx,
+)
 from vf_motion.models import (
     MotionGraphicSpec,
     MotionTemplateKind,
@@ -24,7 +37,10 @@ from vf_motion.renderer import (
     perspective_preset_corners,
     render_html_alpha_webm,
 )
-from vf_motion.subject_matte import render_foreground_alpha_webm
+from vf_motion.subject_matte import (
+    matte_health_check,
+    render_foreground_alpha_webm,
+)
 from vf_motion.templates import render_template
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -402,3 +418,319 @@ def test_foreground_matte_missing_dependency_fails_closed(
             1.0,
             tmp_path / "nope.webm",
         )
+
+
+def test_matte_timeout_slow_segment_fn(tmp_path: Path) -> None:
+    video = _make_blue_video(tmp_path / "slow_presenter.mp4")
+
+    def slow_segment(frame: np.ndarray) -> np.ndarray:
+        time.sleep(1.0)
+        return np.zeros(frame.shape[:2], dtype=np.uint8)
+
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="matte_timeout"):
+        render_foreground_alpha_webm(
+            video,
+            0.0,
+            1.0,
+            tmp_path / "slow.webm",
+            fps=10,
+            segment_frame_fn=slow_segment,
+            timeout_sec=0.5,
+        )
+    assert time.monotonic() - started < 2.0
+
+
+def test_matte_init_timeout_slow_session_creation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    video = _make_blue_video(tmp_path / "init_presenter.mp4")
+    fake_rembg = types.ModuleType("rembg")
+
+    def _slow_session(_name: str) -> object:
+        time.sleep(2.0)
+        return object()
+
+    fake_rembg.new_session = _slow_session  # type: ignore[attr-defined]
+    fake_rembg.remove = lambda *a, **k: None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "rembg", fake_rembg)
+
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="matte_timeout"):
+        render_foreground_alpha_webm(
+            video,
+            0.0,
+            1.0,
+            tmp_path / "init.webm",
+            fps=10,
+            init_timeout_sec=0.2,
+        )
+    assert time.monotonic() - started < 2.0
+
+
+def test_matte_downscale_640_keeps_original_dimensions(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "big_presenter.mp4"
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=1280x720:d=1:r=10",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="motion_matte_big_video",
+    )
+    seen_shapes: list[tuple[int, ...]] = []
+
+    def segment(frame: np.ndarray) -> np.ndarray:
+        seen_shapes.append(frame.shape)
+        mask = np.zeros(frame.shape[:2], dtype=np.uint8)
+        mask[90:270, 200:440] = 255
+        return mask
+
+    output = tmp_path / "big_foreground.webm"
+    probe = render_foreground_alpha_webm(
+        path,
+        0.0,
+        1.0,
+        output,
+        fps=10,
+        segment_frame_fn=segment,
+    )
+    assert probe.width == 1280
+    assert probe.height == 720
+    assert seen_shapes
+    assert all(shape == (360, 640, 3) for shape in seen_shapes)
+    frame = _extract_png_rgba(output, 0.2, tmp_path)
+    assert frame.shape == (720, 1280, 4)
+    assert int(frame[360, 640, 3]) > 200
+    assert int(frame[5, 5, 3]) == 0
+
+
+def test_motion_render_timeout_is_fast_and_typed(tmp_path: Path) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    html_content = render_template(
+        "kinetic_title",
+        {"title": "Timeout"},
+        width=320,
+        height=180,
+        duration_sec=2.0,
+    )
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="motion_render_timeout"):
+        render_html_alpha_webm(
+            html_content,
+            tmp_path / "slow.webm",
+            width=320,
+            height=180,
+            fps=10,
+            duration_sec=5.0,
+            timeout_sec=0.5,
+        )
+    assert time.monotonic() - started < 10.0
+
+
+def test_matte_health_check_never_downloads() -> None:
+    payload = matte_health_check(smoke_test=True)
+    assert set(payload) >= {
+        "ok",
+        "rembg_available",
+        "onnxruntime_available",
+        "model_cached",
+        "model_path",
+        "smoke_tested",
+    }
+    assert payload["model_path"].endswith("u2net_human_seg.onnx")
+    if not payload["model_cached"]:
+        assert payload["smoke_tested"] is False
+        assert payload["smoke_error"] == "matte_not_ready"
+
+
+def test_camera_fx_keyframes_shapes() -> None:
+    width, height, frames = 1280, 720, 90
+
+    def widths(effect: str) -> list[int]:
+        return [
+            int(item["width"])
+            for item in build_camera_fx_keyframes(
+                effect,  # type: ignore[arg-type]
+                duration_frames=frames,
+                width=width,
+                height=height,
+            )
+        ]
+
+    zoom_in = widths("zoom_in")
+    assert zoom_in[0] == width
+    assert zoom_in[-1] == int(round(width * 1.12))
+    zoom_out = widths("zoom_out")
+    assert zoom_out[0] == int(round(width * 1.12))
+    assert zoom_out[-1] == width
+    punch_in = widths("punch_in")
+    assert punch_in[0] == width
+    assert max(punch_in) == int(round(width * 1.14))
+    assert punch_in[-1] == width
+    punch_out = widths("punch_out")
+    assert punch_out[0] == int(round(width * 1.14))
+    assert punch_out[-1] == width
+    drift = build_camera_fx_keyframes(
+        "drift_pan",
+        duration_frames=frames,
+        width=width,
+        height=height,
+    )
+    assert {int(item["width"]) for item in drift} == {
+        int(round(width * 1.06))
+    }
+    assert int(drift[0]["x"]) > int(drift[-1]["x"])
+    for item in drift:
+        assert int(item["x"]) <= 0
+        assert int(item["x"]) + int(item["width"]) >= width
+    all_kfs = build_camera_fx_keyframes(
+        "zoom_in", duration_frames=frames, width=width, height=height
+    )
+    offsets = [int(item["frame_offset"]) for item in all_kfs]
+    assert offsets == sorted(set(offsets))
+    assert offsets[-1] <= frames - 1
+
+
+def _fx_sentence(
+    sentence_id: int,
+    start: float,
+    text: str,
+) -> EditedSentence:
+    tokens = text.split()
+    share = 4.0 / len(tokens)
+    return EditedSentence(
+        id=sentence_id,
+        edited_start_sec=start,
+        edited_end_sec=start + 4.0,
+        source_start_sec=start,
+        source_end_sec=start + 4.0,
+        text=text,
+        words=[
+            EditedWord(
+                word=token,
+                edited_start_sec=start + index * share,
+                edited_end_sec=start + (index + 1) * share,
+                source_start_sec=start + index * share,
+                source_end_sec=start + (index + 1) * share,
+            )
+            for index, token in enumerate(tokens)
+        ],
+    )
+
+
+def _fx_transcript(
+    specs: list[tuple[float, str]],
+    *,
+    duration: float,
+) -> EditedTranscript:
+    return EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1280,
+        height=720,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=duration,
+        sentences=[
+            _fx_sentence(index, start, text)
+            for index, (start, text) in enumerate(specs)
+        ],
+    )
+
+
+def _broll_manifest(
+    assets: list[tuple[float, float, bool]],
+) -> StageManifest:
+    return StageManifest(
+        stage="broll",
+        base_video="/tmp/source.mp4",
+        assets=[
+            AssetEntry(
+                asset_id=f"broll_{index}",
+                stage="broll",
+                kind="video",
+                path="/tmp/broll.mp4",
+                start_sec=start,
+                end_sec=end,
+                duration_sec=end - start,
+                approved=approved,
+            )
+            for index, (start, end, approved) in enumerate(assets)
+        ],
+        created_at_utc="2026-12-10T00:00:00Z",
+    )
+
+
+def test_suggest_camera_fx_rules_and_broll_avoidance() -> None:
+    transcript = _fx_transcript(
+        [
+            (0.0, "gancho inicial forte aqui"),
+            (20.0, "mas o segredo revela um erro"),
+            (45.0, "sao 42 itens finais agora"),
+            (75.0, "pergunta importante para voce?"),
+            (110.0, "em resumo e isso tudo"),
+            (140.0, "fechamento final obrigado"),
+        ],
+        duration=150.0,
+    )
+    broll = _broll_manifest(
+        [
+            (75.0, 79.0, True),
+            (20.0, 24.0, False),
+        ]
+    )
+
+    suggestions = suggest_camera_fx(transcript, broll_manifest=broll)
+
+    by_start = {round(item.start_sec): item.effect for item in suggestions}
+    assert by_start[0] == "punch_in"
+    assert by_start[20] == "zoom_in"
+    assert by_start[45] == "punch_in"
+    assert 75 not in by_start
+    assert by_start[110] == "zoom_out"
+    assert by_start[140] == "zoom_out"
+
+
+def test_suggest_camera_fx_all_broll_covered_returns_empty() -> None:
+    transcript = _fx_transcript(
+        [
+            (0.0, "linha calma continua aqui"),
+            (4.0, "linha calma continua sempre"),
+            (8.0, "linha calma continua ainda"),
+        ],
+        duration=12.0,
+    )
+    broll = _broll_manifest([(0.0, 12.0, True)])
+
+    assert suggest_camera_fx(transcript, broll_manifest=broll) == []
+
+
+def test_suggest_camera_fx_drift_pan_on_continuous_speech() -> None:
+    specs = [
+        (100.0 + index * 4.0, "linha calma continua sempre")
+        for index in range(11)
+    ]
+    transcript = _fx_transcript(specs, duration=150.0)
+
+    suggestions = suggest_camera_fx(transcript)
+
+    effects = [item.effect for item in suggestions]
+    assert "drift_pan" in effects
+    drift = next(item for item in suggestions if item.effect == "drift_pan")
+    assert drift.start_sec == pytest.approx(100.0)
+    assert drift.end_sec > drift.start_sec + 25.0

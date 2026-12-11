@@ -2,7 +2,8 @@
 
 Vídeo longo completo em um único `.kdenlive` cumulativo, sem MP4
 automático: decupagem + legendas smart + B-roll denso + áudio
-nivelado/ducked + motion, com validação final (`validate-project`).
+nivelado/ducked + motion com `camera_fx` na V1, com validação final
+(`validate-project`) e QA visual (`qa-sheet`).
 
 ## Ativação
 
@@ -13,14 +14,17 @@ pasta raiz"*.
 
 1. **Decupagem (`vf-cut`)**: siga a receita `/decupar` com
    `cut_health(probe_aligner=True)` (confira `post_glossary_candidates`
-   no analyze), plan com gates/`verify_audio=True` até
-   `export_blocked == false` → export `targets=["kdenlive"]` (grava
-   `stages/<stem>_cut.kdenlive` + `<stem>_final.kdenlive`). Guarde o
-   `job_state_path`.
+   no analyze; se `== []`, não repita o ASR), `cut_transcript` paginado
+   até `read_progress.complete == true`, plan com gates/`verify_audio=True`
+   até `export_blocked == false` (ajustes sobre plano existente via
+   `update_mode="merge"` + `add_trim_clips`/`add_discard_clip_ids`) →
+   export `targets=["kdenlive"]` (grava `stages/<stem>_cut.kdenlive` +
+   `<stem>_final.kdenlive`). Guarde o `job_state_path`.
 2. **Legendas (`vf-captions`)**: `captions_health` →
    `captions_suggest_smart` → `captions_generate` com
    `caption_mode="smart"`, `smart_max_moments=0`,
-   `smart_hook_preset="opus_punch"`, `preset="editorial_gold"`,
+   `smart_hook_preset="opus_punch"`,
+   `style_rotation=["editorial_gold", "cyber_neon", "cinema_pill", "mono_terminal", "opus_punch"]`,
    `highlight_mode="active_word"`, `align_words="auto"` e
    `text_corrections` se necessário. Sem `project_name`, grava
    `stages/<stem>_captions.kdenlive` + `<stem>_final.kdenlive`.
@@ -28,29 +32,36 @@ pasta raiz"*.
    `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True)`
    → busque/aplique pelo menos 1 vídeo e 1 imagem para cada 45 segundos
    (variedade `zoom_in`/`zoom_out`/`pan_left`/`pan_right`, cover-crop
-   full-frame; atenção a avisos `broll_image_upscaled`) →
-   `broll_apply(..., generate_review_html=True)`.
+   full-frame; mídia não-16:9 com `fit_mode="blur_bg"` dentro do item;
+   atenção a avisos `broll_image_upscaled`) → `broll_apply` por
+   `candidate_id`, com os fades dentro de cada item e
+   `generate_review_html=True`.
 4. **Áudio (`vf-audio`)**: `audio_health` → `audio_suggest_cues` →
    `audio_search` com `allow_vocals=False` (1 música instrumental +
-   >= 3 SFX) →
-   `audio_apply(..., dialogue_mode="auto", normalize_dialogue=True,
-   dialogue_target_lufs=-16.0, base_gain_db=-18.0, duck_gain_db=-30.0,
-   generate_review_html=True)`; confira `target_reached` (warning
+   >= 3 SFX anti-voz distribuídos) → `audio_apply` por `candidate_id`
+   com `dialogue_mode="auto"`, `normalize_dialogue=True` e
+   `dialogue_target_lufs=-16.0` (ganhos/loop da cama dentro do item de
+   música); confira `target_reached` (warning
    `dialogue_lufs_target_not_reached` se `-16 LUFS` não for atingido).
-5. **Motion (`vf-motion`)**: `motion_health` → `motion_render_graphic`
-   (pelo menos 1 `kpi_counter`/`bar_chart` + 1 `lower_third`) →
-   `motion_apply(..., generate_review_html=True)` sem `project_name`
-   (default `<stem>_final.kdenlive` + `stages/`) com >= 1 gráfico em V3,
-   1 `perspective_25d` e, se `[matte]` estiver disponível, 1
-   `text_behind`.
-6. **Validação (`vf-core`)**: `vf-core validate-project
+5. **Motion (`vf-motion`)**: `motion_health` →
+   `motion_suggest_camera_fx` → `motion_render_graphic` (pelo menos 1
+   `kpi_counter`/`bar_chart` + 1 `lower_third`) → `motion_apply` sem
+   `project_name` (default `<stem>_final.kdenlive` + `stages/`) com
+   itens `camera_fx` na V1, >= 1 gráfico em V3, 1 `perspective_25d` e,
+   se `[matte]` estiver disponível, 1 `text_behind` com
+   `fallback_on_matte_error=True`.
+6. **Validação (`vf-core`)**: via
+   `uv run --project <raiz>/vf-core vf-core validate-project
    <saida>/<stem>_final.kdenlive --job-state <job_state_path>` →
-   confira `ok == true`, `final_validation_report.json` e `CREDITS.md`.
+   confira `ok == true`, `final_validation_report.json` e `CREDITS.md`;
+   em seguida `uv run --project <raiz>/vf-core vf-core qa-sheet
+   <saida>/<stem>_final.kdenlive --output-dir <saida>` para a contact
+   sheet de QA visual.
 
 ## Entrega
 
-Mostre o `.kdenlive` final único (`<stem>_final.kdenlive`) com V1/A1,
-V2/V3/V4, A2/A3 e `.ass`; os intermediários em `stages/`; os
-`review.html`/`review_audio.html`/`review_motion.html`; o
-`final_validation_report.json` e o `CREDITS.md`; a tabela de licenças; e
-só então pergunte se quer render opt-in via `motion_render`.
+Mostre o `.kdenlive` final único (`<stem>_final.kdenlive`) com V1 com
+`camera_fx`/A1, V2/V3/V4, A2/A3 e `.ass`; os intermediários em
+`stages/`; os `review.html`/`review_audio.html`/`review_motion.html`;
+o `final_validation_report.json` e o `CREDITS.md`; a tabela de
+licenças; e só então pergunte se quer render opt-in via `motion_render`.

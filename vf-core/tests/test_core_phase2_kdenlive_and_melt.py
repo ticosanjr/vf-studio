@@ -30,6 +30,7 @@ from vf_core.kdenlive import (
     validate_kdenlive_file,
 )
 from vf_core.melt import find_melt, render_kdenlive_mp4
+from vf_core.qa_sheet import generate_qa_contact_sheet
 
 
 def _property(element: ET.Element, name: str) -> str:
@@ -148,7 +149,7 @@ def _rich_spec(tmp_path: Path) -> tuple[KdenliveProjectSpec, Path]:
                 asset_id="source",
                 path=str(source),
                 kind="video",
-                duration_frames=240,
+                duration_frames=1920,
                 width=1920,
                 height=1080,
                 fps_num=60,
@@ -1117,20 +1118,21 @@ def test_crop_and_corners_specs_xml_and_bounds(
         _property(item, "mlt_service")
         for item in entry.findall("filter")
     ]
-    assert services.index("crop") < services.index("qtblend")
+    assert services.index("avfilter.crop") < services.index("qtblend")
     assert services.index("frei0r.c0rners") < services.index("qtblend")
     crop_filter = next(
         item
         for item in entry.findall("filter")
-        if _property(item, "mlt_service") == "crop"
+        if _property(item, "mlt_service") == "avfilter.crop"
     )
     crop_props = _filter_map(crop_filter)
-    assert crop_props["left"] == "10"
-    assert crop_props["right"] == "20"
-    assert crop_props["top"] == "5"
-    assert crop_props["bottom"] == "5"
-    assert crop_props["center"] == "0"
-    assert crop_props["use_profile"] == "0"
+    assert crop_props["av.w"] == "1890"
+    assert crop_props["av.h"] == "1070"
+    assert crop_props["av.x"] == "10"
+    assert crop_props["av.y"] == "5"
+    assert "internal_added" not in crop_props
+    assert crop_filter.get("in") is None
+    assert crop_filter.get("out") is None
     corners_filter = next(
         item
         for item in entry.findall("filter")
@@ -1482,3 +1484,116 @@ def test_corners_melt_25d(tmp_path: Path) -> None:
     assert center[1] > center[0] + 20
     assert corner[2] > corner[0] + 20
     assert corner[2] > corner[1] + 20
+
+
+def test_clip_exceeds_asset_duration_fails_closed(tmp_path: Path) -> None:
+    source = _write_bytes(tmp_path / "source.mp4")
+    spec = KdenliveProjectSpec(
+        profile=_profile(1280, 720, 30),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(source),
+                kind="video",
+                duration_frames=120,
+                width=1280,
+                height=720,
+                fps_num=30,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(
+                name="A1",
+                kind="audio",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="source",
+                        timeline_in_frame=0,
+                        source_in_frame=90,
+                        duration_frames=60,
+                    )
+                ],
+            ),
+            KdenliveTrackSpec(
+                name="V1",
+                kind="video",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="source",
+                        timeline_in_frame=0,
+                        source_in_frame=90,
+                        duration_frames=60,
+                    )
+                ],
+            ),
+        ],
+    )
+
+    with pytest.raises(ValueError, match="clip_exceeds_asset_duration"):
+        compile_kdenlive_project(spec, tmp_path / "exceeds.kdenlive")
+
+
+def test_qa_sheet_real_melt_frames(tmp_path: Path) -> None:
+    if find_melt() is None:
+        pytest.skip(
+            "melt executable not found; set VF_MELT_PATH or install "
+            "Kdenlive to run the QA sheet test"
+        )
+    video = _make_split_video(tmp_path / "split.mp4")
+    spec = KdenliveProjectSpec(
+        profile=_profile(720, 1280, 30),
+        assets=[
+            KdenliveAsset(
+                asset_id="base",
+                path=str(video),
+                kind="video",
+                duration_frames=60,
+                width=720,
+                height=1280,
+                fps_num=30,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(
+                name="A1",
+                kind="audio",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="base",
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=60,
+                    )
+                ],
+            ),
+            KdenliveTrackSpec(
+                name="V1",
+                kind="video",
+                clips=[
+                    KdenliveClipItem(
+                        asset_id="base",
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=60,
+                    )
+                ],
+            ),
+        ],
+    )
+    project = tmp_path / "qa.kdenlive"
+    compile_kdenlive_project(spec, project)
+
+    result = generate_qa_contact_sheet(
+        project,
+        tmp_path / "qa_out",
+        max_frames=2,
+        timeout_sec=60.0,
+    )
+
+    assert result["ok"] is True, result
+    assert result["frame_count"] >= 1
+    assert Path(result["qa_sheet_path"]).is_file()
+    assert Path(result["qa_sheet_path"]).name == "qa_contact_sheet.png"
+    assert Path(result["qa_report_path"]).is_file()

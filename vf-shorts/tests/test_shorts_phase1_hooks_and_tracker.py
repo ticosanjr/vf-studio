@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import ast
+import math
+import statistics
 import sys
 from pathlib import Path
 
 import pytest
+from PIL import Image, ImageDraw
 from vf_core.contracts import (
     EditedSentence,
     EditedTranscript,
@@ -23,6 +26,7 @@ import vf_shorts
 from vf_shorts import face_tracker
 from vf_shorts.face_tracker import (
     build_smoothed_crop_keyframes,
+    track_speaker,
     track_speaker_centers,
     track_speaker_centers_from_segments,
 )
@@ -481,3 +485,110 @@ def test_hooks_adapt_min_duration_on_short_video() -> None:
         assert following.start_sec >= previous.end_sec
     with pytest.raises(ValueError, match="invalid_short_bounds"):
         slice_base_timeline(_base_multi_clip(), 3.0, 3.0)
+
+
+class _EmptyCascade:
+    def empty(self) -> bool:
+        return False
+
+    def detectMultiScale(self, gray, **_kwargs):
+        return []
+
+
+def test_motion_centroid_displaced_speaker_when_haar_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    for index in range(30):
+        tsec = index / 10.0
+        x = 360 + int(40 * math.sin(2 * math.pi * tsec / 2.0))
+        image = Image.new("RGB", (640, 360), (0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([x, 60, x + 90, 150], fill=(255, 255, 255))
+        image.save(frames_dir / f"frame{index:03d}.png")
+    video = tmp_path / "moving.mp4"
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-framerate",
+            "10",
+            "-i",
+            str(frames_dir / "frame%03d.png"),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            str(video),
+        ],
+        timeout=120.0,
+        stage="shorts_motion_video",
+    )
+    monkeypatch.setattr(
+        face_tracker.cv2,
+        "CascadeClassifier",
+        lambda _path: _EmptyCascade(),
+    )
+
+    points, method = track_speaker(video, 0.0, 3.0)
+
+    assert method == "motion_centroid"
+    assert points
+    median_cx = statistics.median(point.cx for point in points)
+    assert median_cx == pytest.approx(0.65, abs=0.06)
+    for point in points:
+        assert 0.20 <= point.cx <= 0.80
+
+
+def test_manual_hint_and_centered_fallback_tracker() -> None:
+    points, method = track_speaker(
+        Path("/tmp/does-not-exist.mp4"),
+        0.0,
+        2.0,
+        speaker_x_hint=0.62,
+    )
+    assert method == "manual_hint"
+    assert points
+    assert all(point.cx == pytest.approx(0.62) for point in points)
+
+    with pytest.raises(ValueError, match="invalid_speaker_x_hint"):
+        track_speaker(
+            Path("/tmp/does-not-exist.mp4"),
+            0.0,
+            2.0,
+            speaker_x_hint=1.4,
+        )
+
+
+def test_static_video_without_face_is_centered_fallback(
+    tmp_path: Path,
+) -> None:
+    video = tmp_path / "static.mp4"
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=640x360:d=2:r=30",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            str(video),
+        ],
+        timeout=120.0,
+        stage="shorts_static_video",
+    )
+
+    points, method = track_speaker(video, 0.0, 2.0)
+
+    assert points == []
+    assert method == "centered_fallback"

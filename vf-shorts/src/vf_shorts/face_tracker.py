@@ -1,21 +1,35 @@
-"""OpenCV Haar speaker tracking and smoothed cover-crop keyframes."""
+"""OpenCV multi-stage speaker tracking and smoothed cover-crop keyframes."""
 
 from __future__ import annotations
 
 import os
 import tempfile
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import cv2
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, run_ffmpeg_safe
+from vf_core.progress import TaskProgress, compute_task_timeout
 
 from .models import FaceTrackPoint
 
 DEADZONE_FRAC = 0.09
 EMA_ALPHA = 0.25
 MAX_KEYFRAMES = 25
+TRACKING_FACE = "haar_face"
+TRACKING_UPPERBODY = "haar_upperbody"
+TRACKING_MOTION = "motion_centroid"
+TRACKING_MANUAL = "manual_hint"
+TRACKING_CENTERED = "centered_fallback"
+
+_CASCADE_FILES = {
+    "alt2": "haarcascade_frontalface_alt2.xml",
+    "default": "haarcascade_frontalface_default.xml",
+    "profile": "haarcascade_profileface.xml",
+    "upperbody": "haarcascade_upperbody.xml",
+}
 
 
 def _load_detector() -> tuple[Any, str] | None:
@@ -33,6 +47,234 @@ def _load_detector() -> tuple[Any, str] | None:
     return cascade, ffmpeg
 
 
+def _load_detectors() -> tuple[dict[str, Any], str] | None:
+    try:
+        ffmpeg = find_ffmpeg()
+    except CoreMediaError:
+        return None
+    detectors: dict[str, Any] = {}
+    for stage, filename in _CASCADE_FILES.items():
+        cascade = cv2.CascadeClassifier(
+            os.path.join(cv2.data.haarcascades, filename)
+        )
+        detectors[stage] = None if cascade.empty() else cascade
+    return detectors, ffmpeg
+
+
+def _validate_hint(speaker_x_hint: float | None) -> float | None:
+    if speaker_x_hint is None:
+        return None
+    hint = float(speaker_x_hint)
+    if not 0.0 <= hint <= 1.0:
+        raise ValueError("invalid_speaker_x_hint")
+    return hint
+
+
+def _hint_points(
+    *,
+    source_start_sec: float,
+    source_end_sec: float,
+    edited_start_sec: float,
+    sample_fps: float,
+    hint: float,
+) -> list[FaceTrackPoint]:
+    duration = max(0.0, source_end_sec - source_start_sec)
+    count = max(1, int(round(duration * sample_fps)))
+    return [
+        FaceTrackPoint(
+            time_sec=edited_start_sec + index / sample_fps,
+            cx=hint,
+            cy=0.5,
+            detected=True,
+        )
+        for index in range(count)
+    ]
+
+
+def _largest_rect(faces: Any) -> tuple[int, int, int, int] | None:
+    if faces is None or len(faces) == 0:
+        return None
+    x, y, rect_w, rect_h = max(
+        faces,
+        key=lambda rect: int(rect[2]) * int(rect[3]),
+    )
+    return int(x), int(y), int(rect_w), int(rect_h)
+
+
+def _detect_largest(cascade: Any, gray: Any) -> tuple[int, int, int, int] | None:
+    if cascade is None:
+        return None
+    faces = cascade.detectMultiScale(
+        gray,
+        scaleFactor=1.1,
+        minNeighbors=4,
+        minSize=(40, 40),
+    )
+    return _largest_rect(faces)
+
+
+def _motion_centroid(
+    previous_gray: Any,
+    gray: Any,
+) -> tuple[float, float] | None:
+    """Centroid of inter-frame motion in the upper 65% band."""
+    height, width = gray.shape[:2]
+    if width <= 0 or height <= 0:
+        return None
+    region_h = max(1, int(height * 0.65))
+    diff = cv2.absdiff(gray[:region_h], previous_gray[:region_h])
+    _threshold, mask = cv2.threshold(diff, 25, 255, cv2.THRESH_BINARY)
+    changed = cv2.countNonZero(mask)
+    minimum = max(50, int(region_h * width * 0.0005))
+    if changed < minimum:
+        return None
+    moments = cv2.moments(mask)
+    total = float(moments.get("m00", 0.0) or 0.0)
+    if total <= 0:
+        return None
+    cx = float(moments["m10"]) / total / width
+    cy = float(moments["m01"]) / total / height
+    return min(0.80, max(0.20, cx)), min(1.0, max(0.0, cy))
+
+
+def _track_points_in_range(
+    source: Path,
+    detectors: dict[str, Any],
+    ffmpeg: str,
+    *,
+    source_start_sec: float,
+    source_end_sec: float,
+    sample_fps: float,
+    edited_start_sec: float,
+    timeout_sec: float | None,
+    progress_dir: Path | None,
+) -> tuple[list[FaceTrackPoint], dict[str, int]]:
+    points: list[FaceTrackPoint] = []
+    counts = {
+        TRACKING_FACE: 0,
+        TRACKING_UPPERBODY: 0,
+        TRACKING_MOTION: 0,
+    }
+    range_duration = max(
+        0.0,
+        float(source_end_sec) - float(source_start_sec),
+    )
+    budget = (
+        float(timeout_sec)
+        if timeout_sec is not None
+        else compute_task_timeout(
+            range_duration,
+            base_sec=60.0,
+            per_unit_sec=10.0,
+            max_sec=900.0,
+        )
+    )
+    deadline = time.monotonic() + budget
+    expected_frames = max(1, int(round(range_duration * sample_fps)))
+    with tempfile.TemporaryDirectory(prefix="vf_shorts_faces_") as raw:
+        frames_dir = Path(raw)
+        progress = TaskProgress(
+            progress_dir if progress_dir is not None else frames_dir,
+            "face_tracking",
+            expected_frames,
+        )
+        progress.update(0, "face_tracking_start")
+        try:
+            run_ffmpeg_safe(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-ss",
+                    f"{max(0.0, source_start_sec):.6f}",
+                    "-t",
+                    f"{range_duration:.6f}",
+                    "-i",
+                    str(source),
+                    "-vf",
+                    f"fps={sample_fps},scale=960:-2",
+                    "-vsync",
+                    "vfr",
+                    str(frames_dir / "frame%06d.png"),
+                ],
+                timeout=budget,
+                stage="vf_shorts_face_frames",
+            )
+        except CoreMediaError:
+            return [], counts
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        frame_files = sorted(frames_dir.glob("frame*.png"))
+        previous_gray: Any = None
+        for index, frame_path in enumerate(frame_files):
+            if time.monotonic() > deadline:
+                raise TimeoutError("face_tracking_timeout")
+            progress.update(index, f"frame {index + 1}")
+            image = cv2.imread(str(frame_path))
+            if image is None:
+                previous_gray = None
+                continue
+            height, width = image.shape[:2]
+            if width <= 0 or height <= 0:
+                previous_gray = None
+                continue
+            gray = clahe.apply(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
+            rect = _detect_largest(detectors.get("alt2"), gray)
+            stage = TRACKING_FACE
+            if rect is None:
+                rect = _detect_largest(detectors.get("default"), gray)
+            if rect is None and detectors.get("profile") is not None:
+                rect = _detect_largest(
+                    detectors.get("profile"),
+                    cv2.flip(gray, 1),
+                )
+                if rect is not None:
+                    rect_x, rect_y, rect_w, rect_h = rect
+                    rect = (
+                        width - rect_x - rect_w,
+                        rect_y,
+                        rect_w,
+                        rect_h,
+                    )
+            if rect is None:
+                rect = _detect_largest(detectors.get("upperbody"), gray)
+                stage = TRACKING_UPPERBODY
+            point: FaceTrackPoint | None = None
+            if rect is not None:
+                rect_x, rect_y, rect_w, rect_h = rect
+                point = FaceTrackPoint(
+                    time_sec=edited_start_sec + index / sample_fps,
+                    cx=min(1.0, max(0.0, (rect_x + rect_w / 2.0) / width)),
+                    cy=min(1.0, max(0.0, (rect_y + rect_h / 2.0) / height)),
+                    detected=True,
+                )
+                counts[stage] += 1
+            elif previous_gray is not None:
+                centroid = _motion_centroid(previous_gray, gray)
+                if centroid is not None:
+                    motion_cx, motion_cy = centroid
+                    point = FaceTrackPoint(
+                        time_sec=edited_start_sec + index / sample_fps,
+                        cx=motion_cx,
+                        cy=motion_cy,
+                        detected=True,
+                    )
+                    counts[TRACKING_MOTION] += 1
+            previous_gray = gray
+            if point is not None:
+                points.append(point)
+        progress.done("face_tracking_done")
+    return points, counts
+
+
+def _method_from_counts(counts: dict[str, int]) -> str:
+    if counts.get(TRACKING_FACE, 0) > 0:
+        return TRACKING_FACE
+    if counts.get(TRACKING_UPPERBODY, 0) > 0:
+        return TRACKING_UPPERBODY
+    if counts.get(TRACKING_MOTION, 0) > 0:
+        return TRACKING_MOTION
+    return TRACKING_CENTERED
+
+
 def _detect_points_in_range(
     source: Path,
     cascade: Any,
@@ -43,61 +285,64 @@ def _detect_points_in_range(
     sample_fps: float,
     edited_start_sec: float,
 ) -> list[FaceTrackPoint]:
-    points: list[FaceTrackPoint] = []
-    with tempfile.TemporaryDirectory(prefix="vf_shorts_faces_") as raw:
-        frames_dir = Path(raw)
-        try:
-            run_ffmpeg_safe(
-                [
-                    ffmpeg,
-                    "-y",
-                    "-ss",
-                    f"{max(0.0, source_start_sec):.6f}",
-                    "-t",
-                    f"{max(0.0, source_end_sec - source_start_sec):.6f}",
-                    "-i",
-                    str(source),
-                    "-vf",
-                    f"fps={sample_fps},scale=640:-2",
-                    "-vsync",
-                    "vfr",
-                    str(frames_dir / "frame%06d.png"),
-                ],
-                timeout=300.0,
-                stage="vf_shorts_face_frames",
-            )
-        except CoreMediaError:
-            return []
-        frame_files = sorted(frames_dir.glob("frame*.png"))
-        for index, frame_path in enumerate(frame_files):
-            image = cv2.imread(str(frame_path))
-            if image is None:
-                continue
-            height, width = image.shape[:2]
-            if width <= 0 or height <= 0:
-                continue
-            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-            faces = cascade.detectMultiScale(
-                gray,
-                scaleFactor=1.1,
-                minNeighbors=4,
-                minSize=(40, 40),
-            )
-            if len(faces) == 0:
-                continue
-            x, y, face_w, face_h = max(
-                faces,
-                key=lambda rect: int(rect[2]) * int(rect[3]),
-            )
-            points.append(
-                FaceTrackPoint(
-                    time_sec=edited_start_sec + index / sample_fps,
-                    cx=min(1.0, max(0.0, (x + face_w / 2.0) / width)),
-                    cy=min(1.0, max(0.0, (y + face_h / 2.0) / height)),
-                    detected=True,
-                )
-            )
+    points, _counts = _track_points_in_range(
+        source,
+        {"default": cascade},
+        ffmpeg,
+        source_start_sec=source_start_sec,
+        source_end_sec=source_end_sec,
+        sample_fps=sample_fps,
+        edited_start_sec=edited_start_sec,
+        timeout_sec=None,
+        progress_dir=None,
+    )
     return points
+
+
+def track_speaker(
+    video_path: Path,
+    start_sec: float,
+    end_sec: float,
+    *,
+    sample_fps: float = 2.0,
+    speaker_x_hint: float | None = None,
+    timeout_sec: float | None = None,
+    progress_dir: Path | None = None,
+) -> tuple[list[FaceTrackPoint], str]:
+    """Track the speaker over ``[start, end)``; return points + method."""
+    hint = _validate_hint(speaker_x_hint)
+    if end_sec <= start_sec or sample_fps <= 0:
+        return [], TRACKING_CENTERED
+    if hint is not None:
+        return (
+            _hint_points(
+                source_start_sec=float(start_sec),
+                source_end_sec=float(end_sec),
+                edited_start_sec=float(start_sec),
+                sample_fps=float(sample_fps),
+                hint=hint,
+            ),
+            TRACKING_MANUAL,
+        )
+    source = Path(video_path).expanduser()
+    if not source.is_file():
+        return [], TRACKING_CENTERED
+    loaded = _load_detectors()
+    if loaded is None:
+        return [], TRACKING_CENTERED
+    detectors, ffmpeg = loaded
+    points, counts = _track_points_in_range(
+        source,
+        detectors,
+        ffmpeg,
+        source_start_sec=float(start_sec),
+        source_end_sec=float(end_sec),
+        sample_fps=float(sample_fps),
+        edited_start_sec=float(start_sec),
+        timeout_sec=timeout_sec,
+        progress_dir=progress_dir,
+    )
+    return points, _method_from_counts(counts)
 
 
 def track_speaker_centers(
@@ -106,26 +351,17 @@ def track_speaker_centers(
     end_sec: float,
     *,
     sample_fps: float = 2.0,
+    speaker_x_hint: float | None = None,
 ) -> list[FaceTrackPoint]:
-    """Detect the largest frontal face per sampled frame (2 fps)."""
-    if end_sec <= start_sec or sample_fps <= 0:
-        return []
-    source = Path(video_path).expanduser()
-    if not source.is_file():
-        return []
-    detector = _load_detector()
-    if detector is None:
-        return []
-    cascade, ffmpeg = detector
-    return _detect_points_in_range(
-        source,
-        cascade,
-        ffmpeg,
-        source_start_sec=float(start_sec),
-        source_end_sec=float(end_sec),
-        sample_fps=float(sample_fps),
-        edited_start_sec=float(start_sec),
+    """Detect the largest speaker anchor per sampled frame (2 fps)."""
+    points, _method = track_speaker(
+        video_path,
+        start_sec,
+        end_sec,
+        sample_fps=sample_fps,
+        speaker_x_hint=speaker_x_hint,
     )
+    return points
 
 
 def _segment_values(
@@ -153,50 +389,100 @@ def _segment_values(
     return start, end, edited, duration
 
 
-def track_speaker_centers_from_segments(
+def track_speaker_from_segments(
     video_path: Path,
     source_segments: Sequence[Any],
     *,
     sample_fps: float = 2.0,
-) -> list[FaceTrackPoint]:
-    """Track faces over real source segments, in edited (Short) time.
+    speaker_x_hint: float | None = None,
+    timeout_sec: float | None = None,
+    progress_dir: Path | None = None,
+) -> tuple[list[FaceTrackPoint], str]:
+    """Track speakers over real source segments, in edited (Short) time.
 
     Each segment (as returned by
     ``vf_core.envelope.map_edited_window_to_source``) is sampled at its
     *source* interval and points are remapped to
     ``[edited_start, edited_start + duration]``, so mode ``2b`` cuts
     stay frame-synchronized with the sliced Short timeline.
+    Returns ``(points, tracking_method)``.
     """
+    hint = _validate_hint(speaker_x_hint)
     if sample_fps <= 0:
-        return []
-    source = Path(video_path).expanduser()
-    if not source.is_file():
-        return []
-    detector = _load_detector()
-    if detector is None:
-        return []
-    cascade, ffmpeg = detector
-    points: list[FaceTrackPoint] = []
-    edited_cursor = 0.0
-    for segment in source_segments:
-        values = _segment_values(segment)
-        if values is None:
-            continue
-        seg_start, seg_end, seg_edited, seg_duration = values
-        edited_start = edited_cursor if seg_edited is None else seg_edited
-        points.extend(
-            _detect_points_in_range(
-                source,
-                cascade,
-                ffmpeg,
-                source_start_sec=seg_start,
-                source_end_sec=seg_end,
-                sample_fps=float(sample_fps),
-                edited_start_sec=edited_start,
+        return [], TRACKING_CENTERED
+    segments = [
+        values
+        for segment in source_segments
+        if (values := _segment_values(segment)) is not None
+    ]
+    if hint is not None:
+        hint_points: list[FaceTrackPoint] = []
+        edited_cursor = 0.0
+        for seg_start, seg_end, seg_edited, seg_duration in segments:
+            edited_start = (
+                edited_cursor if seg_edited is None else seg_edited
             )
+            hint_points.extend(
+                _hint_points(
+                    source_start_sec=seg_start,
+                    source_end_sec=seg_end,
+                    edited_start_sec=edited_start,
+                    sample_fps=float(sample_fps),
+                    hint=hint,
+                )
+            )
+            edited_cursor = edited_start + seg_duration
+        hint_points.sort(key=lambda point: point.time_sec)
+        return hint_points, TRACKING_MANUAL
+    source = Path(video_path).expanduser()
+    if not source.is_file() or not segments:
+        return [], TRACKING_CENTERED
+    loaded = _load_detectors()
+    if loaded is None:
+        return [], TRACKING_CENTERED
+    detectors, ffmpeg = loaded
+    points: list[FaceTrackPoint] = []
+    total_counts = {
+        TRACKING_FACE: 0,
+        TRACKING_UPPERBODY: 0,
+        TRACKING_MOTION: 0,
+    }
+    edited_cursor = 0.0
+    for seg_start, seg_end, seg_edited, seg_duration in segments:
+        edited_start = edited_cursor if seg_edited is None else seg_edited
+        seg_points, seg_counts = _track_points_in_range(
+            source,
+            detectors,
+            ffmpeg,
+            source_start_sec=seg_start,
+            source_end_sec=seg_end,
+            sample_fps=float(sample_fps),
+            edited_start_sec=edited_start,
+            timeout_sec=timeout_sec,
+            progress_dir=progress_dir,
         )
+        points.extend(seg_points)
+        for key in total_counts:
+            total_counts[key] += seg_counts.get(key, 0)
         edited_cursor = edited_start + seg_duration
     points.sort(key=lambda point: point.time_sec)
+    return points, _method_from_counts(total_counts)
+
+
+def track_speaker_centers_from_segments(
+    video_path: Path,
+    source_segments: Sequence[Any],
+    *,
+    sample_fps: float = 2.0,
+    speaker_x_hint: float | None = None,
+) -> list[FaceTrackPoint]:
+    """Track faces over real source segments, in edited (Short) time."""
+    points, _method = track_speaker_from_segments(
+        video_path,
+        source_segments,
+        sample_fps=sample_fps,
+        speaker_x_hint=speaker_x_hint,
+    )
     return points
 
 

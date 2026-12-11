@@ -389,7 +389,9 @@ def test_first_30s_and_smart_change_only_selected_moments(
             ),
         )
 
-    assert changed(first_mp4, 17.5) > 0.002
+    # 17.5 is a chunk boundary: \\fad(50,30) makes the exact first
+    # frame transparent, so sample inside the event instead.
+    assert changed(first_mp4, 17.9) > 0.002
     assert changed(first_mp4, 33.0) < 0.0005
     assert changed(smart_mp4, 1.5) > 0.002
     assert changed(smart_mp4, 9.5) > 0.002

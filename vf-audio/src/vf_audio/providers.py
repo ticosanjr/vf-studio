@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 import time
@@ -24,6 +25,7 @@ from vf_core.ffmpeg import (
     probe_media,
     run_ffmpeg_safe,
 )
+from vf_core.progress import compute_task_timeout
 
 from .models import AudioCandidate, AudioKind, AudioProvider
 
@@ -52,6 +54,23 @@ _VOCAL_BLOCKLIST = frozenset(
         "voice",
         "acapella",
     }
+)
+_SFX_SPEECH_BLOCKLIST = (
+    "lingua libre",
+    "ll-q",
+    "pronunciation",
+    "pronounced",
+    "spoken",
+    "speech",
+    "voice",
+    "vocal",
+    "saying",
+    "en-us-",
+    "en-uk-",
+    "fr-",
+    "pt-",
+    "es-",
+    "de-",
 )
 AUDIO_EXTENSIONS = {".mp3", ".ogg", ".wav", ".flac", ".m4a"}
 OPENVERSE_AUDIO_API = "https://api.openverse.org/v1/audio/"
@@ -152,6 +171,15 @@ def _duration_acceptable(kind: AudioKind, duration_sec: float) -> bool:
     return duration_sec <= MAX_SFX_DURATION_SEC
 
 
+def _is_speech_blocked(
+    *fields: str,
+) -> bool:
+    folded = " ".join(str(field or "") for field in fields).casefold()
+    if not folded.strip():
+        return False
+    return any(term in folded for term in _SFX_SPEECH_BLOCKLIST)
+
+
 def _online_candidate(
     *,
     candidate_id: str,
@@ -176,6 +204,13 @@ def _online_candidate(
     if classified is None:
         return None
     if not _duration_acceptable(kind, duration_sec):
+        return None
+    if kind == "sfx" and _is_speech_blocked(
+        title,
+        source_url,
+        download_url,
+        creator,
+    ):
         return None
     license_label, license_safe, attribution = classified
     return AudioCandidate(
@@ -217,11 +252,15 @@ def _request_with_retry(
     *,
     params: dict[str, Any] | None = None,
     retry_delays: Sequence[float] | None = None,
+    timeout: float | None = None,
 ) -> httpx.Response:
     delays = list(RETRY_DELAYS if retry_delays is None else retry_delays)
     while True:
         try:
-            response = client.get(url, params=params)
+            request_kwargs: dict[str, Any] = {"params": params}
+            if timeout is not None:
+                request_kwargs["timeout"] = timeout
+            response = client.get(url, **request_kwargs)
         except httpx.TimeoutException:
             if not delays:
                 raise
@@ -649,6 +688,11 @@ def _local_candidates(
             continue
         if not _duration_acceptable(kind, probe.duration_sec):
             continue
+        if kind == "sfx" and _is_speech_blocked(
+            path.name,
+            str(path),
+        ):
+            continue
         collected.append(
             AudioCandidate(
                 candidate_id=_safe_stem(f"local-{path.stem}"),
@@ -684,7 +728,12 @@ def _local_candidates(
     return pool[:limit]
 
 
-def _convert_to_wav(source: Path, dest: Path) -> None:
+def _convert_to_wav(
+    source: Path,
+    dest: Path,
+    *,
+    timeout: float = 180.0,
+) -> None:
     ffmpeg = find_ffmpeg()
     run_ffmpeg_safe(
         [
@@ -701,7 +750,7 @@ def _convert_to_wav(source: Path, dest: Path) -> None:
             "pcm_s16le",
             str(dest),
         ],
-        timeout=180.0,
+        timeout=float(timeout),
         stage="vf_audio_prepare_wav",
     )
 
@@ -732,6 +781,7 @@ def _trim_sfx_burst(
     dest_wav: Path,
     *,
     trim_sfx_max_sec: float = SFX_TRIM_MAX_SEC,
+    timeout: float = 120.0,
 ) -> None:
     """Cut the first burst ([onset−0,05, onset+trim]) with 0,08 s fade-out."""
     audio, sample_rate = read_wav_mono_float32(source_wav)
@@ -764,7 +814,7 @@ def _trim_sfx_burst(
             "pcm_s16le",
             str(dest_wav),
         ],
-        timeout=120.0,
+        timeout=float(timeout),
         stage="vf_audio_sfx_trim",
     )
 
@@ -776,6 +826,7 @@ def prepare_audio_wav(
     target_lufs: float | None = None,
     kind: AudioKind | None = None,
     trim_sfx_max_sec: float = SFX_TRIM_MAX_SEC,
+    timeout_sec: float | None = None,
 ) -> tuple[Path, MediaProbe]:
     """Convert valid audio to atomic PCM16 48 kHz stereo WAV.
 
@@ -789,6 +840,17 @@ def prepare_audio_wav(
     if dest.suffix.lower() != ".wav":
         dest = dest.with_suffix(".wav")
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if timeout_sec is None:
+        try:
+            source_duration = float(probe_media(source).duration_sec)
+        except CoreMediaError:
+            source_duration = 60.0
+        timeout_sec = compute_task_timeout(
+            source_duration,
+            base_sec=120.0,
+            per_unit_sec=1.0,
+            max_sec=600.0,
+        )
     temporary = dest.with_name(
         f"{dest.stem}.tmp.{uuid4().hex}.wav"
     )
@@ -805,11 +867,19 @@ def prepare_audio_wav(
                     true_peak_dbtp=-1.5,
                     sample_rate=48000,
                 )
-                _convert_to_wav(intermediate, temporary)
+                _convert_to_wav(
+                    intermediate,
+                    temporary,
+                    timeout=float(timeout_sec),
+                )
             finally:
                 intermediate.unlink(missing_ok=True)
         else:
-            _convert_to_wav(source, temporary)
+            _convert_to_wav(
+                source,
+                temporary,
+                timeout=float(timeout_sec),
+            )
         probe = probe_media(temporary)
         if not probe.has_audio or probe.duration_sec <= 0:
             raise ValueError("invalid_audio_asset")
@@ -825,6 +895,7 @@ def prepare_audio_wav(
                     temporary,
                     trimmed,
                     trim_sfx_max_sec=float(trim_sfx_max_sec),
+                    timeout=float(timeout_sec),
                 )
                 trimmed.replace(temporary)
             finally:
@@ -853,8 +924,18 @@ def _download_prepared(
     raw_temp = output_dir / (
         f".{stem}.tmp.{uuid4().hex}{_audio_suffix(candidate.download_url)}"
     )
+    download_timeout = compute_task_timeout(
+        1,
+        base_sec=30.0,
+        per_unit_sec=30.0,
+        max_sec=120.0,
+    )
     try:
-        response = _request_with_retry(client, candidate.download_url)
+        response = _request_with_retry(
+            client,
+            candidate.download_url,
+            timeout=download_timeout,
+        )
         response.raise_for_status()
         raw_temp.write_bytes(response.content)
         _prepared, probe = prepare_audio_wav(
@@ -927,6 +1008,54 @@ def _provider_order(
         if name in default and name not in ordered:
             ordered.append(name)
     return ordered
+
+
+def _persist_audio_catalog(
+    output_dir: Path,
+    candidates: Sequence[AudioCandidate],
+) -> None:
+    catalog_path = Path(output_dir) / "audio_catalog.json"
+    catalog: dict[str, Any] = {}
+    if catalog_path.is_file():
+        try:
+            existing = json.loads(
+                catalog_path.read_text(encoding="utf-8-sig")
+            )
+        except (OSError, ValueError):
+            existing = None
+        if isinstance(existing, dict):
+            catalog = existing
+    for candidate in candidates:
+        catalog[candidate.candidate_id] = {
+            "local_path": candidate.local_path,
+            "kind": candidate.kind,
+            "provider": candidate.provider,
+            "title": candidate.title,
+            "creator": candidate.creator,
+            "license": candidate.license,
+            "license_version": candidate.license_version,
+            "license_safe": candidate.license_safe,
+            "attribution_required": candidate.attribution_required,
+            "source_url": candidate.source_url,
+            "download_url": candidate.download_url,
+            "duration_sec": candidate.duration_sec,
+            "sample_rate": candidate.sample_rate,
+            "channels": candidate.channels,
+        }
+    if not catalog:
+        return
+    catalog_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = catalog_path.with_name(
+        f".{catalog_path.name}.tmp.{uuid4().hex}"
+    )
+    try:
+        temporary.write_text(
+            json.dumps(catalog, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        temporary.replace(catalog_path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def search_audio(
@@ -1040,6 +1169,14 @@ def search_audio(
                     and _is_vocal_title(candidate.title)
                 ):
                     continue
+                if kind == "sfx" and _is_speech_blocked(
+                    candidate.title,
+                    candidate.source_url,
+                    candidate.download_url,
+                    candidate.creator,
+                    candidate.local_path,
+                ):
+                    continue
                 if provider == "local":
                     results.append(candidate)
                     continue
@@ -1090,4 +1227,5 @@ def search_audio(
                     )
                 if results:
                     break
+    _persist_audio_catalog(output, results)
     return results, warnings

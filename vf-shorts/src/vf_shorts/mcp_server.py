@@ -38,6 +38,8 @@ _FIX_HINTS = {
         "Use end_sec > start_sec dentro da duração editada do vídeo."
     ),
     "invalid_split_ratio": "Use split_ratio entre 0.15 e 0.85.",
+    "invalid_speaker_x_hint": "Use speaker_x_hint entre 0.0 e 1.0.",
+    "invalid_bottom_fit_mode": 'Use bottom_fit_mode "cover" ou "blur_bg".',
     "short_bottom_media_missing": (
         "Confira bottom_media_path: o arquivo precisa existir."
     ),
@@ -82,6 +84,8 @@ def _error_code(exc: Exception) -> str:
         "missing_short_input",
         "invalid_short_bounds",
         "invalid_split_ratio",
+        "invalid_speaker_x_hint",
+        "invalid_bottom_fit_mode",
         "short_bottom_media_missing",
         "subtitle_not_found",
         "transcript_not_found",
@@ -269,8 +273,10 @@ def shorts_create_impl(
     layout: Literal["full_face", "split_screen"] = "full_face",
     bottom_media_path: str = "",
     bottom_media_start_sec: float = 0.0,
+    bottom_fit_mode: Literal["cover", "blur_bg"] = "cover",
     subtitle_ass_path: str = "",
     track_face: bool = True,
+    speaker_x_hint: float | None = None,
     split_ratio: float = 0.50,
     short_name: str = "short_01",
 ) -> dict[str, Any]:
@@ -291,8 +297,10 @@ def shorts_create_impl(
         layout=layout,
         bottom_media_path=bottom_media_path,
         bottom_media_start_sec=bottom_media_start_sec,
+        bottom_fit_mode=bottom_fit_mode,
         subtitle_ass_path=subtitle_ass_path,
         track_face=track_face,
+        speaker_x_hint=speaker_x_hint,
         split_ratio=split_ratio,
         short_name=short_name,
     )
@@ -310,8 +318,10 @@ def shorts_create(
     layout: Literal["full_face", "split_screen"] = "full_face",
     bottom_media_path: str = "",
     bottom_media_start_sec: float = 0.0,
+    bottom_fit_mode: Literal["cover", "blur_bg"] = "cover",
     subtitle_ass_path: str = "",
     track_face: bool = True,
+    speaker_x_hint: float | None = None,
     split_ratio: float = 0.50,
     short_name: str = "short_01",
 ) -> dict[str, Any]:
@@ -326,8 +336,10 @@ def shorts_create(
         layout=layout,
         bottom_media_path=bottom_media_path,
         bottom_media_start_sec=bottom_media_start_sec,
+        bottom_fit_mode=bottom_fit_mode,
         subtitle_ass_path=subtitle_ass_path,
         track_face=track_face,
+        speaker_x_hint=speaker_x_hint,
         split_ratio=split_ratio,
         short_name=short_name,
     )

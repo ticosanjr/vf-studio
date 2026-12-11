@@ -29,6 +29,7 @@ from vf_core.contracts import (
     read_json_model,
     write_json_atomic,
 )
+from vf_core.progress import TaskProgress
 
 from . import __version__, aligner, nle, planner, recut, render, verify
 from .asr import (
@@ -166,6 +167,10 @@ async def _run_with_progress(
 
 
 _FIX_HINTS = {
+    "merge_mode_requires_add_params": (
+        "Use add_trim_clips/add_discard_clip_ids/add_confirm_* "
+        "com update_mode='merge' ou troque para update_mode='replace'."
+    ),
     "validation_error": "Revise os parametros da tool antes de repetir.",
     "file_not_found": "Confira o caminho do video/work_dir e rode cut_analyze.",
     "executable_not_found": (
@@ -251,6 +256,10 @@ def _tool_error(fn: Callable[..., dict[str, object]], exc: Exception) -> dict[st
         code = "file_not_found"
     elif isinstance(exc, PermissionError):
         code = "output_file_locked"
+    elif isinstance(exc, ValueError) and (
+        "merge_mode_requires_add_params" in str(exc)
+    ):
+        code = "merge_mode_requires_add_params"
     elif isinstance(exc, (ValueError, TypeError)):
         code = "validation_error"
     else:
@@ -396,6 +405,7 @@ def _record_read_state(
     work: Path,
     transcript: dict[str, object],
     clip_ids: Sequence[int],
+    next_offset: int | None = None,
 ) -> dict[str, object]:
     all_ids = _clip_ids_from_transcript(transcript)
     sha = _transcript_sha256(work)
@@ -418,7 +428,7 @@ def _record_read_state(
     return {
         "read": len(read_ids),
         "total": len(all_ids),
-        "complete": read_ids == all_ids,
+        "complete": read_ids == all_ids and next_offset is None,
     }
 
 
@@ -643,7 +653,9 @@ def _analyze_impl(
     prompt_sha256 = hashlib.sha256(
         f"{resolved_prompt}\0{hotwords_used or ''}".encode()
     ).hexdigest()
+    task_progress = TaskProgress(work, "analyze", 3)
     _emit_progress(work, "analyze", 0, 3, progress_cb)
+    task_progress.update(0, "analyze")
     analysis_path = work / "analysis.json"
 
     if sample_only:
@@ -676,6 +688,7 @@ def _analyze_impl(
             glossary_terms,
         )
         _emit_progress(work, "analyze", 3, 3, progress_cb)
+        task_progress.update(3, "analyze")
         return {
             "ok": True,
             "sample_only": True,
@@ -743,6 +756,7 @@ def _analyze_impl(
             glossary_terms,
         )
         _emit_progress(work, "analyze", 3, 3, progress_cb)
+        task_progress.update(3, "analyze")
         return {
             "ok": True,
             "cached": True,
@@ -789,6 +803,7 @@ def _analyze_impl(
 
     assets = ensure_analysis_assets(video, work, force=force)
     _emit_progress(work, "analyze", 1, 3, progress_cb)
+    task_progress.update(1, "analyze")
     info = assets.media
     audio = load_wav_16k_float32(assets.wav_path)
     rms = np.load(assets.rms_path, allow_pickle=False)
@@ -858,6 +873,7 @@ def _analyze_impl(
     )
     _reset_read_state(work, transcript)
     _emit_progress(work, "analyze", 3, 3, progress_cb)
+    task_progress.update(3, "analyze")
 
     analysis_payload = json.loads(
         assets.analysis_json.read_text(encoding="utf-8-sig")
@@ -1098,7 +1114,9 @@ def _transcript_impl(
             if isinstance(item.get("clip_id"), int)
             and not isinstance(item.get("clip_id"), bool)
         ]
-        read_progress = _record_read_state(work, transcript, page_ids)
+        read_progress = _record_read_state(
+            work, transcript, page_ids, next_offset
+        )
         payload: dict[str, object] = {
             "ok": True,
             "time_unit": "seconds",
@@ -1265,7 +1283,26 @@ def _plan_impl(
     verify_audio: bool = False,
     verify_model_factory: Callable[..., object] | None = None,
 ) -> dict[str, object]:
+    if update_mode == "merge" and any(
+        [
+            discard_clip_ids,
+            trim_clips,
+            confirm_keep_clip_ids,
+            confirm_drop_clip_ids,
+            confirm_verify_clip_ids,
+        ]
+    ):
+        raise ValueError(
+            "merge_mode_requires_add_params: use add_trim_clips/"
+            "add_discard_clip_ids/add_confirm_* with "
+            "update_mode='merge' or switch to update_mode='replace'."
+        )
     work = Path(work_dir).resolve()
+    verify_progress: TaskProgress | None = (
+        TaskProgress(work, "verify", 2) if verify_audio else None
+    )
+    if verify_progress is not None:
+        verify_progress.update(0, "verify")
     if require_full_read and not dry_run:
         blocked = _incomplete_read_payload(work)
         if blocked is not None:
@@ -1318,6 +1355,8 @@ def _plan_impl(
         verify_audio=verify_audio,
         verify_model_factory=verify_model_factory,
     )
+    if verify_progress is not None and not dry_run:
+        verify_progress.done("ok")
     next_steps: list[str] = []
     if not plan.repetition_gate_passed:
         next_steps.append(

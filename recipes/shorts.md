@@ -17,12 +17,18 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
 3. Crie os três projetos com `shorts_create`:
    - `short_01/short_01.kdenlive` com `layout="full_face"`;
    - `short_02/short_02.kdenlive` com `layout="split_screen"` usando um
-     B-roll da etapa de vídeo longo em `bottom_media_path`;
-   - `short_03/short_03.kdenlive` com `layout="split_screen"` ou
-     `"full_face"`.
+     B-roll da etapa de vídeo longo em `bottom_media_path`
+     (`bottom_fit_mode="cover"`, metade inferior 100% preenchida);
+   - `short_03/short_03.kdenlive` com `layout="split_screen"` e
+     `bottom_fit_mode="blur_bg"` (fundo desfocado), ou `"full_face"` se
+     não houver mídia inferior adequada.
+   Confira `tracking_method`/`speaker_cx_median`/`warnings` de cada um
+   (`face_tracking_fallback_centered` quando centrado; `speaker_x_hint`
+   força `manual_hint`).
 4. Para cada Short, rode `captions_generate(..., caption_mode="full",
    preset="opus_punch", align_words="auto")` sobre o `job_state_path`
-   daquele Short, atualizando o `.kdenlive` com legendas 9:16.
+   daquele Short, atualizando cada `short_0X.kdenlive` **no lugar**
+   (in-place) com legendas 9:16.
 
 ## Entrega
 

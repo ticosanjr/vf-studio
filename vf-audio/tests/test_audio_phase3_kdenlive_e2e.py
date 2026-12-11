@@ -738,3 +738,65 @@ def test_dialogue_track_gain_peak_limited_misses_target(
     assert (
         output / "stages" / "crest_track_audio.kdenlive"
     ).is_file()
+
+
+def test_apply_audio_by_candidate_id(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    tone = _make_tone_wav(tmp_path / "tone.wav", seconds=1.5, freq=880)
+    job_path, _ass = _job(tmp_path, video, with_layers=False)
+    output = tmp_path / "candidate out"
+    output.mkdir(parents=True)
+    (output / "audio_catalog.json").write_text(
+        json.dumps(
+            {
+                "sfx-whoosh-1": {
+                    "local_path": str(tone.resolve()),
+                    "kind": "sfx",
+                    "provider": "openverse",
+                    "title": "Whoosh transition",
+                    "creator": "Ada Lovelace",
+                    "license": "CC0",
+                    "license_version": "",
+                    "source_url": "https://ov.test/whoosh",
+                    "duration_sec": 1.5,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = apply_audio_project(
+        output_dir=output,
+        job_state_path=job_path,
+        sfx=[
+            {
+                "asset_id": "whoosh_sfx",
+                "candidate_id": "sfx-whoosh-1",
+                "at_sec": 0.5,
+            }
+        ],
+        normalize_dialogue=False,
+    )
+
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    assert len(manifest.assets) == 1
+    asset = manifest.assets[0]
+    assert asset.kind == "sfx"
+    assert asset.creator == "Ada Lovelace"
+    assert asset.provider == "openverse"
+    assert asset.license == "CC0"
+    assert Path(asset.path).is_file()
+
+    with pytest.raises(ValueError, match="audio_candidate_not_found"):
+        apply_audio_project(
+            output_dir=tmp_path / "candidate missing out",
+            job_state_path=job_path,
+            sfx=[
+                {
+                    "asset_id": "whoosh_sfx",
+                    "candidate_id": "sfx-nao-existe",
+                    "at_sec": 0.5,
+                }
+            ],
+            normalize_dialogue=False,
+        )

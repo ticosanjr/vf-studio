@@ -350,14 +350,34 @@ _PT_EN_TERMS: dict[str, str] = {
 }
 
 _CONCEPT_QUERIES: tuple[tuple[str, str], ...] = (
+    ("corrida de ia", "artificial intelligence chip technology"),
     ("centro de dados", "data center server room"),
     ("sala de servidores", "data center server room"),
     ("data center", "data center server room"),
     ("inteligencia artificial", "artificial intelligence technology"),
+    ("chip", "microchip processor technology"),
+    ("processador", "microchip processor technology"),
+    ("robo", "robot artificial intelligence"),
+    ("em casa", "home interior living room"),
     ("equipe", "office laptop team"),
     ("escritorio", "office laptop team"),
     ("notebook", "person using laptop office"),
     ("trabalhando", "office laptop team"),
+    ("praia", "beach ocean waves"),
+    ("montanha", "mountain landscape nature"),
+    ("floresta", "forest nature trees"),
+    ("cidade", "city skyline streets"),
+    ("carro", "car driving road"),
+    ("viagem", "travel landscape journey"),
+)
+
+_BLOCKED_QUERIES = frozenset(
+    {
+        "b-roll footage",
+        "day footage",
+        "house footage",
+        "running footage",
+    }
 )
 
 
@@ -372,22 +392,22 @@ def _queries(terms: list[str], text: str) -> list[str]:
         english_term = _PT_EN_TERMS.get(_fold(term))
         if english_term and english_term not in translated:
             translated.append(english_term)
-    for size in (3, 2, 1):
+    for size in (3, 2):
         if len(translated) >= size:
-            query = " ".join(translated[:size] + ["footage"])
+            query = " ".join(translated[:size])
             if query not in queries:
                 queries.append(query)
-            break
-    if translated and len(queries) < 3:
-        query = " ".join(translated[:2])
-        if query and query not in queries:
-            queries.append(query)
-    if len(queries) < 2:
-        queries.append("b-roll footage")
-    if len(queries) < 2:
+    if translated and translated[0] not in queries:
+        queries.append(translated[0])
+    queries = [
+        query
+        for query in queries
+        if query.casefold() not in _BLOCKED_QUERIES
+    ]
+    if len(queries) < 2 and "stock footage" not in queries:
         queries.append("stock footage")
-    if len(queries) == 1:
-        queries.append("stock footage")
+    if len(queries) < 2:
+        queries.append("technology innovation")
     return queries[:3]
 
 
@@ -575,7 +595,12 @@ def _paired_slots(
     skip_initial_sec: float,
 ) -> list[BrollSlotSuggestion]:
     if duration >= density_sec:
-        window_count = max(1, int(math.floor(duration / density_sec)))
+        full_windows = int(math.floor(duration / density_sec))
+        tail_sec = duration - full_windows * density_sec
+        window_count = max(
+            1,
+            full_windows + (1 if tail_sec >= 20.0 else 0),
+        )
     else:
         window_count = 1
     paired: list[BrollSlotSuggestion] = []

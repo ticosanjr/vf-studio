@@ -17,15 +17,24 @@ from typing import Any, Literal
 from fastmcp import FastMCP
 from vf_core import __version__ as vf_core_version
 from vf_core.browser import find_windows_browser
+from vf_core.contracts import (
+    EditedTranscript,
+    JobState,
+    StageManifest,
+    read_json_model,
+)
 from vf_core.env import configure_clean_cli
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
+from vf_core.transcript import resolve_transcript
 
 from . import __version__
+from .camera_fx import suggest_camera_fx
 from .models import MotionGraphicSpec, MotionTemplateKind, WebScrollSpec
 from .pipeline import apply_motion_project, render_motion_kdenlive
 from .renderer import capture_web_scroll_mp4, render_html_alpha_webm
+from .subject_matte import matte_health_check
 from .templates import render_template
 
 mcp = FastMCP("vf-motion", version=__version__)
@@ -115,6 +124,14 @@ _FIX_HINTS = {
         "Instale vf-motion[matte] ou use text_behind sem matte."
     ),
     "matte_window_too_long": "Use janelas text_behind de no máximo 8 s.",
+    "matte_timeout": (
+        "O recorte rembg excedeu o prazo; aumente timeout_sec ou use "
+        "fallback_on_matte_error=True para manter só o letreiro."
+    ),
+    "motion_render_timeout": (
+        "O render Playwright excedeu o prazo proporcional; aumente "
+        "timeout_sec ou reduza duração/fps."
+    ),
     "transcript_not_found": (
         "Rode cut_plan (2b) ou forneça edited_transcript.json/"
         "transcript_path."
@@ -134,6 +151,12 @@ _FIX_HINTS = {
 
 
 def _error_code(exc: Exception) -> str:
+    if isinstance(exc, TimeoutError):
+        message = str(exc)
+        if "motion_render_timeout" in message:
+            return "motion_render_timeout"
+        if "matte_timeout" in message:
+            return "matte_timeout"
     if isinstance(exc, CoreMediaError):
         if exc.code in {
             "melt_not_found",
@@ -164,6 +187,8 @@ def _error_code(exc: Exception) -> str:
         "unknown_motion_template",
         "browser_not_found",
         "matte_dependency_missing",
+        "matte_timeout",
+        "motion_render_timeout",
         "matte_window_too_long",
         "transcript_not_found",
         "invalid_transcript_schema",
@@ -219,7 +244,7 @@ def _frei0r_corners_ok(melt: Path | None) -> bool:
     return "frei0r.c0rners" in (completed.stdout + completed.stderr)
 
 
-def _health_payload() -> dict[str, Any]:
+def _health_payload(smoke_matte: bool = False) -> dict[str, Any]:
     ffmpeg: str | None = None
     ffprobe: str | None = None
     nvenc_payload: dict[str, object] | None = None
@@ -252,6 +277,7 @@ def _health_payload() -> dict[str, Any]:
         ),
         "matte_ok": importlib.util.find_spec("rembg") is not None,
         "frei0r_corners_ok": _frei0r_corners_ok(melt),
+        "matte_health": matte_health_check(smoke_test=smoke_matte),
     }
 
 
@@ -261,15 +287,21 @@ def run_self_check() -> dict[str, Any]:
 
 
 @tool_guard
-def motion_health_impl(work_dir: str = "") -> dict[str, Any]:
+def motion_health_impl(
+    work_dir: str = "",
+    smoke_matte: bool = False,
+) -> dict[str, Any]:
     """Report FFmpeg, melt, NVENC, browser, Playwright and matte."""
-    return _health_payload()
+    return _health_payload(smoke_matte=smoke_matte)
 
 
 @mcp.tool
-def motion_health(work_dir: str = "") -> dict[str, Any]:
+def motion_health(
+    work_dir: str = "",
+    smoke_matte: bool = False,
+) -> dict[str, Any]:
     """Report FFmpeg, melt, NVENC, browser, Playwright and matte."""
-    return motion_health_impl(work_dir)
+    return motion_health_impl(work_dir, smoke_matte=smoke_matte)
 
 
 @tool_guard
@@ -447,6 +479,101 @@ def motion_capture_web_scroll(
     )
 
 
+def _resolve_from(base: Path, raw: str) -> Path:
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() else base / path
+
+
+def _load_transcript_and_broll(
+    job_state_path: str,
+    video_path: str,
+    transcript_path: str,
+) -> tuple[EditedTranscript, StageManifest | None]:
+    broll_manifest: StageManifest | None = None
+    if job_state_path:
+        job_path = Path(job_state_path).expanduser()
+        job = read_json_model(job_path, JobState)
+        raw = transcript_path or job.edited_transcript_path
+        if not raw:
+            raise FileNotFoundError("transcript_not_found")
+        path = _resolve_from(job_path.parent, raw)
+        if not path.is_file():
+            raise FileNotFoundError("transcript_not_found")
+        try:
+            transcript = read_json_model(path, EditedTranscript)
+        except ValueError as exc:
+            raise ValueError("invalid_transcript_schema") from exc
+        broll_raw = job.manifests.get("broll")
+        if broll_raw:
+            broll_path = _resolve_from(job_path.parent, broll_raw)
+            if broll_path.is_file():
+                try:
+                    broll_manifest = read_json_model(
+                        broll_path, StageManifest
+                    )
+                except ValueError:
+                    broll_manifest = None
+        return transcript, broll_manifest
+    if not video_path:
+        raise ValueError("missing_motion_input")
+    video = Path(video_path).expanduser().resolve()
+    transcript, _resolved = resolve_transcript(
+        video,
+        transcript_path=(
+            Path(transcript_path) if transcript_path else None
+        ),
+        work_dir=video.parent,
+    )
+    return transcript, None
+
+
+@tool_guard
+def motion_suggest_camera_fx_impl(
+    job_state_path: str = "",
+    video_path: str = "",
+    transcript_path: str = "",
+    max_effects: int = 12,
+    min_gap_sec: float = 18.0,
+) -> dict[str, Any]:
+    """Suggest V1 camera effects from spoken content, avoiding B-roll."""
+    transcript, broll_manifest = _load_transcript_and_broll(
+        job_state_path,
+        video_path,
+        transcript_path,
+    )
+    suggestions = suggest_camera_fx(
+        transcript,
+        broll_manifest=broll_manifest,
+        max_effects=max_effects,
+        min_gap_sec=min_gap_sec,
+    )
+    return {
+        "ok": True,
+        "suggestions": [
+            item.model_dump(mode="json") for item in suggestions
+        ],
+        "count": len(suggestions),
+    }
+
+
+@mcp.tool
+def motion_suggest_camera_fx(
+    job_state_path: str = "",
+    video_path: str = "",
+    transcript_path: str = "",
+    max_effects: int = 12,
+    min_gap_sec: float = 18.0,
+) -> dict[str, Any]:
+    """Suggest V1 camera effects from spoken content, avoiding B-roll."""
+    return motion_suggest_camera_fx_impl(
+        job_state_path=job_state_path,
+        video_path=video_path,
+        transcript_path=transcript_path,
+        max_effects=max_effects,
+        min_gap_sec=min_gap_sec,
+    )
+
+
 @tool_guard
 def motion_apply_impl(
     output_dir: str,
@@ -456,6 +583,7 @@ def motion_apply_impl(
     transcript_path: str = "",
     generate_review_html: bool = True,
     project_name: str = "",
+    fallback_on_matte_error: bool = False,
 ) -> dict[str, Any]:
     """Apply motion items to a cumulative Kdenlive project."""
     result = apply_motion_project(
@@ -472,6 +600,7 @@ def motion_apply_impl(
         ),
         generate_review_html=generate_review_html,
         project_name=project_name,
+        fallback_on_matte_error=fallback_on_matte_error,
     )
     return {"ok": True, **result.model_dump()}
 
@@ -485,6 +614,7 @@ def motion_apply(
     transcript_path: str = "",
     generate_review_html: bool = True,
     project_name: str = "",
+    fallback_on_matte_error: bool = False,
 ) -> dict[str, Any]:
     """Apply motion items to a cumulative Kdenlive project."""
     return motion_apply_impl(
@@ -495,6 +625,7 @@ def motion_apply(
         transcript_path=transcript_path,
         generate_review_html=generate_review_html,
         project_name=project_name,
+        fallback_on_matte_error=fallback_on_matte_error,
     )
 
 

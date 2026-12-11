@@ -43,6 +43,10 @@ _FIX_HINTS = {
     "audio_asset_missing": (
         "Confira local_path: o arquivo precisa existir antes do apply."
     ),
+    "audio_candidate_not_found": (
+        "Busque com audio_search antes e envie um candidate_id "
+        "presente em audio_catalog.json, ou informe local_path."
+    ),
     "sfx_out_of_bounds": "Use at_sec menor que a duração editada do vídeo.",
     "music_out_of_bounds": (
         "Use start_sec menor que a duração editada do vídeo."
@@ -86,6 +90,7 @@ def _error_code(exc: Exception) -> str:
         "missing_audio_input",
         "empty_audio_plan",
         "audio_asset_missing",
+        "audio_candidate_not_found",
         "sfx_out_of_bounds",
         "music_out_of_bounds",
         "audio_track_too_short",

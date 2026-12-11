@@ -323,7 +323,7 @@ def _append_asset_element(
             out=out,
         )
         _property(element, "mlt_service", "avformat-novalidate")
-        _property(element, "audio_index", asset.audio_index)
+        _property(element, "audio_index", asset.audio_index if asset.channels > 0 else -1)
         _property(element, "video_index", asset.video_index)
         _property(element, "mute_on_pause", 0)
     _property(element, "resource", path_string)
@@ -539,36 +539,26 @@ def _append_crop_filter(
     profile: KdenliveProfile,
     *,
     filter_id: int,
+    asset: KdenliveAsset | None = None,
 ) -> None:
     if not _crop_active(clip) or clip.crop is None:
         return
     crop = clip.crop
-    source_in, source_out = _source_range(clip, profile)
-    crop_filter = ET.SubElement(
-        entry,
-        "filter",
-        id=f"filter{filter_id}",
-        **{
-            "in": frames_to_mlt_timecode(
-                source_in,
-                profile.fps_num,
-                profile.fps_den,
-            ),
-            "out": frames_to_mlt_timecode(
-                source_out,
-                profile.fps_num,
-                profile.fps_den,
-            ),
-        },
+    src_w = asset.width if asset is not None and asset.width > 0 else profile.width
+    src_h = (
+        asset.height
+        if asset is not None and asset.height > 0
+        else profile.height
     )
-    _property(crop_filter, "mlt_service", "crop")
-    _property(crop_filter, "kdenlive_id", "crop")
-    _property(crop_filter, "left", crop.left)
-    _property(crop_filter, "right", crop.right)
-    _property(crop_filter, "top", crop.top)
-    _property(crop_filter, "bottom", crop.bottom)
-    _property(crop_filter, "center", "0")
-    _property(crop_filter, "use_profile", "0")
+    crop_w = max(2, src_w - crop.left - crop.right)
+    crop_h = max(2, src_h - crop.top - crop.bottom)
+    crop_filter = ET.SubElement(entry, "filter", id=f"filter{filter_id}")
+    _property(crop_filter, "mlt_service", "avfilter.crop")
+    _property(crop_filter, "kdenlive_id", "avfilter.crop")
+    _property(crop_filter, "av.w", crop_w)
+    _property(crop_filter, "av.h", crop_h)
+    _property(crop_filter, "av.x", crop.left)
+    _property(crop_filter, "av.y", crop.top)
     _property(crop_filter, "kdenlive:collapsed", "0")
 
 
@@ -680,6 +670,7 @@ def _append_clip_filters(
     *,
     kind: Literal["audio", "video"],
     filter_ids: list[int],
+    asset: KdenliveAsset | None = None,
 ) -> None:
     if kind == "audio":
         if clip.fade_in_frames > 0:
@@ -734,6 +725,7 @@ def _append_clip_filters(
                 clip,
                 profile,
                 filter_id=filter_ids[0],
+                asset=asset,
             )
         if clip.corners is not None:
             filter_ids[0] += 1
@@ -764,12 +756,21 @@ def _append_playlist(
     kdenlive_ids: dict[str, int],
     filter_ids: list[int],
     audio_track: bool,
+    assets: dict[str, KdenliveAsset] | None = None,
 ) -> None:
     playlist = ET.SubElement(parent, "playlist", id=playlist_id)
     if audio_track:
         _property(playlist, "kdenlive:audio_track", 1)
     cursor = 0
     for clip in clips:
+        asset = assets.get(clip.asset_id) if assets else None
+        if (
+            asset is not None
+            and asset.kind in {"video", "audio"}
+            and clip.source_in_frame + clip.duration_frames
+            > asset.duration_frames
+        ):
+            raise ValueError("clip_exceeds_asset_duration")
         gap = clip.timeline_in_frame - cursor
         if gap > 0:
             ET.SubElement(
@@ -805,6 +806,7 @@ def _append_playlist(
             profile,
             kind=kind,
             filter_ids=filter_ids,
+            asset=asset,
         )
         cursor = clip.timeline_in_frame + clip.duration_frames
 
@@ -1116,6 +1118,7 @@ def _append_tracks(
             },
             filter_ids=filter_ids,
             audio_track=track.kind == "audio",
+            assets=asset_by_id,
         )
         empty_playlist = ET.SubElement(root, "playlist", id=playlist_b)
         if track.kind == "audio":

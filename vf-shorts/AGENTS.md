@@ -1,4 +1,4 @@
-# vf-shorts v1.1.0 — Shorts 9:16 Kdenlive-first
+# vf-shorts v1.2.0 — Shorts 9:16 Kdenlive-first
 
 Você opera o `vf-shorts` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -17,11 +17,15 @@ Short (`start_sec`/`end_sec`) ou gancho sugerido, layout (`full_face` ou
 3. `shorts_create`: crie o projeto 9:16 do Short na própria pasta-envelope:
    - fatia `BaseTimeline` + `EditedTranscript` (tempos de fonte preservados);
    - `layout="full_face"`: apresentador em tela cheia com face tracking
-     por segmentos-fonte do `BaseTimeline` (deadzone + EMA, ≤25
-     keyframes `qtblend`);
+     multi-estágio (CLAHE `alt2`/`default`/`profile`/`upperbody` →
+     `motion_centroid` → centrado) por segmentos-fonte, deadzone + EMA,
+     ≤25 keyframes `qtblend`; retornos trazem `tracking_method`,
+     `speaker_cx_median` e `warnings` (`face_tracking_fallback_centered`
+     quando centrado); `speaker_x_hint` força `manual_hint`;
    - `layout="split_screen"`: apresentador recortado na metade superior e
-     `bottom_media_path` (imagem cover-cropped ou vídeo em loop até
-     preencher a metade inferior, sem tela preta);
+     `bottom_media_path` (imagem cover-cropped ou vídeo em loop com
+     `avfilter.crop` cobrindo 100% da metade inferior, sem tela preta;
+     `bottom_fit_mode="blur_bg"` compõe fundo desfocado em proxy);
    - `subtitle_ass_path` opcional embute o `.ass` 9:16 no envelope.
 4. Confira `kdenlive_path`, `job_state_path`, layout, janela e
    `face_points` no retorno.

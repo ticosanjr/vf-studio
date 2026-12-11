@@ -34,6 +34,7 @@ class CaptionStylePreset(BaseModel):
         pattern=ASS_COLOR_PATTERN,
     )
     active_scale_pct: int = Field(default=108, ge=100, le=120)
+    animate_pop: bool = True
     description: str = ""
     font_fallbacks: tuple[str, ...] = ()
     border_style: int = Field(default=1, ge=1, le=3)

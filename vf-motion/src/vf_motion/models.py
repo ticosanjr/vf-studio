@@ -25,6 +25,14 @@ MotionPlacementKind = Literal[
     "perspective_25d",
     "text_behind",
     "web_scroll",
+    "camera_fx",
+]
+CameraFxKind = Literal[
+    "zoom_in",
+    "zoom_out",
+    "punch_in",
+    "punch_out",
+    "drift_pan",
 ]
 PerspectivePreset = Literal["tilt_left", "tilt_right", "custom"]
 
@@ -135,6 +143,23 @@ class Perspective25DSpec(BaseModel):
         return self
 
 
+class CameraFxSuggestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(gt=0.0)
+    effect: CameraFxKind
+    reason: str = ""
+    score: float = 0.0
+    signals: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> CameraFxSuggestion:
+        if self.end_sec <= self.start_sec:
+            raise ValueError("camera_fx_invalid_bounds")
+        return self
+
+
 class MotionPlacement(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -154,6 +179,8 @@ class MotionPlacement(BaseModel):
     source_start_sec: float = Field(default=0.0, ge=0.0)
     url: str = ""
     scroll_speed_px_s: float = Field(default=120.0, ge=0.0)
+    effect: CameraFxKind | None = None
+    fallback_on_matte_error: bool = False
     approved: bool = True
     title: str = ""
     provider: str = "local"
@@ -181,6 +208,8 @@ class MotionPlacement(BaseModel):
         if self.kind == "web_scroll":
             if not self.url.lower().startswith(("http://", "https://")):
                 raise ValueError("invalid_web_scroll_url")
+        if self.kind == "camera_fx" and self.effect is None:
+            raise ValueError("missing_camera_fx_effect")
         return self
 
 

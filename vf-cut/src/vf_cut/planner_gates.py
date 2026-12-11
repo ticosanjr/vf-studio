@@ -1033,7 +1033,9 @@ def _aborted_clip_residuals(
             ):
                 action: dict[str, object] = {
                     "clip_id": clip.clip_id,
-                    "trim_end_before_word_index": target_index,
+                    "trim_end_before_word_index": clip.words[
+                        target_index
+                    ].index,
                     "expected_end_before_word": clip.words[
                         target_index
                     ].text,
@@ -2198,6 +2200,64 @@ def _broken_continuity_warnings(
     return warnings
 
 
+_RHETORICAL_PREFIX_TOKENS = frozenset(
+    {
+        "a",
+        "as",
+        "com",
+        "e",
+        "ele",
+        "ela",
+        "fazer",
+        "mas",
+        "nao",
+        "o",
+        "os",
+        "para",
+        "pode",
+        "precisa",
+        "precisar",
+        "que",
+        "se",
+        "sem",
+        "um",
+        "uma",
+        "vai",
+        "voce",
+    }
+)
+
+
+def _is_rhetorical_parallelism(
+    left_tokens: Sequence[str],
+    right_tokens: Sequence[str],
+) -> bool:
+    """True for parallel rhetorical lists sharing a functional prefix."""
+    prefix_len = 0
+    for left_token, right_token in zip(
+        left_tokens, right_tokens, strict=False
+    ):
+        if left_token != right_token:
+            break
+        prefix_len += 1
+    if not 2 <= prefix_len <= 4:
+        return False
+    prefix = left_tokens[:prefix_len]
+    if any(token not in _RHETORICAL_PREFIX_TOKENS for token in prefix):
+        return False
+    left_content = set(
+        _clip_content_tokens(left_tokens[prefix_len:])
+    )
+    right_content = set(
+        _clip_content_tokens(right_tokens[prefix_len:])
+    )
+    return (
+        len(left_content) >= 2
+        and len(right_content) >= 2
+        and left_content.isdisjoint(right_content)
+    )
+
+
 def _internal_restart_residuals(
     kept: Sequence[AtomicClip],
     confirmed: set[int],
@@ -2224,6 +2284,8 @@ def _internal_restart_residuals(
             left_tokens = offsets[index][1]
             right_tokens = offsets[index + 1][1]
             if len(left_tokens) < 2 or len(right_tokens) < 2:
+                continue
+            if _is_rhetorical_parallelism(left_tokens, right_tokens):
                 continue
             span = _find_internal_restart_span(
                 left_tokens,
@@ -2258,10 +2320,12 @@ def _internal_restart_residuals(
             continue
         expected_start = clip.words[start_word].text
         expected_end = clip.words[end_word].text
+        start_original = clip.words[start_word].index
+        end_original = clip.words[end_word].index
         if start_word == 0:
             action: dict[str, object] = {
                 "clip_id": clip.clip_id,
-                "trim_start_at_word_index": end_word,
+                "trim_start_at_word_index": end_original,
                 "expected_start_word": expected_end,
                 "force": True,
             }
@@ -2270,8 +2334,8 @@ def _internal_restart_residuals(
                 "clip_id": clip.clip_id,
                 "excise_ranges": [
                     {
-                        "start_word_index": start_word,
-                        "end_before_word_index": end_word,
+                        "start_word_index": start_original,
+                        "end_before_word_index": end_original,
                         "expected_start_word": expected_start,
                         "expected_end_before_word": expected_end,
                         "force": True,
@@ -2310,17 +2374,30 @@ def _valid_word_index(
     return value
 
 
+def _word_by_original_index(
+    clip: AtomicClip,
+    index: int,
+) -> Word | None:
+    return next(
+        (word for word in clip.words if word.index == index),
+        None,
+    )
+
+
 def _validate_suggested_action(
     action: dict[str, object] | None,
     clips_by_id: dict[int, AtomicClip],
+    original_clips_by_id: dict[int, AtomicClip] | None = None,
 ) -> dict[str, object] | None:
-    """Sync/drop suggested trim fields so they match ``clip.words``.
+    """Sync/drop suggested trim fields against original word indices.
 
-    Every suggested word index is checked against the target clip and
-    its ``expected_*_word`` is rewritten from the real word text, so a
-    suggestion can never surface as ``trim_word_mismatch`` downstream.
-    Invalid trim fields (or the whole trim when nothing valid remains)
-    are removed; non-trim keys such as ``drop_clip_ids`` are kept.
+    When ``original_clips_by_id`` is given (working clips already
+    trimmed), indices are resolved by ``word.index`` on the original
+    clip and ``expected_*_word`` is synced from that original word, so
+    applying the suggestion on the untrimmed clip cannot mismatch.
+    Without originals, legacy positional validation on the working
+    clip applies. Invalid fields are removed; non-trim keys such as
+    ``drop_clip_ids`` are kept.
     """
     if not action:
         return action
@@ -2336,13 +2413,13 @@ def _validate_suggested_action(
     if not has_trim:
         return validated
     raw_clip_id = validated.get("clip_id")
-    clip = (
-        clips_by_id.get(raw_clip_id)  # type: ignore[arg-type]
-        if isinstance(raw_clip_id, int) and not isinstance(
-            raw_clip_id, bool
-        )
+    clip_id = (
+        raw_clip_id
+        if isinstance(raw_clip_id, int)
+        and not isinstance(raw_clip_id, bool)
         else None
     )
+    clip = clips_by_id.get(clip_id) if clip_id is not None else None
     if clip is None or not clip.words:
         for key in (
             "trim_start_at_word_index",
@@ -2353,33 +2430,45 @@ def _validate_suggested_action(
         ):
             validated.pop(key, None)
         return validated or None
-
-    start_index = _valid_word_index(
-        validated.get("trim_start_at_word_index"),
-        clip,
+    original = (
+        (original_clips_by_id or {}).get(clip_id)
+        if clip_id is not None
+        else None
     )
+    use_original = original is not None
+
+    def resolve_trim(value: object) -> tuple[int, str] | None:
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        if use_original:
+            assert original is not None
+            word = _word_by_original_index(original, value)
+            return (value, word.text) if word is not None else None
+        positional = _valid_word_index(value, clip)
+        if positional is None:
+            return None
+        return positional, clip.words[positional].text
+
     if "trim_start_at_word_index" in validated:
-        if start_index is None:
+        resolved = resolve_trim(
+            validated.get("trim_start_at_word_index")
+        )
+        if resolved is None:
             validated.pop("trim_start_at_word_index", None)
             validated.pop("expected_start_word", None)
         else:
-            validated["trim_start_at_word_index"] = start_index
-            validated["expected_start_word"] = clip.words[
-                start_index
-            ].text
-    end_index = _valid_word_index(
-        validated.get("trim_end_before_word_index"),
-        clip,
-    )
+            validated["trim_start_at_word_index"] = resolved[0]
+            validated["expected_start_word"] = resolved[1]
     if "trim_end_before_word_index" in validated:
-        if end_index is None:
+        resolved = resolve_trim(
+            validated.get("trim_end_before_word_index")
+        )
+        if resolved is None:
             validated.pop("trim_end_before_word_index", None)
             validated.pop("expected_end_before_word", None)
         else:
-            validated["trim_end_before_word_index"] = end_index
-            validated["expected_end_before_word"] = clip.words[
-                end_index
-            ].text
+            validated["trim_end_before_word_index"] = resolved[0]
+            validated["expected_end_before_word"] = resolved[1]
 
     raw_ranges = validated.get("excise_ranges")
     if isinstance(raw_ranges, list):
@@ -2387,20 +2476,42 @@ def _validate_suggested_action(
         for raw_range in raw_ranges:
             if not isinstance(raw_range, dict):
                 continue
-            range_start = _valid_word_index(
-                raw_range.get("start_word_index"),
-                clip,
-            )
-            range_end = _valid_word_index(
-                raw_range.get("end_before_word_index"),
-                clip,
-                allow_end=True,
-            )
+            raw_start = raw_range.get("start_word_index")
+            raw_end = raw_range.get("end_before_word_index")
             if (
-                range_start is None
-                or range_end is None
-                or range_end <= range_start
+                isinstance(raw_start, bool)
+                or isinstance(raw_end, bool)
+                or not isinstance(raw_start, int)
+                or not isinstance(raw_end, int)
+                or raw_end <= raw_start
             ):
+                continue
+            if use_original:
+                assert original is not None
+                start_word = _word_by_original_index(
+                    original, raw_start
+                )
+                end_word = _word_by_original_index(original, raw_end)
+                if start_word is None or (
+                    end_word is None
+                    and raw_end != len(original.words)
+                ):
+                    continue
+                expected_end = (
+                    end_word.text
+                    if end_word is not None
+                    else original.words[-1].text
+                )
+                cleaned = dict(raw_range)
+                cleaned["expected_start_word"] = start_word.text
+                cleaned["expected_end_before_word"] = expected_end
+                ranges.append(cleaned)
+                continue
+            range_start = _valid_word_index(raw_start, clip)
+            range_end = _valid_word_index(
+                raw_end, clip, allow_end=True
+            )
+            if range_start is None or range_end is None:
                 continue
             cleaned = dict(raw_range)
             cleaned["start_word_index"] = range_start
@@ -2458,6 +2569,7 @@ def _clip_gate(
     confirmed: set[int],
     *,
     rms_db_10ms: np.ndarray | None = None,
+    original_clips_by_id: dict[int, AtomicClip] | None = None,
 ) -> tuple[list[ResidualRepetition], list[ReviewFlag]]:
     kept = [
         clip
@@ -2553,6 +2665,7 @@ def _clip_gate(
         validated_action = _validate_suggested_action(
             residual.suggested_action,
             clips_by_id,
+            original_clips_by_id,
         )
         if validated_action != residual.suggested_action:
             residual = residual.model_copy(
@@ -2685,7 +2798,7 @@ def _short_boundary_echo_residuals(
                     target = right.words[target_index]
                     action: dict[str, object] = {
                         "clip_id": right.clip_id,
-                        "trim_start_at_word_index": target_index,
+                        "trim_start_at_word_index": target.index,
                         "expected_start_word": target.text,
                         "force": True,
                     }

@@ -97,6 +97,7 @@ def _repair_sentence_words(
     min_last_word_sec: float = 0.22,
     timing_offset_ms: int = 0,
     max_last_word_extension_sec: float = MAX_LAST_WORD_EXTENSION_SEC,
+    alignment_applied: bool = False,
 ) -> list[tuple[str, float, float]]:
     words = _sentence_words(sentence)
     if not words:
@@ -118,7 +119,7 @@ def _repair_sentence_words(
         )
     text, last_start, last_end = shifted[-1]
     sentence_end = sentence.edited_end_sec + delta
-    if sentence_end > last_end:
+    if not alignment_applied and sentence_end > last_end:
         extended = min(
             sentence_end,
             last_end + max_last_word_extension_sec,
@@ -228,6 +229,7 @@ def _selected_words(
     timing_offset_ms: int,
     max_sentence_tail_expand_sec: float = MAX_LAST_WORD_EXTENSION_SEC,
     text_corrections: Mapping[str, str] | None = None,
+    alignment_applied: bool = False,
 ) -> list[tuple[str, float, float, CaptionStylePreset]]:
     selected: list[tuple[str, float, float, CaptionStylePreset]] = []
     for index, sentence in enumerate(transcript.sentences):
@@ -243,6 +245,7 @@ def _selected_words(
             min_last_word_sec=min_last_word_sec,
             timing_offset_ms=timing_offset_ms,
             max_last_word_extension_sec=max_sentence_tail_expand_sec,
+            alignment_applied=alignment_applied,
         )
         repaired = _apply_text_corrections(repaired, text_corrections)
         for text, start, end in repaired:
@@ -360,6 +363,8 @@ def build_caption_chunks(
     timing_offset_ms: int = 0,
     max_sentence_tail_expand_sec: float = MAX_LAST_WORD_EXTENSION_SEC,
     text_corrections: Mapping[str, str] | None = None,
+    alignment_applied: bool = False,
+    warnings_out: list[str] | None = None,
 ) -> list[CaptionChunk]:
     """Filter transcript words by ranges and group them into caption chunks."""
     project_width = width or transcript.width
@@ -386,7 +391,19 @@ def build_caption_chunks(
         timing_offset_ms=timing_offset_ms,
         max_sentence_tail_expand_sec=max_sentence_tail_expand_sec,
         text_corrections=text_corrections,
+        alignment_applied=alignment_applied,
     )
+    effective_tail_linger_sec = (
+        min(float(tail_linger_sec), 0.12)
+        if alignment_applied
+        else float(tail_linger_sec)
+    )
+    if (
+        alignment_applied
+        and effective_tail_linger_sec != float(tail_linger_sec)
+        and warnings_out is not None
+    ):
+        warnings_out.append("tail_linger_clamped")
     normalised = _normalise_words(selected)
     if not normalised:
         return []
@@ -452,6 +469,6 @@ def build_caption_chunks(
             if explicit_ranges and not covers_all
             else None
         ),
-        tail_linger_sec=tail_linger_sec,
+        tail_linger_sec=effective_tail_linger_sec,
     )
     return chunks

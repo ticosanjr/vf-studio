@@ -1,4 +1,4 @@
-# vf-motion v1.1.0
+# vf-motion v1.2.0
 
 Gráficos Web Animation com alfa real, perspectiva 2.5D e Texto Atrás do
 Apresentador, compilados cumulativamente no `.kdenlive` em modo
@@ -41,6 +41,9 @@ vf-motion render ./motion/projeto_motion.kdenlive ./motion/preview.mp4 --mode pr
 - `motion_templates` — os 6 templates com parâmetros e exemplos.
 - `motion_render_graphic` — gera um WebM VP9 transparente isolado.
 - `motion_apply` — gráficos V3, 2.5D e texto atrás (V3+V4) no envelope.
+- `motion_suggest_camera_fx` — sugere `camera_fx` na V1 (`zoom_in`,
+  `zoom_out`, `punch_in`, `punch_out`, `drift_pan`) a partir da fala,
+  desviando de B-roll; aplicado via `kind="camera_fx"` no `motion_apply`.
 - `motion_render` — render opt-in via `melt`.
 
 ## Efeitos

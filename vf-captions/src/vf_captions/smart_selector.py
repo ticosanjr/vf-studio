@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from vf_core.contracts import EditedSentence, EditedTranscript
 
 from .models import CaptionRange, SmartCaptionMoment
+from .presets import ELEGANT_PRESETS, PRESETS
 
 _EDITORIAL_TERMS = {
     "mas",
@@ -82,7 +83,7 @@ _DANGLING_END_TOKENS = frozenset(
     }
 )
 
-_DANGLING_EXTENSION_SEC = 2.5
+_DANGLING_EXTENSION_SEC = 3.5
 
 
 def _fold_token(token: str) -> str:
@@ -102,14 +103,24 @@ def _ends_with_dangling_token(text: str) -> bool:
     return _fold_token(tokens[-1]) in _DANGLING_END_TOKENS
 
 
+def _ends_with_blocked_token(text: str) -> bool:
+    tokens = text.split()
+    if not tokens:
+        return False
+    last = tokens[-1].rstrip()
+    if last.endswith(("...", "\u2026", ",", ":", ";")):
+        return True
+    return _fold_token(last) in _DANGLING_END_TOKENS
+
+
 def _fix_dangling_group(
     group: Sequence[EditedSentence],
     following: Sequence[EditedSentence],
 ) -> list[EditedSentence] | None:
-    """Extend (≤2.5 s) or retreat one sentence past a dangling ending."""
+    """Extend (\u22643.5 s) or retreat one sentence past a blocked ending."""
     if not group:
         return None
-    if not _ends_with_dangling_token(_sentence_text(group[-1])):
+    if not _ends_with_blocked_token(_sentence_text(group[-1])):
         return list(group)
     original_end = group[-1].edited_end_sec
     extended = list(group)
@@ -117,11 +128,11 @@ def _fix_dangling_group(
         if sentence.edited_end_sec > original_end + _DANGLING_EXTENSION_SEC:
             break
         extended.append(sentence)
-        if not _ends_with_dangling_token(_sentence_text(sentence)):
+        if not _ends_with_blocked_token(_sentence_text(sentence)):
             return extended
     if len(group) >= 2:
         retreated = list(group[:-1])
-        if not _ends_with_dangling_token(_sentence_text(retreated[-1])):
+        if not _ends_with_blocked_token(_sentence_text(retreated[-1])):
             return retreated
     return None
 
@@ -280,7 +291,16 @@ def select_smart_caption_ranges(
     always_include_hook: bool = True,
     hook_preset: str = "",
     body_preset: str = "",
+    style_rotation: Sequence[str] = (),
 ) -> list[SmartCaptionMoment]:
+    rotation = [str(name) for name in style_rotation if str(name).strip()]
+    if rotation:
+        known_presets = (
+            set(PRESETS) | set(ELEGANT_PRESETS) | {"auto"}
+        )
+        for rotation_name in rotation:
+            if rotation_name not in known_presets:
+                raise ValueError("unknown_caption_preset")
     if max_moments <= 0:
         effective_max_moments = max(
             6,
@@ -326,6 +346,7 @@ def select_smart_caption_ranges(
         key=lambda item: (-item.score, item.start_sec),
     )
     duration = transcript.edited_duration_sec
+    body_index = 0
     for candidate in body:
         if len(selected) >= effective_max_moments:
             break
@@ -339,7 +360,14 @@ def select_smart_caption_ranges(
             ) / duration
             if projected > max_coverage_ratio:
                 continue
+        selected_preset = (
+            rotation[body_index % len(rotation)]
+            if rotation
+            else body_preset
+        )
+        if rotation:
+            body_index += 1
         selected.append(
-            candidate.model_copy(update={"preset": body_preset})
+            candidate.model_copy(update={"preset": selected_preset})
         )
     return sorted(selected, key=lambda item: item.start_sec)

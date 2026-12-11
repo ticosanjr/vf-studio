@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import tempfile
+import time
 import wave
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from vf_core.ffmpeg import (
     run_ffmpeg_safe,
 )
 from vf_core.kdenlive import KdenliveClipItem
+from vf_core.progress import TaskProgress, compute_task_timeout
 
 
 def _skipped_result() -> dict[str, Any]:
@@ -38,6 +40,7 @@ def _extract_segment(
     start_sec: float,
     duration_sec: float,
     channels: int = 1,
+    timeout: float = 120.0,
 ) -> None:
     run_ffmpeg_safe(
         [
@@ -58,7 +61,7 @@ def _extract_segment(
             "pcm_s16le",
             str(dest),
         ],
-        timeout=120.0,
+        timeout=float(timeout),
         stage="vf_audio_dialogue_extract",
     )
 
@@ -68,6 +71,8 @@ def _concat_segments(
     parts: list[Path],
     dest: Path,
     work_dir: Path,
+    *,
+    timeout: float = 120.0,
 ) -> Path:
     if len(parts) == 1:
         return parts[0]
@@ -91,7 +96,7 @@ def _concat_segments(
             "pcm_s16le",
             str(dest),
         ],
-        timeout=120.0,
+        timeout=float(timeout),
         stage="vf_audio_dialogue_concat",
     )
     return dest
@@ -106,6 +111,7 @@ def _extract_batch(
     fps_num: int,
     fps_den: int,
     work_dir: Path,
+    timeout: float = 600.0,
 ) -> Path:
     """Extract up to 16 A1 clips (with internal silences) in one spawn."""
     inputs: list[str] = [ffmpeg, "-y", "-i", str(source)]
@@ -159,7 +165,7 @@ def _extract_batch(
     ]
     run_ffmpeg_safe(
         command,
-        timeout=600.0,
+        timeout=float(timeout),
         stage="vf_audio_dialogue_batch_extract",
     )
     return dest
@@ -285,6 +291,7 @@ def build_normalized_dialogue_wav(
     *,
     target_lufs: float = -16.0,
     true_peak_dbtp: float = -1.5,
+    timeout_sec: float | None = None,
 ) -> dict[str, Any]:
     """Stitch the full A1 audio in frame sync and normalize it.
 
@@ -326,6 +333,30 @@ def build_normalized_dialogue_wav(
     if dest.suffix.lower() != ".wav":
         dest = dest.with_suffix(".wav")
     dest.parent.mkdir(parents=True, exist_ok=True)
+    total_timeout = (
+        float(timeout_sec)
+        if timeout_sec is not None
+        else compute_task_timeout(
+            expected_duration,
+            base_sec=120.0,
+            per_unit_sec=2.0,
+            max_sec=1800.0,
+        )
+    )
+    deadline = time.monotonic() + total_timeout
+    progress = TaskProgress(
+        dest.parent,
+        "dialogue_normalize",
+        len(clips),
+    )
+    progress.update(0, "dialogue_normalize_start")
+
+    def _remaining() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("dialogue_normalize_timeout")
+        return remaining
+
     temporary = dest.with_name(
         f"{dest.stem}.tmp.{uuid4().hex}.wav"
     )
@@ -339,6 +370,12 @@ def build_normalized_dialogue_wav(
             cursor_frame = 0
             batch_start = 0
             while batch_start < len(clips):
+                _remaining()
+                progress.update(
+                    batch_start,
+                    f"extracting clips {batch_start + 1}-"
+                    f"{min(len(clips), batch_start + 16)} of {len(clips)}",
+                )
                 batch = clips[batch_start : batch_start + 16]
                 gap_frames = batch[0].timeline_in_frame - cursor_frame
                 if gap_frames > 0:
@@ -370,6 +407,7 @@ def build_normalized_dialogue_wav(
                             / profile.fps_num
                         ),
                         channels=2,
+                        timeout=_remaining(),
                     )
                 else:
                     part = _extract_batch(
@@ -380,6 +418,7 @@ def build_normalized_dialogue_wav(
                         fps_num=profile.fps_num,
                         fps_den=profile.fps_den,
                         work_dir=work_dir,
+                        timeout=_remaining(),
                     )
                 parts.append(part)
                 cursor_frame = (
@@ -387,12 +426,16 @@ def build_normalized_dialogue_wav(
                     + batch[-1].duration_frames
                 )
                 batch_start += len(batch)
+            _remaining()
+            progress.update(len(clips), "normalizing dialogue")
             stitched = _concat_segments(
                 ffmpeg,
                 parts,
                 work_dir / "stitched.wav",
                 work_dir,
+                timeout=_remaining(),
             )
+            _remaining()
             normalize_loudness_2pass(
                 stitched,
                 temporary,
@@ -406,6 +449,7 @@ def build_normalized_dialogue_wav(
         if abs(probe.duration_sec - expected_duration) > 0.25:
             raise ValueError("dialogue_wav_duration_mismatch")
         temporary.replace(dest)
+        progress.done("dialogue_normalize_done")
     except CoreMediaError as exc:
         raise ValueError("invalid_dialogue_audio") from exc
     finally:

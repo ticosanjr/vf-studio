@@ -156,6 +156,8 @@ class ReviewItem(BaseModel):
     license_version: str = ""
     provider: str = ""
     source_url: str = ""
+    motion: str = ""
+    slot_index: int = Field(default=-1)
 
     @model_validator(mode="after")
     def _check_source_url(self) -> ReviewItem:

@@ -571,3 +571,161 @@ def test_aligner_cut_file_malformed_or_partial_falls_back_to_ctc(
     assert aligned_partial.sentences[0].words[-1].source_end_sec == (
         pytest.approx(1.58)
     )
+
+
+def test_aligner_clamps_last_word_end_without_pad_leak(
+    tmp_path: Path,
+) -> None:
+    source = _make_mp4(tmp_path / "source.mp4")
+    transcript = _transcript(
+        [
+            ("um", 1.0, 1.2),
+            ("dois", 1.2, 1.4),
+        ],
+        sentence_start=1.0,
+        sentence_end=1.6,
+        duration=2.0,
+    )
+
+    class FakeAligner:
+        def align_words(
+            self,
+            audio: object,
+            sample_rate: int,
+            words: list[str],
+        ) -> list[tuple[float, float]]:
+            # Last span ends past sentence_end+0.04 (pad leak).
+            return [(0.15, 0.5), (0.5, 0.85)]
+
+    aligned, info = align_transcript_ranges(
+        transcript,
+        source,
+        [(0.0, 2.0)],
+        mode="ctc",
+        model_loader=lambda model_id, *, device: FakeAligner(),
+        cache_dir=tmp_path / "aligner-cache-clamp",
+    )
+
+    assert info["applied"] is True
+    last = aligned.sentences[0].words[-1]
+    assert last.source_end_sec <= 1.6 + 0.04 + 1e-9
+    assert last.source_end_sec == pytest.approx(1.64)
+
+
+def test_aligner_reuse_reason_and_work_dir_discovery(
+    tmp_path: Path,
+) -> None:
+    source = _make_mp4(tmp_path / "source.mp4")
+    transcript = _transcript(
+        [
+            ("um", 1.0, 1.2),
+            ("dois", 1.2, 1.4),
+        ],
+        sentence_start=1.0,
+        sentence_end=1.6,
+        duration=2.0,
+    )
+    work_dir = tmp_path / "work"
+    work_dir.mkdir(parents=True)
+    cut_file = work_dir / "aligned_words.json"
+    cut_file.write_text(
+        json.dumps(
+            {
+                "version": "4.2",
+                "entries": {
+                    "sha-work": [
+                        {
+                            "index": 0,
+                            "text": "um",
+                            "start_sample": 50400,
+                            "end_sample": 60000,
+                        },
+                        {
+                            "index": 1,
+                            "text": "dois",
+                            "start_sample": 60000,
+                            "end_sample": 69600,
+                        },
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def exploding_loader(model_id: str, *, device: str):
+        raise AssertionError("CTC must not load when cut cache reuses")
+
+    reused, info = align_transcript_ranges(
+        transcript,
+        source,
+        [(0.0, 2.0)],
+        mode="ctc",
+        model_loader=exploding_loader,
+        cache_dir=tmp_path / "cache-work",
+        cut_aligned_words_path=cut_file,
+    )
+    assert info["reuse_reason"] == "ok"
+    assert info["reused_cut_alignments"] == 1
+    assert reused.sentences[0].words[-1].source_end_sec <= 1.64 + 1e-9
+
+    class FakeAligner:
+        def align_words(
+            self,
+            audio: object,
+            sample_rate: int,
+            words: list[str],
+        ) -> list[tuple[float, float]]:
+            return [(0.15, 0.53), (0.53, 0.73)]
+
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text("{broken", encoding="utf-8")
+    _aligned, info_invalid = align_transcript_ranges(
+        transcript,
+        source,
+        [(0.0, 2.0)],
+        mode="ctc",
+        model_loader=lambda model_id, *, device: FakeAligner(),
+        cache_dir=tmp_path / "cache-invalid",
+        cut_aligned_words_path=invalid,
+    )
+    assert info_invalid["reuse_reason"] == "invalid_cut_cache_json"
+    assert info_invalid["reused_cut_alignments"] == 0
+
+    missing_info_transcript, info_missing = align_transcript_ranges(
+        transcript,
+        source,
+        [(0.0, 2.0)],
+        mode="ctc",
+        model_loader=lambda model_id, *, device: FakeAligner(),
+        cache_dir=tmp_path / "cache-missing",
+        cut_aligned_words_path=tmp_path / "absent.json",
+    )
+    assert info_missing["reuse_reason"] == (
+        "cut_aligned_words_not_found"
+    )
+    assert missing_info_transcript.sentences[0].words
+
+
+def test_chunker_tail_linger_clamped_when_aligned() -> None:
+    transcript = _transcript(
+        [
+            ("um", 1.0, 1.2),
+            ("dois", 1.2, 1.4),
+        ],
+        sentence_start=1.0,
+        sentence_end=1.6,
+        duration=2.0,
+    )
+    warnings: list[str] = []
+    chunks = build_caption_chunks(
+        transcript,
+        [{"start_sec": 0.0, "end_sec": 2.0}],
+        preset="editorial_gold",
+        tail_linger_sec=0.22,
+        alignment_applied=True,
+        warnings_out=warnings,
+    )
+
+    assert "tail_linger_clamped" in warnings
+    assert chunks[-1].end_sec < 1.6

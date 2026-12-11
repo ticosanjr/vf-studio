@@ -1867,11 +1867,59 @@ def _is_sentence_initial(text: str, start: int) -> bool:
     return not prefix or prefix[-1] in ".!?"
 
 
+_COMMON_VERBS_FOLDED = frozenset(
+    {
+        "dar",
+        "dizer",
+        "diz",
+        "era",
+        "esta",
+        "estao",
+        "estar",
+        "estava",
+        "estavam",
+        "fala",
+        "falar",
+        "falou",
+        "faz",
+        "fazer",
+        "fez",
+        "foi",
+        "foram",
+        "pode",
+        "poder",
+        "precisa",
+        "precisar",
+        "quer",
+        "querer",
+        "sabe",
+        "saber",
+        "sao",
+        "ser",
+        "tem",
+        "ter",
+        "vai",
+        "ver",
+        "vir",
+        "ontem",
+        "hoje",
+        "agora",
+        "aqui",
+        "ali",
+        "depois",
+        "antes",
+        "cedo",
+        "tarde",
+        "nunca",
+    }
+)
+
+
 def extract_post_transcript_glossary_candidates(
     clips: Sequence[AtomicClip],
     existing_glossary: Sequence[str] = (),
     *,
-    max_candidates: int = 35,
+    max_candidates: int = 20,
 ) -> list[str]:
     """Suggest glossary terms the transcript itself surfaced.
 
@@ -1946,7 +1994,11 @@ def extract_post_transcript_glossary_candidates(
             trimmed.pop(0)
         if not trimmed:
             return
-        acronym = len(trimmed) == 1 and trimmed[0].group().isupper()
+        acronym = (
+            len(trimmed) == 1
+            and trimmed[0].group().isupper()
+            and len(trimmed[0].group()) >= 2
+        )
         qualifies = (
             acronym
             or len(trimmed) >= 2
@@ -1979,13 +2031,17 @@ def extract_post_transcript_glossary_candidates(
             if normalized:
                 surfaces.setdefault(normalized[0], match.group())
         for token in _normalize_tokens(text):
+            surface = surfaces.get(token, token)
+            is_acronym = len(token) == 2 and surface.isupper()
+            if len(token) < 3 and not is_acronym:
+                continue
             if (
-                len(token) < 4
-                or token in _STOPWORDS
+                token in _STOPWORDS
+                or token in _COMMON_VERBS_FOLDED
                 or token.isdigit()
             ):
                 continue
-            register(content, token, surfaces.get(token, token))
+            register(content, token, surface)
 
     candidates: list[str] = []
     seen_keys: set[str] = set()
@@ -2001,7 +2057,7 @@ def extract_post_transcript_glossary_candidates(
     ):
         if key in seen_keys or key in existing_keys:
             continue
-        if content[key]["count"] < 3:
+        if content[key]["count"] < 2:
             continue
         seen_keys.add(key)
         candidates.append(content[key]["surface"])

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,6 +17,7 @@ from vf_core.ffmpeg import (
     probe_media,
 )
 from vf_core.kdenlive import KdenliveCornersSpec
+from vf_core.progress import TaskProgress, compute_task_timeout
 
 
 def perspective_preset_corners(
@@ -91,6 +95,48 @@ def _webm_has_alpha(path: Path) -> bool:
     return bool(alpha) and min(alpha) < 250
 
 
+def _kill_process_tree(process: subprocess.Popen[bytes] | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                [
+                    "taskkill",
+                    "/F",
+                    "/T",
+                    "/PID",
+                    str(process.pid),
+                ],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        else:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+    except (OSError, subprocess.TimeoutExpired, ProcessLookupError):
+        pass
+    try:
+        if process.poll() is None:
+            process.kill()
+    except OSError:
+        pass
+
+
+def _render_budget(
+    total_frames: int,
+    timeout_sec: float | None,
+) -> float:
+    if timeout_sec is not None:
+        return float(timeout_sec)
+    return compute_task_timeout(
+        total_frames,
+        base_sec=30.0,
+        per_unit_sec=0.5,
+        max_sec=240.0,
+    )
+
+
 def _launch_browser(playwright: object, executable: Path) -> object:
     chromium = playwright.chromium  # type: ignore[attr-defined]
     return chromium.launch(
@@ -108,6 +154,8 @@ def render_html_alpha_webm(
     height: int = 1080,
     fps: int = 30,
     duration_sec: float = 3.0,
+    timeout_sec: float | None = None,
+    progress_dir: Path | None = None,
 ) -> MediaProbe:
     """Render via worker thread when called inside an event loop."""
     import asyncio
@@ -122,6 +170,8 @@ def render_html_alpha_webm(
             height=height,
             fps=fps,
             duration_sec=duration_sec,
+            timeout_sec=timeout_sec,
+            progress_dir=progress_dir,
         )
     from concurrent.futures import ThreadPoolExecutor
 
@@ -134,6 +184,8 @@ def render_html_alpha_webm(
             height=height,
             fps=fps,
             duration_sec=duration_sec,
+            timeout_sec=timeout_sec,
+            progress_dir=progress_dir,
         ).result()
 
 
@@ -145,6 +197,8 @@ def _render_html_alpha_webm_sync(
     height: int = 1080,
     fps: int = 30,
     duration_sec: float = 3.0,
+    timeout_sec: float | None = None,
+    progress_dir: Path | None = None,
 ) -> MediaProbe:
     """Render HTML frames to an atomic VP9 yuva420p WebM with real alpha."""
     browser_path = find_windows_browser()
@@ -163,6 +217,19 @@ def _render_html_alpha_webm_sync(
         f".{dest.stem}.{uuid4().hex}.tmp.webm"
     )
     total_frames = max(1, int(round(duration_sec * fps)))
+    budget = _render_budget(total_frames, timeout_sec)
+    deadline = time.monotonic() + budget
+    progress = TaskProgress(
+        progress_dir if progress_dir is not None else dest.parent,
+        "motion_render",
+        total_frames,
+    )
+    progress.update(0, "motion_render_start")
+
+    def _check_deadline() -> None:
+        if time.monotonic() > deadline:
+            raise TimeoutError("motion_render_timeout")
+
     ffmpeg = find_ffmpeg()
     process: subprocess.Popen[bytes] | None = None
     try:
@@ -171,9 +238,11 @@ def _render_html_alpha_webm_sync(
         with sync_playwright() as playwright:
             browser = _launch_browser(playwright, browser_path)
             try:
+                _check_deadline()
                 page = browser.new_page(
                     viewport={"width": int(width), "height": int(height)}
                 )
+                page.set_default_timeout(15000)
                 page.set_content(
                     html_content,
                     wait_until="domcontentloaded",
@@ -205,9 +274,12 @@ def _render_html_alpha_webm_sync(
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
+                    start_new_session=True,
                 )
                 assert process.stdin is not None
                 for frame in range(total_frames):
+                    _check_deadline()
+                    progress.update(frame, f"frame {frame + 1}")
                     page.evaluate(
                         "t => window.__vfSetTime(t)",
                         frame / float(fps),
@@ -217,9 +289,20 @@ def _render_html_alpha_webm_sync(
                         omit_background=True,
                     )
                     process.stdin.write(png)
+                _check_deadline()
+                progress.update(total_frames, "encoding webm")
                 process.stdin.close()
                 stderr = process.stderr.read() if process.stderr else b""
-                return_code = process.wait(timeout=300)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("motion_render_timeout")
+                try:
+                    return_code = process.wait(timeout=remaining)
+                except subprocess.TimeoutExpired as exc:
+                    raise TimeoutError(
+                        "motion_render_timeout"
+                    ) from exc
+                progress.done("motion_render_done")
                 if return_code != 0:
                     raise CoreMediaError(
                         "alpha webm encode failed: "
@@ -227,15 +310,17 @@ def _render_html_alpha_webm_sync(
                         code="ffmpeg_failed",
                     )
             finally:
-                browser.close()
+                try:
+                    browser.close()
+                except Exception:
+                    pass
         probe = probe_media(temporary)
         if not probe.has_video or not _webm_has_alpha(temporary):
             raise ValueError("invalid_alpha_webm")
         temporary.replace(dest)
         return probe_media(dest)
     finally:
-        if process is not None and process.poll() is None:
-            process.kill()
+        _kill_process_tree(process)
         temporary.unlink(missing_ok=True)
 
 
@@ -248,6 +333,8 @@ def capture_web_scroll_mp4(
     fps: int = 30,
     duration_sec: float = 5.0,
     scroll_speed_px_s: float = 120.0,
+    timeout_sec: float | None = None,
+    progress_dir: Path | None = None,
 ) -> MediaProbe:
     """Capture scrolling via worker thread inside event loops."""
     import asyncio
@@ -263,6 +350,8 @@ def capture_web_scroll_mp4(
             fps=fps,
             duration_sec=duration_sec,
             scroll_speed_px_s=scroll_speed_px_s,
+            timeout_sec=timeout_sec,
+            progress_dir=progress_dir,
         )
     from concurrent.futures import ThreadPoolExecutor
 
@@ -276,6 +365,8 @@ def capture_web_scroll_mp4(
             fps=fps,
             duration_sec=duration_sec,
             scroll_speed_px_s=scroll_speed_px_s,
+            timeout_sec=timeout_sec,
+            progress_dir=progress_dir,
         ).result()
 
 
@@ -288,6 +379,8 @@ def _capture_web_scroll_mp4_sync(
     fps: int = 30,
     duration_sec: float = 5.0,
     scroll_speed_px_s: float = 120.0,
+    timeout_sec: float | None = None,
+    progress_dir: Path | None = None,
 ) -> MediaProbe:
     """Capture a scrolling web page screenshot sequence to MP4."""
     browser_path = find_windows_browser()
@@ -306,6 +399,19 @@ def _capture_web_scroll_mp4_sync(
         f".{dest.stem}.{uuid4().hex}.tmp.mp4"
     )
     total_frames = max(1, int(round(duration_sec * fps)))
+    budget = _render_budget(total_frames, timeout_sec)
+    deadline = time.monotonic() + budget
+    progress = TaskProgress(
+        progress_dir if progress_dir is not None else dest.parent,
+        "motion_capture",
+        total_frames,
+    )
+    progress.update(0, "motion_capture_start")
+
+    def _check_deadline() -> None:
+        if time.monotonic() > deadline:
+            raise TimeoutError("motion_render_timeout")
+
     ffmpeg = find_ffmpeg()
     process: subprocess.Popen[bytes] | None = None
     try:
@@ -314,10 +420,12 @@ def _capture_web_scroll_mp4_sync(
         with sync_playwright() as playwright:
             browser = _launch_browser(playwright, browser_path)
             try:
+                _check_deadline()
                 page = browser.new_page(
                     viewport={"width": int(width), "height": int(height)}
                 )
-                page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                page.set_default_timeout(15000)
+                page.goto(url, wait_until="domcontentloaded", timeout=15000)
                 process = subprocess.Popen(
                     [
                         ffmpeg,
@@ -341,9 +449,12 @@ def _capture_web_scroll_mp4_sync(
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
+                    start_new_session=True,
                 )
                 assert process.stdin is not None
                 for frame in range(total_frames):
+                    _check_deadline()
+                    progress.update(frame, f"frame {frame + 1}")
                     moment = frame / float(fps)
                     page.evaluate(
                         "y => window.scrollTo(0, y)",
@@ -351,9 +462,20 @@ def _capture_web_scroll_mp4_sync(
                     )
                     png = page.screenshot(type="png")
                     process.stdin.write(png)
+                _check_deadline()
+                progress.update(total_frames, "encoding mp4")
                 process.stdin.close()
                 stderr = process.stderr.read() if process.stderr else b""
-                return_code = process.wait(timeout=300)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("motion_render_timeout")
+                try:
+                    return_code = process.wait(timeout=remaining)
+                except subprocess.TimeoutExpired as exc:
+                    raise TimeoutError(
+                        "motion_render_timeout"
+                    ) from exc
+                progress.done("motion_capture_done")
                 if return_code != 0:
                     raise CoreMediaError(
                         "web scroll encode failed: "
@@ -361,13 +483,15 @@ def _capture_web_scroll_mp4_sync(
                         code="ffmpeg_failed",
                     )
             finally:
-                browser.close()
+                try:
+                    browser.close()
+                except Exception:
+                    pass
         probe = probe_media(temporary)
         if not probe.has_video:
             raise ValueError("invalid_scroll_mp4")
         temporary.replace(dest)
         return probe_media(dest)
     finally:
-        if process is not None and process.poll() is None:
-            process.kill()
+        _kill_process_tree(process)
         temporary.unlink(missing_ok=True)

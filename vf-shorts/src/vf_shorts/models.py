@@ -58,3 +58,6 @@ class ShortCreateResult(BaseModel):
     height: int = Field(default=1920, gt=0)
     face_points: int = Field(default=0, ge=0)
     subtitle_ass_path: str = ""
+    tracking_method: str = ""
+    speaker_cx_median: float = Field(default=0.5, ge=0.0, le=1.0)
+    warnings: list[str] = Field(default_factory=list)

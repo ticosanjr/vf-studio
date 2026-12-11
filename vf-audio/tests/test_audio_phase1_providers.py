@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import sys
 from pathlib import Path
 
@@ -932,3 +933,93 @@ def test_sfx_long_burst_trim_and_duration_limits(
             tmp_path / "silence_out.wav",
             kind="sfx",
         )
+
+
+def test_sfx_speech_blocklist_and_catalog(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    tone_bytes = _tone_bytes(tmp_path, "whoosh.mp3", seconds=1.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ll1",
+                            "title": (
+                                "LL-Q1860 (eng)-Vealhurl-whoosh.wav"
+                            ),
+                            "duration": 1,
+                            "license": "cc0",
+                            "url": "https://cdn.test/whoosh.mp3",
+                            "foreign_landing_url": (
+                                "https://ov.test/ll1"
+                            ),
+                            "creator": "Vealhurl",
+                        },
+                        {
+                            "id": "pron1",
+                            "title": "Pronunciation of whoosh",
+                            "duration": 1,
+                            "license": "cc0",
+                            "url": "https://cdn.test/whoosh.mp3",
+                            "foreign_landing_url": (
+                                "https://ov.test/pron1"
+                            ),
+                            "creator": "Someone",
+                        },
+                        {
+                            "id": "clean1",
+                            "title": "Whoosh transition",
+                            "duration": 1,
+                            "license": "cc0",
+                            "url": "https://cdn.test/whoosh.mp3",
+                            "foreign_landing_url": (
+                                "https://ov.test/clean1"
+                            ),
+                            "creator": "Ada Lovelace",
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, content=tone_bytes)
+
+    candidates, _warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=5,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert [c.candidate_id for c in candidates] == ["openverse-clean1"]
+    catalog = json.loads(
+        (tmp_path / "out" / "audio_catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert set(catalog) == {"openverse-clean1"}
+    entry = catalog["openverse-clean1"]
+    assert entry["creator"] == "Ada Lovelace"
+    assert entry["provider"] == "openverse"
+    assert Path(entry["local_path"]).is_file()
+
+
+def test_placement_requires_local_path_or_candidate() -> None:
+    with pytest.raises(ValidationError, match="missing_audio_path"):
+        MusicPlacement(asset_id="music_1")
+    with pytest.raises(ValidationError, match="missing_audio_path"):
+        SfxPlacement(asset_id="sfx_1", at_sec=1.0)
+    by_candidate = SfxPlacement(
+        asset_id="sfx_1",
+        candidate_id="openverse-clean1",
+        at_sec=1.0,
+    )
+    assert by_candidate.local_path == ""
+    assert by_candidate.candidate_id == "openverse-clean1"

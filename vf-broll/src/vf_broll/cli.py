@@ -91,6 +91,13 @@ def main(argv: list[str] | None = None) -> int:
         dest="generate_review_html",
     )
     apply_parser.add_argument("--project-name", default="")
+    apply_parser.add_argument("--overrides", default="")
+    apply_parser.add_argument("--background-image", default="")
+    apply_parser.add_argument(
+        "--default-fit-mode",
+        choices=("auto", "cover", "blur_bg", "custom_bg"),
+        default="auto",
+    )
 
     render_parser = subparsers.add_parser("render")
     render_parser.add_argument("kdenlive_path")
@@ -160,6 +167,9 @@ def main(argv: list[str] | None = None) -> int:
                 transcript_path=args.transcript,
                 generate_review_html=args.generate_review_html,
                 project_name=args.project_name,
+                overrides_path=args.overrides,
+                background_image_path=args.background_image,
+                default_fit_mode=args.default_fit_mode,
             )
         )
     if args.command == "render":

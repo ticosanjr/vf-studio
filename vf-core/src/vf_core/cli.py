@@ -16,6 +16,7 @@ from .ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from .fonts import prepare_isolated_fonts_dir
 from .melt import find_melt, render_kdenlive_mp4
 from .nvenc import probe_nvenc
+from .qa_sheet import generate_qa_contact_sheet
 from .review import build_transcript_check_html
 from .transcript import resolve_transcript
 from .validator import validate_final_project
@@ -154,6 +155,26 @@ def _render_kdenlive(args: argparse.Namespace) -> int:
     return 0
 
 
+def _qa_sheet(args: argparse.Namespace) -> int:
+    try:
+        payload = generate_qa_contact_sheet(
+            Path(args.kdenlive),
+            Path(args.output_dir),
+            max_frames=int(args.max_frames),
+            timeout_sec=float(args.timeout),
+        )
+    except Exception as exc:
+        payload = {
+            "ok": False,
+            "error_code": _error_code(exc),
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if payload.get("ok") is True else 1
+
+
 def _validate_project(args: argparse.Namespace) -> int:
     try:
         payload = validate_final_project(
@@ -204,6 +225,12 @@ def main(argv: list[str] | None = None) -> int:
     validate_parser.add_argument("--output-dir", default=None)
     validate_parser.add_argument("--allow-mp4", action="store_true")
 
+    qa_parser = subparsers.add_parser("qa-sheet")
+    qa_parser.add_argument("kdenlive")
+    qa_parser.add_argument("--output-dir", required=True)
+    qa_parser.add_argument("--max-frames", type=int, default=8)
+    qa_parser.add_argument("--timeout", type=float, default=60.0)
+
     args = parser.parse_args(argv)
     if args.command == "health":
         payload = _health(
@@ -217,6 +244,8 @@ def main(argv: list[str] | None = None) -> int:
         return _render_kdenlive(args)
     if args.command == "validate-project":
         return _validate_project(args)
+    if args.command == "qa-sheet":
+        return _qa_sheet(args)
     return 2
 
 

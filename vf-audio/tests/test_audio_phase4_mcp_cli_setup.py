@@ -234,7 +234,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
 
     health, suggestions, search, applied = asyncio.run(_run())
     assert health["ok"] is True
-    assert health["version"] == "1.2.0"
+    assert health["version"] == "1.3.0"
     assert health["providers"]["openverse"]["configured"] is True
     assert health["providers"]["freesound"]["requires_key"] is True
     assert suggestions["ok"] is True
@@ -325,7 +325,7 @@ def test_cli_health_and_suggest_subprocess(tmp_path: Path) -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.2.0"
+    assert health_payload["version"] == "1.3.0"
     assert "providers" in health_payload
     assert "melt_ok" in health_payload
 
@@ -429,7 +429,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.2.0" in wrapper
+        assert "v1.3.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -455,3 +455,31 @@ def test_wrappers_agents_and_readme_contract() -> None:
     assert "keyless" in readme.lower()
     assert "FREESOUND_API_KEY" in readme
     assert "JAMENDO_CLIENT_ID" in readme
+
+
+def test_mcp_candidate_not_found_error_code(tmp_path: Path) -> None:
+    job_path, _transcript_path = _audio_job(tmp_path)
+
+    async def _run() -> dict:
+        async with Client(mcp_server.mcp) as client:
+            applied = await client.call_tool(
+                "audio_apply",
+                {
+                    "output_dir": str(tmp_path / "candidate-missing"),
+                    "job_state_path": str(job_path),
+                    "sfx": [
+                        {
+                            "asset_id": "whoosh_sfx",
+                            "candidate_id": "sfx-nao-existe",
+                            "at_sec": 0.3,
+                        }
+                    ],
+                    "normalize_dialogue": False,
+                },
+            )
+            return applied.data
+
+    payload = asyncio.run(_run())
+    assert payload["ok"] is False
+    assert payload["error_code"] == "audio_candidate_not_found"
+    assert payload["fix_hint"]
