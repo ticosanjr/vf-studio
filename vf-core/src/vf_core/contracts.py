@@ -13,6 +13,19 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 T = TypeVar("T", bound=BaseModel)
 
 
+def validate_source_url(value: str) -> str:
+    """Reject malformed/truncated source URLs (empty means unknown)."""
+    if not value:
+        return value
+    if any(character.isspace() for character in value):
+        raise ValueError("source_url must not contain whitespace")
+    if not value.startswith(("http://", "https://")):
+        raise ValueError("source_url must start with http:// or https://")
+    if "..." in value:
+        raise ValueError("source_url looks truncated ('...')")
+    return value
+
+
 class EditedWord(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -83,7 +96,9 @@ class AssetEntry(BaseModel):
     z_hint: int = Field(default=10, ge=0, le=50)
     has_alpha: bool = False
     provider: str = "local"
+    creator: str = ""
     license: str = "unknown"
+    license_version: str = ""
     source_url: str = ""
     approved: bool = True
     meta: dict[str, Any] = Field(default_factory=dict)
@@ -92,6 +107,7 @@ class AssetEntry(BaseModel):
     def _check_range(self) -> AssetEntry:
         if self.end_sec <= self.start_sec:
             raise ValueError("end_sec must be > start_sec")
+        validate_source_url(self.source_url)
         return self
 
 
@@ -135,8 +151,16 @@ class ReviewItem(BaseModel):
     spoken_context: str = ""
     title: str = ""
     note: str = ""
+    creator: str = ""
     license: str = ""
+    license_version: str = ""
     provider: str = ""
+    source_url: str = ""
+
+    @model_validator(mode="after")
+    def _check_source_url(self) -> ReviewItem:
+        validate_source_url(self.source_url)
+        return self
 
 
 def write_json_atomic(

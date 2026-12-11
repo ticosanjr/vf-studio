@@ -6,7 +6,11 @@ import argparse
 import json
 from typing import Any
 
-from .mcp_server import (
+from vf_core.env import configure_clean_cli
+
+configure_clean_cli()
+
+from .mcp_server import (  # noqa: E402
     shorts_create_impl,
     shorts_health_impl,
     shorts_render_impl,
@@ -16,7 +20,7 @@ from .mcp_server import (
 
 def _print(payload: dict[str, Any]) -> int:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
-    return 0 if payload.get("ok") else 1
+    return 0 if payload.get("ok") is True else 1
 
 
 def main(argv: list[str] | None = None) -> int:

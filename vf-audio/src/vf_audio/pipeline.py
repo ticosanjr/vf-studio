@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,12 +16,16 @@ from vf_core.contracts import (
     ReviewItem,
     StageManifest,
     read_json_model,
+    validate_source_url,
     write_json_atomic,
 )
+from vf_core.env import configure_clean_cli
 from vf_core.envelope import (
     BaseTimeline,
     base_timeline_from_video,
+    canonical_final_kdenlive_path,
     compile_envelope_kdenlive,
+    stage_kdenlive_path,
     upsert_stage_manifest,
 )
 from vf_core.kdenlive import KdenliveProfile
@@ -41,6 +46,13 @@ from .models import (
     SfxPlacement,
 )
 from .providers import prepare_audio_wav
+
+
+def _clean_source_url(value: str) -> str:
+    try:
+        return validate_source_url(value)
+    except ValueError:
+        return ""
 
 
 def _resolve_path(base: Path, raw: str) -> Path:
@@ -208,6 +220,7 @@ def apply_audio_project(
     project_name: str = "",
 ) -> AudioApplyResult:
     """Apply dialogue gain, ducked music and SFX to a Kdenlive envelope."""
+    configure_clean_cli()
     if job_state_path is None and video_path is None:
         raise ValueError("missing_audio_input")
     parsed_music = [
@@ -264,6 +277,7 @@ def apply_audio_project(
         edited_duration = float(base.edited_duration_sec)
 
     measured_lufs: float | None = None
+    true_peak_dbtp: float | None = None
     if dialogue_gain_db_override is not None:
         dialogue_gain_db = float(dialogue_gain_db_override)
     elif normalize_dialogue:
@@ -275,6 +289,10 @@ def apply_audio_project(
         raw_measured = info.get("measured_lufs")
         measured_lufs = (
             float(raw_measured) if raw_measured is not None else None
+        )
+        raw_peak = info.get("true_peak_dbtp")
+        true_peak_dbtp = (
+            float(raw_peak) if raw_peak is not None else None
         )
     else:
         dialogue_gain_db = 0.0
@@ -321,7 +339,30 @@ def apply_audio_project(
         raw_measured = built.get("measured_lufs")
         if raw_measured is not None:
             measured_lufs = float(raw_measured)
+        raw_peak = built.get("true_peak_dbtp")
+        if raw_peak is not None:
+            true_peak_dbtp = float(raw_peak)
         dialogue_gain_db = 0.0
+
+    if use_normalized_wav:
+        effective_lufs = measured_lufs
+    elif (
+        measured_lufs is not None
+        and normalize_dialogue
+        and dialogue_gain_db_override is None
+    ):
+        effective_lufs = round(measured_lufs + dialogue_gain_db, 2)
+    else:
+        effective_lufs = None
+    if not normalize_dialogue or effective_lufs is None:
+        target_reached = True
+    else:
+        target_reached = (
+            abs(effective_lufs - dialogue_target_lufs) <= 1.5
+        )
+    warnings: list[str] = []
+    if not target_reached:
+        warnings.append("dialogue_lufs_target_not_reached")
 
     entries: list[AssetEntry] = []
     review_items: list[ReviewItem] = []
@@ -377,8 +418,10 @@ def apply_audio_project(
                     end_sec=seg_end,
                     duration_sec=seg_end - seg_start,
                     provider=placement.provider,
+                    creator=placement.creator,
                     license=placement.license,
-                    source_url=placement.source_url,
+                    license_version=placement.license_version,
+                    source_url=_clean_source_url(placement.source_url),
                     approved=placement.approved,
                     meta={
                         "source_in_frame": 0,
@@ -410,8 +453,11 @@ def apply_audio_project(
                     f"music base={placement.base_gain_db} "
                     f"duck={placement.duck_gain_db} loop={placement.loop}"
                 ),
+                creator=placement.creator,
                 license=placement.license,
+                license_version=placement.license_version,
                 provider=placement.provider,
+                source_url=_clean_source_url(placement.source_url),
             )
         )
 
@@ -420,6 +466,7 @@ def apply_audio_project(
         prepared, probe = prepare_audio_wav(
             local,
             assets_dir / f"{uid}.wav",
+            kind="sfx",
         )
         room = edited_duration - placement.at_sec
         duration_sec = max(
@@ -441,8 +488,10 @@ def apply_audio_project(
                 end_sec=end_sec,
                 duration_sec=duration_sec,
                 provider=placement.provider,
+                creator=placement.creator,
                 license=placement.license,
-                source_url=placement.source_url,
+                license_version=placement.license_version,
+                source_url=_clean_source_url(placement.source_url),
                 approved=placement.approved,
                 meta={
                     "source_in_frame": 0,
@@ -474,13 +523,25 @@ def apply_audio_project(
                 spoken_context=placement.reason,
                 title=placement.title or uid,
                 note=f"sfx gain={placement.gain_db}",
+                creator=placement.creator,
                 license=placement.license,
+                license_version=placement.license_version,
                 provider=placement.provider,
+                source_url=_clean_source_url(placement.source_url),
             )
         )
 
-    stem = _project_stem(job, project_name)
-    kdenlive_path = output / f"{stem}.kdenlive"
+    source_stem = Path(job.source_video).stem
+    stage_path: Path | None = None
+    if project_name:
+        stem = _project_stem(job, project_name)
+        kdenlive_path = output / f"{stem}.kdenlive"
+    else:
+        kdenlive_path = canonical_final_kdenlive_path(
+            output,
+            source_stem,
+        )
+        stage_path = stage_kdenlive_path(output, source_stem, "audio")
     manifest = StageManifest(
         stage="audio",
         base_video=job.base_video or job.source_video,
@@ -490,6 +551,9 @@ def apply_audio_project(
         meta={
             "dialogue_gain_db": dialogue_gain_db,
             "measured_lufs": measured_lufs,
+            "true_peak_dbtp": true_peak_dbtp,
+            "effective_lufs": effective_lufs,
+            "target_reached": target_reached,
             "target_lufs": dialogue_target_lufs,
             "dialogue_mode": dialogue_mode_used,
             "dialogue_wav_path": dialogue_wav_path_str,
@@ -503,6 +567,9 @@ def apply_audio_project(
         kdenlive_path=kdenlive_path,
     )
     compile_envelope_kdenlive(job_path, kdenlive_path)
+    if stage_path is not None:
+        stage_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(kdenlive_path, stage_path)
 
     review_path: Path | None = None
     if generate_review_html and review_items:
@@ -528,8 +595,12 @@ def apply_audio_project(
         approved_count=approved_count,
         dialogue_gain_db=dialogue_gain_db,
         measured_lufs=measured_lufs,
+        true_peak_dbtp=true_peak_dbtp,
+        effective_lufs=effective_lufs,
+        target_reached=target_reached,
         dialogue_mode_used=dialogue_mode_used,
         dialogue_wav_path=dialogue_wav_path_str,
+        warnings=warnings,
     )
 
 

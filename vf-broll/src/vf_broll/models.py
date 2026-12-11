@@ -37,7 +37,10 @@ class BrollCandidate(BaseModel):
     kind: BrollKind
     provider: BrollProvider
     title: str = ""
+    creator: str = ""
     license: str = "unknown"
+    license_version: str = ""
+    relevance_score: float = Field(default=0.0, ge=0.0, le=1.0)
     source_url: str = ""
     download_url: str = ""
     local_path: str = ""
@@ -88,7 +91,9 @@ class BrollPlacement(BaseModel):
     spoken_context: str = ""
     title: str = ""
     provider: str = "local"
+    creator: str = ""
     license: str = "unknown"
+    license_version: str = ""
     source_url: str = ""
 
     @model_validator(mode="after")

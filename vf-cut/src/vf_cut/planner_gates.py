@@ -2296,6 +2296,162 @@ def _internal_restart_residuals(
     return residuals
 
 
+def _valid_word_index(
+    value: object,
+    clip: AtomicClip,
+    *,
+    allow_end: bool = False,
+) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    upper = len(clip.words) if allow_end else len(clip.words) - 1
+    if not 0 <= value <= upper:
+        return None
+    return value
+
+
+def _validate_suggested_action(
+    action: dict[str, object] | None,
+    clips_by_id: dict[int, AtomicClip],
+) -> dict[str, object] | None:
+    """Sync/drop suggested trim fields so they match ``clip.words``.
+
+    Every suggested word index is checked against the target clip and
+    its ``expected_*_word`` is rewritten from the real word text, so a
+    suggestion can never surface as ``trim_word_mismatch`` downstream.
+    Invalid trim fields (or the whole trim when nothing valid remains)
+    are removed; non-trim keys such as ``drop_clip_ids`` are kept.
+    """
+    if not action:
+        return action
+    validated: dict[str, object] = dict(action)
+    has_trim = any(
+        key in validated
+        for key in (
+            "trim_start_at_word_index",
+            "trim_end_before_word_index",
+            "excise_ranges",
+        )
+    )
+    if not has_trim:
+        return validated
+    raw_clip_id = validated.get("clip_id")
+    clip = (
+        clips_by_id.get(raw_clip_id)  # type: ignore[arg-type]
+        if isinstance(raw_clip_id, int) and not isinstance(
+            raw_clip_id, bool
+        )
+        else None
+    )
+    if clip is None or not clip.words:
+        for key in (
+            "trim_start_at_word_index",
+            "trim_end_before_word_index",
+            "expected_start_word",
+            "expected_end_before_word",
+            "excise_ranges",
+        ):
+            validated.pop(key, None)
+        return validated or None
+
+    start_index = _valid_word_index(
+        validated.get("trim_start_at_word_index"),
+        clip,
+    )
+    if "trim_start_at_word_index" in validated:
+        if start_index is None:
+            validated.pop("trim_start_at_word_index", None)
+            validated.pop("expected_start_word", None)
+        else:
+            validated["trim_start_at_word_index"] = start_index
+            validated["expected_start_word"] = clip.words[
+                start_index
+            ].text
+    end_index = _valid_word_index(
+        validated.get("trim_end_before_word_index"),
+        clip,
+    )
+    if "trim_end_before_word_index" in validated:
+        if end_index is None:
+            validated.pop("trim_end_before_word_index", None)
+            validated.pop("expected_end_before_word", None)
+        else:
+            validated["trim_end_before_word_index"] = end_index
+            validated["expected_end_before_word"] = clip.words[
+                end_index
+            ].text
+
+    raw_ranges = validated.get("excise_ranges")
+    if isinstance(raw_ranges, list):
+        ranges: list[dict[str, object]] = []
+        for raw_range in raw_ranges:
+            if not isinstance(raw_range, dict):
+                continue
+            range_start = _valid_word_index(
+                raw_range.get("start_word_index"),
+                clip,
+            )
+            range_end = _valid_word_index(
+                raw_range.get("end_before_word_index"),
+                clip,
+                allow_end=True,
+            )
+            if (
+                range_start is None
+                or range_end is None
+                or range_end <= range_start
+            ):
+                continue
+            cleaned = dict(raw_range)
+            cleaned["start_word_index"] = range_start
+            cleaned["end_before_word_index"] = range_end
+            cleaned["expected_start_word"] = clip.words[
+                range_start
+            ].text
+            end_check = (
+                range_end
+                if range_end < len(clip.words)
+                else range_end - 1
+            )
+            cleaned["expected_end_before_word"] = clip.words[
+                end_check
+            ].text
+            ranges.append(cleaned)
+        ranges.sort(
+            key=lambda item: (
+                int(item["start_word_index"]),  # type: ignore[arg-type]
+                int(item["end_before_word_index"]),  # type: ignore[arg-type]
+            )
+        )
+        non_overlapping: list[dict[str, object]] = []
+        last_end = -1
+        for cleaned in ranges:
+            range_start = int(cleaned["start_word_index"])  # type: ignore[arg-type]
+            if range_start < last_end:
+                continue
+            non_overlapping.append(cleaned)
+            last_end = int(cleaned["end_before_word_index"])  # type: ignore[arg-type]
+        if non_overlapping:
+            validated["excise_ranges"] = non_overlapping
+        else:
+            validated.pop("excise_ranges", None)
+
+    still_has_trim = any(
+        key in validated
+        for key in (
+            "trim_start_at_word_index",
+            "trim_end_before_word_index",
+            "excise_ranges",
+        )
+    )
+    if not still_has_trim:
+        for key in ("clip_id", "expected_start_word", "expected_end_before_word"):
+            validated.pop(key, None)
+        if not validated:
+            return None
+    return validated
+
+
 def _clip_gate(
     clips: Sequence[AtomicClip],
     kept_ids: set[int],
@@ -2390,9 +2546,18 @@ def _clip_gate(
         )
     )
     residuals.extend(_internal_restart_residuals(kept, confirmed))
+    clips_by_id = {clip.clip_id: clip for clip in clips}
     unique: list[ResidualRepetition] = []
     seen: set[tuple[str, tuple[int, ...]]] = set()
     for residual in residuals:
+        validated_action = _validate_suggested_action(
+            residual.suggested_action,
+            clips_by_id,
+        )
+        if validated_action != residual.suggested_action:
+            residual = residual.model_copy(
+                update={"suggested_action": validated_action}
+            )
         key = (residual.kind, tuple(residual.sentence_ids))
         if key in seen:
             continue

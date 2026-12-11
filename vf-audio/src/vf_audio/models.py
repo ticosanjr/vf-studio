@@ -30,7 +30,9 @@ class AudioCandidate(BaseModel):
     kind: AudioKind
     provider: AudioProvider
     title: str = ""
+    creator: str = ""
     license: str = "unknown"
+    license_version: str = ""
     license_safe: bool
     attribution_required: bool = False
     source_url: str = ""
@@ -57,7 +59,9 @@ class MusicPlacement(BaseModel):
     approved: bool = True
     title: str = ""
     provider: str = "local"
+    creator: str = ""
     license: str = "local_curated"
+    license_version: str = ""
     source_url: str = ""
 
     @model_validator(mode="after")
@@ -83,7 +87,9 @@ class SfxPlacement(BaseModel):
     reason: str = ""
     title: str = ""
     provider: str = "local"
+    creator: str = ""
     license: str = "local_curated"
+    license_version: str = ""
     source_url: str = ""
 
 
@@ -122,6 +128,9 @@ class AudioApplyResult(BaseModel):
     approved_count: int = Field(default=0, ge=0)
     dialogue_gain_db: float | None = None
     measured_lufs: float | None = None
+    true_peak_dbtp: float | None = None
+    effective_lufs: float | None = None
+    target_reached: bool = True
     dialogue_mode_used: str = ""
     dialogue_wav_path: str = ""
     warnings: list[str] = Field(default_factory=list)

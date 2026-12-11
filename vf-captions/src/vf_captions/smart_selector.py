@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections.abc import Sequence
 
 from vf_core.contracts import EditedSentence, EditedTranscript
 
@@ -42,6 +44,86 @@ _TECH_TERMS = {
 }
 _NUMBER_RE = re.compile(r"\d")
 _UPPER_RE = re.compile(r"\b[A-Z]{2,}\b")
+
+_DANGLING_END_TOKENS = frozenset(
+    {
+        "a",
+        "ao",
+        "aos",
+        "as",
+        "com",
+        "como",
+        "da",
+        "de",
+        "do",
+        "dos",
+        "e",
+        "em",
+        "entao",
+        "mas",
+        "na",
+        "nas",
+        "no",
+        "nos",
+        "o",
+        "os",
+        "ou",
+        "para",
+        "pela",
+        "pelo",
+        "por",
+        "porque",
+        "que",
+        "se",
+        "um",
+        "uma",
+        "uns",
+        "umas",
+    }
+)
+
+_DANGLING_EXTENSION_SEC = 2.5
+
+
+def _fold_token(token: str) -> str:
+    folded = unicodedata.normalize("NFKD", token.casefold())
+    folded = "".join(
+        character
+        for character in folded
+        if not unicodedata.combining(character)
+    )
+    return folded.strip(".,;:!?()[]{}\"'…")
+
+
+def _ends_with_dangling_token(text: str) -> bool:
+    tokens = text.split()
+    if not tokens:
+        return False
+    return _fold_token(tokens[-1]) in _DANGLING_END_TOKENS
+
+
+def _fix_dangling_group(
+    group: Sequence[EditedSentence],
+    following: Sequence[EditedSentence],
+) -> list[EditedSentence] | None:
+    """Extend (≤2.5 s) or retreat one sentence past a dangling ending."""
+    if not group:
+        return None
+    if not _ends_with_dangling_token(_sentence_text(group[-1])):
+        return list(group)
+    original_end = group[-1].edited_end_sec
+    extended = list(group)
+    for sentence in following:
+        if sentence.edited_end_sec > original_end + _DANGLING_EXTENSION_SEC:
+            break
+        extended.append(sentence)
+        if not _ends_with_dangling_token(_sentence_text(sentence)):
+            return extended
+    if len(group) >= 2:
+        retreated = list(group[:-1])
+        if not _ends_with_dangling_token(_sentence_text(retreated[-1])):
+            return retreated
+    return None
 
 
 def _sentence_text(sentence: EditedSentence) -> str:
@@ -144,13 +226,25 @@ def _candidate_windows(
             if duration > max_moment_sec:
                 group.pop()
                 break
-            start = group[0].edited_start_sec
-            end = group[-1].edited_end_sec
+            fixed_group = _fix_dangling_group(
+                group,
+                sentences[start_index + len(group) :],
+            )
+            if fixed_group is None:
+                continue
+            fixed_duration = (
+                fixed_group[-1].edited_end_sec
+                - fixed_group[0].edited_start_sec
+            )
+            if fixed_duration < min_moment_sec:
+                continue
+            start = fixed_group[0].edited_start_sec
+            end = fixed_group[-1].edited_end_sec
             key = (start, end)
             if key in seen:
                 continue
             seen.add(key)
-            text = " ".join(_sentence_text(item) for item in group)
+            text = " ".join(_sentence_text(item) for item in fixed_group)
             is_hook = start < hook_window_sec
             score, signals = _score_window(text, is_hook=is_hook)
             candidates.append(
@@ -188,7 +282,12 @@ def select_smart_caption_ranges(
     body_preset: str = "",
 ) -> list[SmartCaptionMoment]:
     if max_moments <= 0:
-        return []
+        effective_max_moments = max(
+            6,
+            min(28, int(transcript.edited_duration_sec // 35)),
+        )
+    else:
+        effective_max_moments = max_moments
     candidates = _candidate_windows(
         transcript,
         hook_window_sec=hook_window_sec,
@@ -206,7 +305,7 @@ def select_smart_caption_ranges(
             key=lambda item: (-item.score, item.start_sec),
         )
         for candidate in hooks:
-            if len(selected) >= min(2, max_moments):
+            if len(selected) >= min(2, effective_max_moments):
                 break
             if any(_distance(candidate, item) <= 0 for item in selected):
                 continue
@@ -228,7 +327,7 @@ def select_smart_caption_ranges(
     )
     duration = transcript.edited_duration_sec
     for candidate in body:
-        if len(selected) >= max_moments:
+        if len(selected) >= effective_max_moments:
             break
         if any(_distance(candidate, item) < min_gap_sec for item in selected):
             continue

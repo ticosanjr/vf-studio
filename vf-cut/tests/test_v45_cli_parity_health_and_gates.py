@@ -1,0 +1,721 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from vf_cut import asr, cli, mcp_server, media, models, planner, planner_gates, verify
+from vf_cut.planner_trims import PlannerError, _upsert_clip_trims
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _word_clip(
+    clip_id: int,
+    text: str,
+    start_sec: float,
+    end_sec: float,
+) -> models.AtomicClip:
+    tokens = text.split()
+    step = (end_sec - start_sec) / max(1, len(tokens))
+    words = [
+        models.Word(
+            index=index,
+            text=token,
+            start_sample=models.seconds_to_samples(start_sec + index * step),
+            end_sample=models.seconds_to_samples(
+                start_sec + (index + 1) * step
+            ),
+        )
+        for index, token in enumerate(tokens)
+    ]
+    return models.AtomicClip(
+        clip_id=clip_id,
+        start_sample=models.seconds_to_samples(start_sec),
+        end_sample=models.seconds_to_samples(end_sec),
+        text=text,
+        words=words,
+    )
+
+
+def _fake_media(tmp_path: Path) -> models.MediaInfo:
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"vf-cut v45 source fixture")
+    return models.MediaInfo(
+        path=str(source),
+        duration_sec=4.0,
+        width=640,
+        height=360,
+        fps_num=30,
+        fps_den=1,
+        sample_rate=48000,
+        channels=2,
+        total_frames=120,
+        has_audio=True,
+    )
+
+
+def _write_work_files(
+    work: Path,
+    info: models.MediaInfo,
+    clips: list[models.AtomicClip],
+) -> None:
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "media.json").write_text(
+        info.model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+    payload = {
+        "language": "pt",
+        "model_size": "large-v3",
+        "asr_backend": "faster_whisper",
+        "clips": [clip.model_dump(mode="json") for clip in clips],
+    }
+    (work / "transcript.json").write_text(
+        json.dumps(payload),
+        encoding="utf-8",
+    )
+    (work / "clips.json").write_text(
+        json.dumps({"clips": payload["clips"]}),
+        encoding="utf-8",
+    )
+    np.save(work / "rms_10ms.npy", np.full(1000, -20.0, dtype=np.float64))
+
+
+def _excision(
+    start: int,
+    end: int,
+    *,
+    expected_start: str | None = None,
+    expected_end: str | None = None,
+) -> models.ClipExcision:
+    return models.ClipExcision(
+        start_word_index=start,
+        end_before_word_index=end,
+        expected_start_word=expected_start,
+        expected_end_before_word=expected_end,
+    )
+
+
+def test_upsert_clip_trims_merges_fields_additively() -> None:
+    base = [
+        models.ClipTrim(
+            clip_id=1,
+            trim_start_at_word_index=2,
+            expected_start_word="gama",
+            excise_ranges=[_excision(3, 4, expected_start="delta")],
+        )
+    ]
+    additions = [
+        models.ClipTrim(
+            clip_id=1,
+            trim_end_before_word_index=6,
+            expected_end_before_word="zeta",
+            excise_ranges=[_excision(4, 6, expected_start="epsilon")],
+            force=True,
+        )
+    ]
+
+    merged = _upsert_clip_trims(base, additions)
+
+    assert len(merged) == 1
+    trim = merged[0]
+    assert trim.trim_start_at_word_index == 2
+    assert trim.expected_start_word == "gama"
+    assert trim.trim_end_before_word_index == 6
+    assert trim.expected_end_before_word == "zeta"
+    assert trim.force is True
+    assert [
+        (item.start_word_index, item.end_before_word_index)
+        for item in trim.excise_ranges
+    ] == [(3, 4), (4, 6)]
+
+
+def test_upsert_clip_trims_dedupes_and_overrides_per_field() -> None:
+    excision = _excision(1, 2, expected_start="beta")
+    base = [
+        models.ClipTrim(
+            clip_id=1,
+            trim_start_at_word_index=1,
+            expected_start_word="beta",
+            excise_ranges=[excision],
+        )
+    ]
+    additions = [
+        models.ClipTrim(
+            clip_id=1,
+            trim_start_at_word_index=2,
+            expected_start_word="gama",
+            excise_ranges=[_excision(1, 2, expected_start="beta")],
+        )
+    ]
+
+    merged = _upsert_clip_trims(base, additions)
+
+    assert len(merged) == 1
+    assert merged[0].trim_start_at_word_index == 2
+    assert merged[0].expected_start_word == "gama"
+    assert len(merged[0].excise_ranges) == 1
+
+
+def test_upsert_clip_trims_rejects_overlapping_excisions() -> None:
+    base = [
+        models.ClipTrim(
+            clip_id=1,
+            excise_ranges=[_excision(1, 3)],
+        )
+    ]
+    additions = [
+        models.ClipTrim(
+            clip_id=1,
+            excise_ranges=[_excision(2, 4)],
+        )
+    ]
+
+    with pytest.raises(PlannerError, match="overlapping_excisions"):
+        _upsert_clip_trims(base, additions)
+
+
+def test_validate_suggested_action_syncs_expected_words() -> None:
+    clip = _word_clip(7, "alpha beta gama delta", 0.0, 2.0)
+    clips_by_id = {7: clip}
+
+    validated = planner_gates._validate_suggested_action(
+        {
+            "clip_id": 7,
+            "trim_end_before_word_index": 2,
+            "expected_end_before_word": "PALAVRA ERRADA",
+        },
+        clips_by_id,
+    )
+    assert validated is not None
+    assert validated["expected_end_before_word"] == "gama"
+
+    validated_excise = planner_gates._validate_suggested_action(
+        {
+            "clip_id": 7,
+            "excise_ranges": [
+                {
+                    "start_word_index": 1,
+                    "end_before_word_index": 3,
+                    "expected_start_word": "x",
+                    "expected_end_before_word": "y",
+                }
+            ],
+        },
+        clips_by_id,
+    )
+    assert validated_excise is not None
+    excision = validated_excise["excise_ranges"][0]  # type: ignore[index]
+    assert excision["expected_start_word"] == "beta"
+    assert excision["expected_end_before_word"] == "delta"
+
+    invalid = planner_gates._validate_suggested_action(
+        {
+            "clip_id": 7,
+            "trim_start_at_word_index": 99,
+            "expected_start_word": "alpha",
+        },
+        clips_by_id,
+    )
+    assert invalid is None
+
+    keep_drop = planner_gates._validate_suggested_action(
+        {"drop_clip_ids": [7]},
+        clips_by_id,
+    )
+    assert keep_drop == {"drop_clip_ids": [7]}
+
+
+def test_clip_gate_suggested_trims_match_clip_words() -> None:
+    left = _word_clip(
+        1,
+        "o sistema novo chegou ao mercado hoje mesmo",
+        0.0,
+        4.0,
+    )
+    right = _word_clip(
+        2,
+        "sistema novo chegou ao mercado brasil agora",
+        4.5,
+        8.0,
+    )
+
+    residuals, _warnings = planner._clip_gate(
+        [left, right],
+        {1, 2},
+        set(),
+    )
+
+    trim_residuals = [
+        item
+        for item in residuals
+        if item.suggested_action
+        and "trim_end_before_word_index" in item.suggested_action
+    ]
+    assert trim_residuals
+    for residual in trim_residuals:
+        action = residual.suggested_action or {}
+        index = int(action["trim_end_before_word_index"])  # type: ignore[arg-type]
+        assert action["expected_end_before_word"] == left.words[index].text
+
+
+class _SampleModel:
+    def __init__(self) -> None:
+        self.audios: list[np.ndarray] = []
+
+    def transcribe(self, audio, **_kwargs):
+        self.audios.append(np.asarray(audio, dtype=np.float32).copy())
+        return [SimpleNamespace(text="amostra de glossario")], SimpleNamespace(
+            language="pt"
+        )
+
+
+def test_sample_clips_for_glossary_uses_five_anchors() -> None:
+    clips = [
+        models.AtomicClip(
+            clip_id=index,
+            start_sample=index * models.SAMPLE_RATE,
+            end_sample=(index + 1) * models.SAMPLE_RATE,
+            text=f"conteudo {index}",
+        )
+        for index in range(20)
+    ]
+    audio = np.zeros(20 * 16000, dtype=np.float32)
+    for index, clip in enumerate(clips):
+        start = (clip.start_sample * 16000) // models.SAMPLE_RATE
+        end = (clip.end_sample * 16000) // models.SAMPLE_RATE
+        audio[start:end] = (index + 1) / 100.0
+    model = _SampleModel()
+
+    result = asr.sample_clips_for_glossary(
+        clips,
+        audio,
+        model_size="tiny",
+        model_factory=lambda *args, **kwargs: model,
+        max_slice_sec=2.0,
+    )
+
+    assert result["sample_sec"] == pytest.approx(10.8, abs=0.05)
+    assert model.audios
+    # 90% anchor (clip 18/19, amplitude 0.19/0.20) was sampled.
+    assert float(np.max(model.audios[0])) >= 0.19
+
+
+def test_post_transcript_glossary_candidates() -> None:
+    clips = [
+        _word_clip(
+            1,
+            "Ontem Sam Altman falou com a Anthropic sobre modelos. "
+            "Ele falou ontem com investidores. A OpenAI lançou novidades.",
+            0.0,
+            3.0,
+        ),
+        _word_clip(
+            2,
+            "Sam Altman repetiu que a Anthropic lidera. "
+            "O Brasil acompanha GPUs da Nvidia.",
+            3.0,
+            6.0,
+        ),
+        _word_clip(
+            3,
+            "Falamos de GPUs e GPUs outra vez com a Nvidia no Brasil.",
+            6.0,
+            9.0,
+        ),
+    ]
+
+    candidates = asr.extract_post_transcript_glossary_candidates(
+        clips,
+        ["Anthropic"],
+    )
+
+    assert "Sam Altman" in candidates
+    assert "OpenAI" in candidates
+    assert "Nvidia" in candidates
+    assert "Brasil" in candidates
+    assert "GPUs" in candidates
+    assert "Anthropic" not in candidates
+    assert "Ontem" not in candidates
+
+    capped = asr.extract_post_transcript_glossary_candidates(
+        clips,
+        ["Anthropic"],
+        max_candidates=2,
+    )
+    assert len(capped) == 2
+
+
+def test_verify_filters_isolated_terminal_echo() -> None:
+    heard = [
+        {"word": "acabou.", "start_sec": 0.0, "end_sec": 0.3},
+        {"word": "Acabou", "start_sec": 0.5, "end_sec": 0.8},
+        {"word": "reunião", "start_sec": 1.0, "end_sec": 1.3},
+    ]
+    items = verify._heard_repetitions(heard, [], [])
+    assert not any(item["kind"] == "consecutive_word" for item in items)
+
+    heard_repeat = [
+        {"word": "acabou", "start_sec": 0.0, "end_sec": 0.3},
+        {"word": "acabou", "start_sec": 0.5, "end_sec": 0.8},
+        {"word": "reunião", "start_sec": 1.0, "end_sec": 1.3},
+    ]
+    items_repeat = verify._heard_repetitions(heard_repeat, [], [])
+    assert any(
+        item["kind"] == "consecutive_word" for item in items_repeat
+    )
+
+
+def _synthetic_plan(tmp_path: Path) -> models.CutPlan:
+    info = _fake_media(tmp_path)
+    clips = [
+        _word_clip(1, "primeiro assunto", 0.1, 0.9),
+        _word_clip(2, "segundo topico", 1.1, 1.9),
+    ]
+    return planner.build_plan(
+        media=info,
+        clips=clips,
+        rms_db_10ms=np.full(400, -20.0, dtype=np.float64),
+        pad_before_ms=30,
+        pad_after_ms=50,
+        min_silence_ms=100,
+        max_pause_ms=100,
+    )
+
+
+def test_split_verify_repetitions_pending_confirmed(
+    tmp_path: Path,
+) -> None:
+    plan = _synthetic_plan(tmp_path)
+    plan = plan.model_copy(
+        update={
+            "confirm_verify_clip_ids": [2],
+            "verify_summary": models.VerifySummary(
+                heard_repetitions_count=3,
+                heard_repetitions=[
+                    {"kind": "ngram_repeat", "clip_ids": [1]},
+                    {"kind": "ngram_repeat", "clip_ids": [2]},
+                    {
+                        "kind": "ngram_repeat",
+                        "clip_ids": [2],
+                        "autocorrection": True,
+                        "discard_range_suggestion": {
+                            "start_sec": 1.0,
+                            "end_sec": 2.0,
+                        },
+                    },
+                ],
+            ),
+        }
+    )
+
+    pending, confirmed = mcp_server._split_verify_repetitions(plan)
+
+    assert pending == [
+        plan.verify_summary.heard_repetitions[0],  # type: ignore[union-attr]
+        plan.verify_summary.heard_repetitions[2],  # type: ignore[union-attr]
+    ]
+    assert confirmed == [
+        plan.verify_summary.heard_repetitions[1]  # type: ignore[union-attr]
+    ]
+
+
+def test_plan_impl_blocking_vs_advisory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = _synthetic_plan(tmp_path)
+    plan = plan.model_copy(
+        update={
+            "repetition_gate_passed": False,
+            "residual_repetitions": [
+                models.ResidualRepetition(
+                    kind="similar_sentence",
+                    sentence_ids=[1, 2],
+                    snippet="alpha beta | alpha beta",
+                )
+            ],
+            "long_silent_gaps": [
+                models.LongSilentGap(
+                    source_start_sec=1.0,
+                    source_end_sec=3.0,
+                    duration_sec=2.0,
+                    edit_sec=1.0,
+                    visual_kind="unchecked",
+                )
+            ],
+            "broken_continuity_warnings": [
+                models.BrokenContinuityWarning(
+                    clip_id=3,
+                    starts_with="pronome sem sujeito",
+                    note="revisar",
+                )
+            ],
+        }
+    )
+    monkeypatch.setattr(
+        mcp_server.planner,
+        "build_cut_plan",
+        lambda *args, **kwargs: plan,
+    )
+
+    payload = mcp_server._plan_impl(
+        str(tmp_path),
+        "balanced",
+        "hard",
+        120,
+        True,
+        None,
+        None,
+        None,
+        None,
+        True,
+        False,
+        True,
+    )
+
+    assert payload["export_blocked"] is True
+    assert "repetition_gate_failed" in payload["blocking_reasons"]  # type: ignore[operator]
+    assert "unchecked_long_silent_gaps" in payload["advisory_warnings"]  # type: ignore[operator]
+    assert "broken_continuity_warnings" in payload["advisory_warnings"]  # type: ignore[operator]
+    assert payload["unchecked_gaps_count"] == 1
+    assert payload["pending_heard_repetitions"] == []
+    assert payload["confirmed_heard_repetitions"] == []
+    assert set(payload["report_paths"]) == {  # type: ignore[arg-type]
+        "plan_path",
+        "audit_path",
+        "review_script_path",
+        "csv_path",
+        "dropped_clips_diff_path",
+        "edited_transcript_path",
+    }
+
+
+def test_health_impl_fails_closed_when_probe_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        mcp_server.aligner,
+        "aligner_status",
+        lambda: {"ok": True, "reason": None},
+    )
+    monkeypatch.setattr(
+        mcp_server.aligner,
+        "probe_aligner",
+        lambda: {"ok": False, "error": "boom"},
+    )
+
+    payload = mcp_server._health_impl()
+
+    assert payload["ok"] is False
+    assert payload["error_code"] == "aligner_probe_failed"
+    assert "aligner_probe_failed" in payload["blocking_failures"]  # type: ignore[operator]
+
+
+def test_health_impl_fails_closed_when_aligner_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        mcp_server.aligner,
+        "aligner_status",
+        lambda: {
+            "ok": False,
+            "reason": "optional_extra_align_not_installed",
+        },
+    )
+    monkeypatch.setattr(
+        mcp_server.aligner,
+        "probe_aligner",
+        lambda: {"ok": False, "error": None},
+    )
+
+    payload = mcp_server._health_impl(probe_aligner=False)
+
+    assert payload["ok"] is False
+    assert payload["error_code"] == "aligner_unavailable"
+    assert payload["blocking_failures"] == ["aligner_unavailable"]
+
+
+def test_cli_exit_code_aligns_with_ok(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        cli,
+        "_health_impl",
+        lambda *args, **kwargs: {"ok": True},
+    )
+    assert cli.main(["health"]) == 0
+    capsys.readouterr()
+
+    monkeypatch.setattr(
+        cli,
+        "_health_impl",
+        lambda *args, **kwargs: {"ok": False},
+    )
+    assert cli.main(["health"]) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["ok"] is False
+
+
+def _cli_run(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "vf_cut.cli", *args],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+
+
+def test_cli_transcript_subcommand(tmp_path: Path) -> None:
+    info = _fake_media(tmp_path)
+    clips = [
+        _word_clip(1, "primeiro assunto", 0.1, 0.9),
+        _word_clip(2, "segundo topico", 1.1, 1.9),
+    ]
+    work = tmp_path / "work"
+    _write_work_files(work, info, clips)
+
+    result = _cli_run(
+        "transcript",
+        str(work),
+        "--limit",
+        "10",
+        "--include-words",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "DeprecationWarning" not in result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert payload["total"] == 2
+    assert payload["clips"][0]["text"] == "primeiro assunto"
+    assert payload["clips"][0]["words"]
+
+
+def test_cli_plan_trim_clips_at_file_pt_br(tmp_path: Path) -> None:
+    info = _fake_media(tmp_path)
+    clips = [
+        _word_clip(1, "atenção reunião chegou hoje", 0.1, 1.5),
+        _word_clip(2, "segundo topico", 1.7, 2.5),
+    ]
+    work = tmp_path / "work"
+    _write_work_files(work, info, clips)
+    trim_file = tmp_path / "trims.json"
+    trim_file.write_text(
+        json.dumps(
+            [
+                {
+                    "clip_id": 1,
+                    "trim_end_before_word_index": 2,
+                    "expected_end_before_word": "chegou",
+                    "force": True,
+                }
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    result = _cli_run(
+        "plan",
+        str(work),
+        "--dry-run",
+        "--trim-clips",
+        f"@{trim_file}",
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert [item["clip_id"] for item in payload["applied_trims"]] == [1]
+
+
+def test_cli_missing_at_file_is_file_not_found(
+    tmp_path: Path,
+) -> None:
+    info = _fake_media(tmp_path)
+    work = tmp_path / "work"
+    _write_work_files(
+        work,
+        info,
+        [_word_clip(1, "primeiro assunto", 0.1, 0.9)],
+    )
+
+    result = _cli_run(
+        "plan",
+        str(work),
+        "--dry-run",
+        "--trim-clips",
+        f"@{tmp_path / 'inexistente.json'}",
+    )
+
+    assert result.returncode == 1
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["error_code"] == "file_not_found"
+
+
+def test_export_kdenlive_stage_final_and_cleanup(
+    tmp_path: Path,
+    make_mp4,
+) -> None:
+    source = make_mp4("cleanup_case.mp4", seconds=1.0)
+    info = media.probe_media(source)
+    clips = [
+        _word_clip(1, "primeiro assunto", 0.1, 0.45),
+        _word_clip(2, "segundo topico", 0.5, 0.9),
+    ]
+    work = tmp_path / "work_cleanup"
+    _write_work_files(work, info, clips)
+    planner.build_cut_plan(
+        work,
+        clips=clips,
+        pad_before_ms=30,
+        pad_after_ms=50,
+        min_silence_ms=100,
+        max_pause_ms=100,
+    )
+    wav = work / "analysis_16k.wav"
+    wav.write_bytes(b"analysis wav")
+
+    output = tmp_path / "out_cleanup"
+    payload = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["kdenlive"],
+        False,
+        cleanup_analysis_wav=True,
+    )
+
+    assert payload["ok"] is True
+    assert not wav.exists()
+    stage = output / "stages" / "cleanup_case_cut.kdenlive"
+    final = output / "cleanup_case_final.kdenlive"
+    legacy = output / "cleanup_case_kdenlive.kdenlive"
+    assert stage.is_file()
+    assert final.is_file()
+    assert legacy.is_file()
+    assert stage.read_bytes() == legacy.read_bytes()
+    assert final.read_bytes() == legacy.read_bytes()
+    assert payload["kdenlive_stage_path"] == str(stage)
+    assert payload["kdenlive_final_path"] == str(final)
+
+    # cleanup with the wav already gone is a safe no-op.
+    payload_again = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["kdenlive"],
+        False,
+        cleanup_analysis_wav=True,
+    )
+    assert payload_again["ok"] is True
+    assert not wav.exists()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from vf_core.contracts import EditedSentence, EditedTranscript
 
@@ -47,6 +48,57 @@ _SCREEN_TERMS = {
     "número",
     "numero",
 }
+
+
+_DANGLING_END_TOKENS = frozenset(
+    {
+        "a",
+        "ao",
+        "aos",
+        "as",
+        "com",
+        "como",
+        "da",
+        "de",
+        "do",
+        "dos",
+        "e",
+        "em",
+        "entao",
+        "mas",
+        "na",
+        "nas",
+        "no",
+        "nos",
+        "o",
+        "os",
+        "ou",
+        "para",
+        "pela",
+        "pelo",
+        "por",
+        "porque",
+        "que",
+        "se",
+        "um",
+        "uma",
+        "uns",
+        "umas",
+    }
+)
+
+
+def _ends_with_dangling_token(text: str) -> bool:
+    tokens = text.split()
+    if not tokens:
+        return False
+    folded = unicodedata.normalize("NFKD", tokens[-1].casefold())
+    folded = "".join(
+        character
+        for character in folded
+        if not unicodedata.combining(character)
+    ).strip(".,;:!?()[]{}\"'…")
+    return folded in _DANGLING_END_TOKENS
 
 
 def _sentence_text(sentence: EditedSentence) -> str:
@@ -116,19 +168,35 @@ def suggest_short_hooks(
     if min_duration_sec <= 0 or max_duration_sec < min_duration_sec:
         raise ValueError("invalid_hook_duration_bounds")
     duration = float(transcript.edited_duration_sec)
-    if duration < min_duration_sec:
-        if duration < 8.0:
-            return []
-        text = " ".join(
-            _sentence_text(sentence) for sentence in transcript.sentences
+    effective_min = float(min_duration_sec)
+    if duration < 90.0 and max_hooks >= 3 and duration >= 8.0:
+        effective_min = min(
+            float(min_duration_sec),
+            max(12.0, duration / 3.0),
+            float(max_duration_sec),
         )
-        return [
-            _candidate(start_sec=0.0, end_sec=duration, text=text)
-        ]
     sentences = sorted(
         transcript.sentences,
         key=lambda item: item.edited_start_sec,
     )
+    if duration < effective_min:
+        if duration < 8.0:
+            return []
+        kept = list(sentences)
+        while len(kept) > 1 and _ends_with_dangling_token(
+            " ".join(_sentence_text(item) for item in kept)
+        ):
+            kept.pop()
+        if not kept:
+            return []
+        text = " ".join(_sentence_text(item) for item in kept)
+        return [
+            _candidate(
+                start_sec=0.0,
+                end_sec=float(kept[-1].edited_end_sec),
+                text=text,
+            )
+        ]
     candidates: list[ShortHookCandidate] = []
     seen: set[tuple[float, float]] = set()
     for start_index, _first in enumerate(sentences):
@@ -141,24 +209,24 @@ def suggest_short_hooks(
                 if candidate_duration > max_duration_sec:
                     break
             group.append(sentence)
-        if not group:
-            continue
-        start_sec = float(group[0].edited_start_sec)
-        end_sec = float(group[-1].edited_end_sec)
-        if end_sec - start_sec < min_duration_sec:
-            continue
-        key = (start_sec, end_sec)
-        if key in seen:
-            continue
-        seen.add(key)
-        text = " ".join(_sentence_text(item) for item in group)
-        candidates.append(
-            _candidate(
-                start_sec=start_sec,
-                end_sec=end_sec,
-                text=text,
+            start_sec = float(group[0].edited_start_sec)
+            end_sec = float(group[-1].edited_end_sec)
+            if end_sec - start_sec < effective_min:
+                continue
+            text = " ".join(_sentence_text(item) for item in group)
+            if _ends_with_dangling_token(text):
+                continue
+            key = (start_sec, end_sec)
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append(
+                _candidate(
+                    start_sec=start_sec,
+                    end_sec=end_sec,
+                    text=text,
+                )
             )
-        )
     selected: list[ShortHookCandidate] = []
     for candidate in sorted(
         candidates,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import subprocess
 import xml.etree.ElementTree as ET
@@ -704,3 +705,36 @@ def test_dialogue_auto_uses_normalized_wav_when_peak_limited(
     assert report["ok"] is True
     assert report["audio_clips"] == 1
     assert report["video_clips"] == 1
+
+
+def test_dialogue_track_gain_peak_limited_misses_target(
+    tmp_path: Path,
+) -> None:
+    video = _make_crest_video(tmp_path / "crest_track.mp4")
+    job_path, _ass = _job(tmp_path, video, with_layers=False)
+    output = tmp_path / "track gain out"
+
+    result = apply_audio_project(
+        output_dir=output,
+        job_state_path=job_path,
+        normalize_dialogue=True,
+        dialogue_mode="track_gain",
+    )
+
+    assert result.dialogue_mode_used == "track_gain"
+    assert result.measured_lufs is not None
+    assert result.true_peak_dbtp is not None
+    assert result.effective_lufs is not None
+    assert result.effective_lufs <= -17.5
+    assert result.target_reached is False
+    assert "dialogue_lufs_target_not_reached" in result.warnings
+    manifest = json.loads(
+        Path(result.manifest_path).read_text(encoding="utf-8")
+    )
+    assert manifest["meta"]["target_reached"] is False
+    assert manifest["meta"]["true_peak_dbtp"] is not None
+    assert manifest["meta"]["effective_lufs"] is not None
+    assert Path(result.kdenlive_path).name == "crest_track_final.kdenlive"
+    assert (
+        output / "stages" / "crest_track_audio.kdenlive"
+    ).is_file()

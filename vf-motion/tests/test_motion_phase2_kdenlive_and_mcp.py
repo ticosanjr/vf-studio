@@ -464,6 +464,7 @@ def test_mcp_tools_templates_render_and_errors(tmp_path: Path) -> None:
                 "motion_health",
                 "motion_templates",
                 "motion_render_graphic",
+                "motion_capture_web_scroll",
                 "motion_apply",
                 "motion_render",
             }
@@ -578,7 +579,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.0.0"
+    assert health_payload["version"] == "1.1.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -664,7 +665,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.0.0" in wrapper
+        assert "v1.1.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -683,3 +684,297 @@ def test_wrappers_agents_and_readme_contract() -> None:
     assert "review_motion.html" in agents
     assert "text_behind" in agents.lower()
     assert "melt" in readme.lower()
+    assert "motion_capture_web_scroll" in agents
+
+
+def _make_red_blue_video(path: Path) -> Path:
+    ffmpeg = find_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=red:s={WIDTH}x{HEIGHT}:d=4:r={FPS}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=blue:s={WIDTH}x{HEIGHT}:d=4:r={FPS}",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=8",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "2:a",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="motion_2b_video",
+    )
+    return path
+
+
+def _job_2b(tmp_path: Path, video: Path) -> Path:
+    work = tmp_path / "job2b"
+    work.mkdir(parents=True, exist_ok=True)
+    # Edited: [0,2) shows source red [0,2); [2,6) shows source blue
+    # [4,8). Edited-as-source sampling of [2,4] would be red.
+    clips = [
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=0,
+            source_in_frame=0,
+            duration_frames=60,
+            av_group_key="cut-red",
+        ),
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=60,
+            source_in_frame=120,
+            duration_frames=120,
+            av_group_key="cut-blue",
+        ),
+    ]
+    base = BaseTimeline(
+        source_video=str(video.resolve()),
+        edited_duration_sec=6.0,
+        profile=KdenliveProfile(
+            width=WIDTH,
+            height=HEIGHT,
+            fps_num=FPS,
+            fps_den=1,
+        ),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(video.resolve()),
+                kind="video",
+                duration_frames=240,
+                width=WIDTH,
+                height=HEIGHT,
+                fps_num=FPS,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=clips),
+            KdenliveTrackSpec(name="V1", kind="video", clips=clips),
+        ],
+    )
+    base_path = work / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    transcript = EditedTranscript(
+        source_video=str(video.resolve()),
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=6.0,
+        sentences=[
+            EditedSentence(
+                id=0,
+                edited_start_sec=2.0,
+                edited_end_sec=4.0,
+                source_start_sec=4.0,
+                source_end_sec=6.0,
+                text="fala simulada",
+                words=[
+                    EditedWord(
+                        word="fala",
+                        edited_start_sec=2.0,
+                        edited_end_sec=3.0,
+                        source_start_sec=4.0,
+                        source_end_sec=5.0,
+                    )
+                ],
+            )
+        ],
+    )
+    transcript_path = work / "edited_transcript.json"
+    write_json_atomic(transcript_path, transcript)
+    job = JobState(
+        job_id="motion-2b",
+        project_dir=str(work),
+        source_video=str(video.resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_path.resolve()),
+        completed_stages=["cut"],
+        manifests={},
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+    return job_path
+
+
+@pytest.mark.integration
+def test_text_behind_uses_source_segments_2b_melt(
+    tmp_path: Path,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_red_blue_video(tmp_path / "base2b.mp4")
+    job_path = _job_2b(tmp_path, video)
+
+    result = apply_motion_project(
+        output_dir=tmp_path / "motion 2b out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "sign1",
+                "kind": "text_behind",
+                "start_sec": 2.0,
+                "end_sec": 4.0,
+                "text": "OI",
+                "creator": "Ada Lovelace",
+                "license": "CC-BY",
+                "license_version": "4.0",
+            }
+        ],
+        matte_segment_fn=_fake_segment,
+    )
+
+    assert Path(result.kdenlive_path).name == "base2b_final.kdenlive"
+    assert (
+        tmp_path
+        / "motion 2b out"
+        / "stages"
+        / "base2b_motion.kdenlive"
+    ).is_file()
+    manifest = read_json_model(
+        Path(result.manifest_path),
+        StageManifest,
+    )
+    sign_asset = manifest.assets[0]
+    assert sign_asset.creator == "Ada Lovelace"
+    assert sign_asset.license_version == "4.0"
+
+    if find_melt() is None:
+        return
+    rendered = render_motion_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "motion2b.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_rgb(Path(rendered.output_path), 3.0, tmp_path)
+    center = frame[HEIGHT // 2, WIDTH // 2].astype(int)
+    # Presenter matte at edited t=1.0 local must come from the blue
+    # source segment [4,6], not the red edited-as-source [2,4].
+    assert center[2] > center[0] + 30
+
+
+def test_web_scroll_invalid_url_fails_closed(tmp_path: Path) -> None:
+    for bad_url in ("ftp://example.com/page", ""):
+        payload = mcp_server.motion_capture_web_scroll_impl(
+            str(tmp_path / "scroll"),
+            bad_url,
+        )
+        assert payload["ok"] is False
+        assert payload["error_code"] == "validation_error"
+
+
+def _write_tall_page(path: Path) -> Path:
+    path.write_text(
+        "<!doctype html><html><body style='margin:0'>"
+        "<div style='height:3000px;background:linear-gradient(#ffffff,#3366ff)'>"
+        "pagina longa para rolagem</div></body></html>",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _serve_page(tmp_path: Path) -> tuple[object, str]:
+    import http.server
+    import threading
+    from functools import partial
+
+    _write_tall_page(tmp_path / "page.html")
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        partial(
+            http.server.SimpleHTTPRequestHandler,
+            directory=str(tmp_path),
+        ),
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/page.html"
+    return server, url
+
+
+def test_web_scroll_capture_real_browser(tmp_path: Path) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    server, url = _serve_page(tmp_path)
+    try:
+        payload = mcp_server.motion_capture_web_scroll_impl(
+            str(tmp_path / "scroll"),
+            url,
+            duration_sec=1.0,
+            width=640,
+            height=360,
+            fps=10,
+            scroll_speed_px_s=600.0,
+            name="page_scroll",
+        )
+    finally:
+        server.shutdown()  # type: ignore[attr-defined]
+
+    assert payload["ok"] is True
+    assert Path(payload["path"]).is_file()
+    assert payload["width"] == 640
+
+
+@pytest.mark.integration
+def test_pipeline_web_scroll_kind(tmp_path: Path) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4", seconds=6.0)
+    job_path = _job(tmp_path, video)
+    server, url = _serve_page(tmp_path)
+    try:
+        result = apply_motion_project(
+            output_dir=tmp_path / "motion scroll out",
+            job_state_path=job_path,
+            items=[
+                {
+                    "asset_id": "scroll1",
+                    "kind": "web_scroll",
+                    "start_sec": 0.0,
+                    "end_sec": 2.0,
+                    "url": url,
+                    "scroll_speed_px_s": 600.0,
+                }
+            ],
+        )
+    finally:
+        server.shutdown()  # type: ignore[attr-defined]
+
+    manifest = read_json_model(
+        Path(result.manifest_path),
+        StageManifest,
+    )
+    assert len(manifest.assets) == 1
+    asset = manifest.assets[0]
+    assert asset.meta.get("web_scroll") is True
+    assert asset.source_url == url
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True

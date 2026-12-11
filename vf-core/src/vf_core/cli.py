@@ -11,12 +11,14 @@ from pathlib import Path
 
 from . import __version__
 from .browser import find_windows_browser
+from .env import configure_clean_cli
 from .ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from .fonts import prepare_isolated_fonts_dir
 from .melt import find_melt, render_kdenlive_mp4
 from .nvenc import probe_nvenc
 from .review import build_transcript_check_html
 from .transcript import resolve_transcript
+from .validator import validate_final_project
 
 
 def _health(work_dir: Path | None) -> dict[str, object]:
@@ -152,7 +154,28 @@ def _render_kdenlive(args: argparse.Namespace) -> int:
     return 0
 
 
+def _validate_project(args: argparse.Namespace) -> int:
+    try:
+        payload = validate_final_project(
+            Path(args.kdenlive),
+            Path(args.job_state),
+            output_dir=Path(args.output_dir) if args.output_dir else None,
+            require_zero_mp4=not args.allow_mp4,
+        )
+    except Exception as exc:
+        payload = {
+            "ok": False,
+            "error_code": _error_code(exc),
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if payload.get("ok") is True else 1
+
+
 def main(argv: list[str] | None = None) -> int:
+    configure_clean_cli()
     parser = argparse.ArgumentParser(prog="vf-core")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -175,6 +198,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     render_parser.add_argument("--cpu", action="store_true")
 
+    validate_parser = subparsers.add_parser("validate-project")
+    validate_parser.add_argument("kdenlive")
+    validate_parser.add_argument("--job-state", required=True)
+    validate_parser.add_argument("--output-dir", default=None)
+    validate_parser.add_argument("--allow-mp4", action="store_true")
+
     args = parser.parse_args(argv)
     if args.command == "health":
         payload = _health(
@@ -186,6 +215,8 @@ def main(argv: list[str] | None = None) -> int:
         return _check_transcript(args)
     if args.command == "render-kdenlive":
         return _render_kdenlive(args)
+    if args.command == "validate-project":
+        return _validate_project(args)
     return 2
 
 

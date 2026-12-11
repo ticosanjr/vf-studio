@@ -17,14 +17,15 @@ from typing import Any, Literal
 from fastmcp import FastMCP
 from vf_core import __version__ as vf_core_version
 from vf_core.browser import find_windows_browser
+from vf_core.env import configure_clean_cli
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
 
 from . import __version__
-from .models import MotionGraphicSpec, MotionTemplateKind
+from .models import MotionGraphicSpec, MotionTemplateKind, WebScrollSpec
 from .pipeline import apply_motion_project, render_motion_kdenlive
-from .renderer import render_html_alpha_webm
+from .renderer import capture_web_scroll_mp4, render_html_alpha_webm
 from .templates import render_template
 
 mcp = FastMCP("vf-motion", version=__version__)
@@ -376,6 +377,77 @@ def motion_render_graphic(
 
 
 @tool_guard
+def motion_capture_web_scroll_impl(
+    output_dir: str,
+    url: str,
+    duration_sec: float = 5.0,
+    width: int = 1280,
+    height: int = 720,
+    fps: int = 30,
+    scroll_speed_px_s: float = 120.0,
+    name: str = "web_scroll_01",
+) -> dict[str, Any]:
+    """Capture a scrolling web page to MP4 via local Edge/Chrome."""
+    spec = WebScrollSpec(
+        url=url,
+        width=width,
+        height=height,
+        fps=fps,
+        duration_sec=duration_sec,
+        scroll_speed_px_s=scroll_speed_px_s,
+    )
+    safe_name = (
+        re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-_")
+        or "web_scroll_01"
+    )
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    dest = output / f"{safe_name}.mp4"
+    probe = capture_web_scroll_mp4(
+        spec.url,
+        dest,
+        width=spec.width,
+        height=spec.height,
+        fps=spec.fps,
+        duration_sec=spec.duration_sec,
+        scroll_speed_px_s=spec.scroll_speed_px_s,
+    )
+    return {
+        "ok": True,
+        "path": str(dest.resolve()),
+        "url": spec.url,
+        "duration_sec": probe.duration_sec,
+        "width": probe.width,
+        "height": probe.height,
+        "codec": probe.video_codec,
+    }
+
+
+@mcp.tool
+def motion_capture_web_scroll(
+    output_dir: str,
+    url: str,
+    duration_sec: float = 5.0,
+    width: int = 1280,
+    height: int = 720,
+    fps: int = 30,
+    scroll_speed_px_s: float = 120.0,
+    name: str = "web_scroll_01",
+) -> dict[str, Any]:
+    """Capture a scrolling web page to MP4 via local Edge/Chrome."""
+    return motion_capture_web_scroll_impl(
+        output_dir=output_dir,
+        url=url,
+        duration_sec=duration_sec,
+        width=width,
+        height=height,
+        fps=fps,
+        scroll_speed_px_s=scroll_speed_px_s,
+        name=name,
+    )
+
+
+@tool_guard
 def motion_apply_impl(
     output_dir: str,
     items: list[dict[str, Any]],
@@ -464,6 +536,7 @@ def motion_render(
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_clean_cli()
     parser = argparse.ArgumentParser(prog="vf-motion-mcp")
     parser.add_argument(
         "--check",

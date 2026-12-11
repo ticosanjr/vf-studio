@@ -34,6 +34,52 @@ def load_registry(root: Path | None = None) -> dict[str, Any]:
     return payload
 
 
+def _version_key(suffix: str) -> tuple[int, ...]:
+    parts: list[int] = []
+    for chunk in suffix.replace("-", ".").split("."):
+        digits = "".join(character for character in chunk if character.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
+
+
+def _resolve_package_dir(root: Path, declared_path: str) -> Path:
+    """Resolve a registry package dir, accepting versioned folder names.
+
+    Prefers the exact declared path (``vf-cut``); otherwise accepts the
+    highest-version sibling ``vf-cut-*`` containing a ``pyproject.toml``
+    (release bundles ship ``vf-cut-4.4.1``). Raises fail-closed.
+    """
+    base = Path(root)
+    declared = str(declared_path)
+    exact = base / declared
+    if exact.is_dir():
+        return exact
+    candidates: list[tuple[tuple[int, ...], Path]] = []
+    for candidate in base.glob(f"{declared}-*"):
+        if not candidate.is_dir():
+            continue
+        if not (candidate / "pyproject.toml").is_file():
+            continue
+        suffix = candidate.name[len(declared) + 1 :]
+        candidates.append((_version_key(suffix), candidate))
+    if not candidates:
+        raise SetupError(f"package_dir_missing: {declared}")
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def _guide_source_path(
+    root: Path,
+    mcp: dict[str, Any],
+    project_dir: Path,
+) -> Path:
+    declared = str(mcp["project"])
+    guide = Path(str(mcp["guide"]))
+    if guide.parts and guide.parts[0] == declared:
+        return project_dir.joinpath(*guide.parts[1:])
+    return Path(root) / guide
+
+
 def _extras_args(extras: Sequence[str]) -> list[str]:
     result: list[str] = []
     for extra in extras:
@@ -64,9 +110,7 @@ def sync_packages(
     uv = _uv()
     commands: list[list[str]] = []
     for package in registry.get("packages", []):
-        project = base / str(package["path"])
-        if not project.is_dir():
-            continue
+        project = _resolve_package_dir(base, str(package["path"]))
         command = [
             uv,
             "sync",
@@ -89,9 +133,9 @@ def health_packages(
     uv = _uv()
     commands: list[list[str]] = []
     for package in registry.get("packages", []):
-        project = base / str(package["path"])
+        project = _resolve_package_dir(base, str(package["path"]))
         entry = package.get("health_entry")
-        if not project.is_dir() or not entry:
+        if not entry:
             continue
         command = [
             uv,
@@ -148,8 +192,16 @@ def _write_config(path: Path, payload: dict[str, Any]) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _mcp_command(root: Path, mcp: dict[str, Any]) -> list[str]:
-    project = root / str(mcp["project"])
+def _mcp_command(
+    root: Path,
+    mcp: dict[str, Any],
+    *,
+    project_dir: Path | None = None,
+) -> list[str]:
+    project = project_dir or _resolve_package_dir(
+        root,
+        str(mcp["project"]),
+    )
     return [
         "uv",
         "run",
@@ -242,12 +294,29 @@ def register_mcps(
         str(mcp["name"]) for mcp in selected
     } != set(selected_names):
         raise SetupError("missing_registered_mcp")
-    available = [
-        mcp for mcp in selected if (base / str(mcp["project"])).is_dir()
-    ]
+    available: list[dict[str, Any]] = []
+    project_dirs: dict[str, Path] = {}
+    for mcp in selected:
+        try:
+            project_dir = _resolve_package_dir(
+                base,
+                str(mcp["project"]),
+            )
+        except SetupError:
+            continue
+        project_dirs[str(mcp["name"])] = project_dir
+        available.append(mcp)
     expected_names = [str(mcp["name"]) for mcp in selected]
     if {mcp["name"] for mcp in available} != set(expected_names):
         raise SetupError("missing_registered_mcp")
+    for mcp in available:
+        guide_source = _guide_source_path(
+            base,
+            mcp,
+            project_dirs[str(mcp["name"])],
+        )
+        if not guide_source.is_file():
+            raise SetupError("missing_registered_mcp")
     config_path = target / "opencode.json"
     backup_path = target / "opencode.json.bak"
     backup: str | None = None
@@ -282,7 +351,11 @@ def register_mcps(
         entry.update(
             {
                 "type": "local",
-                "command": _mcp_command(base, mcp),
+                "command": _mcp_command(
+                    base,
+                    mcp,
+                    project_dir=project_dirs[str(mcp["name"])],
+                ),
                 "enabled": True,
                 "environment": environment,
             }
@@ -299,13 +372,19 @@ def register_mcps(
     guides_dir = target / "MCP_GUIDES"
     guides: list[str] = []
     for mcp in available:
-        guide = base / str(mcp["guide"])
-        if not guide.is_file():
-            continue
+        guide = _guide_source_path(
+            base,
+            mcp,
+            project_dirs[str(mcp["name"])],
+        )
         guides_dir.mkdir(parents=True, exist_ok=True)
         destination = guides_dir / f"{mcp['name']}-AGENTS.md"
         shutil.copyfile(guide, destination)
         guides.append(str(destination.resolve()))
+    for mcp in available:
+        destination = guides_dir / f"{mcp['name']}-AGENTS.md"
+        if not destination.is_file():
+            raise SetupError("missing_registered_mcp")
 
     installed_recipes: list[dict[str, Any]] = []
     raw_recipes = registry.get("recipes") or []

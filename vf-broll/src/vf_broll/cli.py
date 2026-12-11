@@ -7,7 +7,11 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .mcp_server import (
+from vf_core.env import configure_clean_cli
+
+configure_clean_cli()
+
+from .mcp_server import (  # noqa: E402
     broll_apply_impl,
     broll_health_impl,
     broll_render_impl,

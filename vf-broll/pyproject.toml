@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vf-broll"
-version = "1.1.0"
+version = "1.2.0"
 description = "Free B-roll search and Ken Burns Kdenlive projects for VF Studio"
 requires-python = ">=3.11"
 dependencies = [

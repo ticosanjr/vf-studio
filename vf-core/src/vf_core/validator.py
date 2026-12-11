@@ -1,0 +1,485 @@
+"""Final-project validation and attribution (CREDITS) generation.
+
+Offline, read-only checks over a compiled ``.kdenlive`` plus its
+JobState/manifests: structure (via ``validate_kdenlive_file``), zero
+user filters carrying ``internal_added="237"``, every referenced file
+present on disk, zero stray ``.mp4`` (mode ``2b``), the A1 loudness
+summary from the audio manifest, and complete creator/license
+attributions collected from the stage manifests.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlparse
+
+from .contracts import write_json_atomic
+from .kdenlive import validate_kdenlive_file
+
+USER_FILTER_SERVICES = {
+    "brightness",
+    "crop",
+    "fadein",
+    "fadeout",
+    "frei0r.c0rners",
+    "qtblend",
+    "volume",
+}
+
+_MEDIA_EXTENSIONS = {
+    ".ass",
+    ".flac",
+    ".jpeg",
+    ".jpg",
+    ".m4a",
+    ".mkv",
+    ".mov",
+    ".mp3",
+    ".mp4",
+    ".ogg",
+    ".png",
+    ".srt",
+    ".wav",
+    ".webm",
+    ".webp",
+}
+
+
+def _resolve(raw: str, bases: list[Path]) -> Path:
+    path = Path(raw).expanduser()
+    if path.is_absolute():
+        return path
+    return bases[0] / path if bases else path
+
+
+def _property_text(parent: ET.Element, name: str) -> str:
+    prop = parent.find(f"property[@name='{name}']")
+    return prop.text if prop is not None and prop.text is not None else ""
+
+
+def _count_bad_user_filters(root: ET.Element | None) -> int:
+    if root is None:
+        return -1
+    count = 0
+    for element in root.iter("filter"):
+        service = _property_text(element, "mlt_service")
+        if service not in USER_FILTER_SERVICES:
+            continue
+        # Disabled auto-generated filters (e.g. the default volume
+        # placeholder on every audio chain) legitimately carry
+        # internal_added in native Kdenlive XML; only enabled,
+        # user-editable filters must not.
+        if _property_text(element, "disable") == "1":
+            continue
+        if _property_text(element, "internal_added") == "237":
+            count += 1
+    return count
+
+
+def _looks_like_file(raw: str) -> bool:
+    if not raw:
+        return False
+    if raw.startswith("file://"):
+        return True
+    suffix = Path(raw).suffix.lower()
+    return suffix in _MEDIA_EXTENSIONS or "/" in raw or "\\" in raw
+
+
+def _resource_local_path(raw: str, base_dir: Path) -> Path | None:
+    if raw.startswith("file://"):
+        parsed = urlparse(raw)
+        local = unquote(parsed.path)
+        if parsed.netloc and parsed.netloc not in {"", "localhost"}:
+            local = f"//{parsed.netloc}{local}"
+        return Path(local)
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() else base_dir / path
+
+
+def _xml_referenced_paths(
+    root: ET.Element | None,
+    kdenlive_dir: Path,
+    subtitle_file: str,
+) -> list[Path]:
+    seen: dict[str, Path] = {}
+    if root is not None:
+        for element in root.iter("property"):
+            if element.get("name") != "resource":
+                continue
+            raw = (element.text or "").strip()
+            if not _looks_like_file(raw):
+                continue
+            local = _resource_local_path(raw, kdenlive_dir)
+            if local is not None:
+                seen.setdefault(str(local), local)
+    if subtitle_file:
+        local = _resource_local_path(subtitle_file.strip(), kdenlive_dir)
+        if local is not None:
+            seen.setdefault(str(local), local)
+    return list(seen.values())
+
+
+def _load_json_object(path: Path) -> dict[str, Any]:
+    payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"expected JSON object: {path}")
+    return payload
+
+
+def _float_or_none(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _bool_or_none(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _manifest_asset_paths(
+    stage: str,
+    manifest: dict[str, Any],
+    manifest_dir: Path,
+    bases: list[Path],
+) -> list[tuple[str, list[Path]]]:
+    references: list[tuple[str, list[Path]]] = []
+    assets = manifest.get("assets")
+    if isinstance(assets, list):
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            raw = asset.get("path")
+            if not isinstance(raw, str) or not raw:
+                continue
+            references.append((raw, [_resolve(raw, [manifest_dir, *bases])]))
+    if stage == "audio":
+        meta = manifest.get("meta")
+        if isinstance(meta, dict):
+            raw_wav = meta.get("dialogue_wav_path")
+            if isinstance(raw_wav, str) and raw_wav:
+                references.append(
+                    (raw_wav, [_resolve(raw_wav, [manifest_dir, *bases])])
+                )
+    return references
+
+
+def _audio_summary(
+    manifests: list[tuple[str, Path, dict[str, Any]]],
+) -> tuple[str, dict[str, Any]]:
+    empty: dict[str, Any] = {
+        "measured_lufs": None,
+        "true_peak_dbtp": None,
+        "effective_lufs": None,
+        "target_reached": None,
+    }
+    for stage, _path, manifest in manifests:
+        if stage != "audio":
+            continue
+        meta = manifest.get("meta")
+        merged: dict[str, Any] = dict(manifest)
+        if isinstance(meta, dict):
+            merged.update(meta)
+        return "present", {
+            "measured_lufs": _float_or_none(merged.get("measured_lufs")),
+            "true_peak_dbtp": _float_or_none(merged.get("true_peak_dbtp")),
+            "effective_lufs": _float_or_none(merged.get("effective_lufs")),
+            "target_reached": _bool_or_none(merged.get("target_reached")),
+        }
+    return "not_applicable", empty
+
+
+def _collect_attributions(
+    manifests: list[tuple[str, Path, dict[str, Any]]],
+) -> tuple[list[dict[str, str]], list[str]]:
+    attributions: list[dict[str, str]] = []
+    incomplete: list[str] = []
+    for stage, _path, manifest in manifests:
+        assets = manifest.get("assets")
+        if not isinstance(assets, list):
+            continue
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            entry = {
+                "asset_id": str(asset.get("asset_id") or ""),
+                "stage": stage,
+                "path": str(asset.get("path") or ""),
+                "creator": str(asset.get("creator") or ""),
+                "license": str(asset.get("license") or ""),
+                "license_version": str(asset.get("license_version") or ""),
+                "provider": str(asset.get("provider") or ""),
+                "source_url": str(asset.get("source_url") or ""),
+            }
+            attributions.append(entry)
+            external = entry["provider"] not in {"", "local"}
+            if external and (
+                not entry["creator"]
+                or entry["license"] in {"", "unknown"}
+            ):
+                incomplete.append(entry["asset_id"] or entry["path"])
+    return attributions, incomplete
+
+
+def _md_cell(value: str) -> str:
+    return value.replace("|", "/").strip() or "—"
+
+
+def _credits_markdown(
+    attributions: list[dict[str, str]],
+    kdenlive_name: str,
+) -> str:
+    lines = [
+        f"# Créditos — {kdenlive_name}",
+        "",
+        "Gerado por `vf-core validate-project` a partir dos manifestos",
+        "do job (creator/license/license_version/source_url por asset).",
+        "",
+    ]
+    if not attributions:
+        lines.append("_Nenhum asset registrado nos manifestos._")
+        lines.append("")
+        return "\n".join(lines)
+    lines.extend(
+        [
+            "| Arquivo | Asset | Criador | Licença | Versão | Provedor | Fonte |",
+            "|---|---|---|---|---|---|---|",
+        ]
+    )
+    for entry in attributions:
+        filename = Path(entry["path"]).name or entry["path"]
+        source = entry["source_url"]
+        source_cell = (
+            f"[{_md_cell(source)}]({source})" if source else "—"
+        )
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    f"`{_md_cell(filename)}`",
+                    _md_cell(entry["asset_id"]),
+                    _md_cell(entry["creator"]),
+                    _md_cell(entry["license"]),
+                    _md_cell(entry["license_version"]),
+                    _md_cell(entry["provider"]),
+                    source_cell,
+                ]
+            )
+            + " |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _write_text_atomic(path: Path, content: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    try:
+        temporary.write_text(content, encoding="utf-8")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
+
+
+def validate_final_project(
+    kdenlive_path: Path,
+    job_state_path: Path,
+    *,
+    output_dir: Path | None = None,
+    require_zero_mp4: bool = True,
+    write_reports: bool = True,
+) -> dict[str, Any]:
+    """Validate a final cumulative project and (optionally) write reports.
+
+    Never raises for validation failures: every failed check is
+    reported in the returned dict with ``ok=False`` plus ``errors``.
+    """
+    kdenlive = Path(kdenlive_path).expanduser().resolve()
+    job_path = Path(job_state_path).expanduser().resolve()
+    out_dir = (
+        Path(output_dir).expanduser().resolve()
+        if output_dir is not None
+        else kdenlive.parent
+    )
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    job: dict[str, Any] = {}
+    job_ok = True
+    try:
+        job = _load_json_object(job_path)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        job_ok = False
+        errors.append(f"job_state_unreadable: {exc}")
+
+    kdenlive_report: dict[str, Any] | None = None
+    kdenlive_ok = True
+    try:
+        kdenlive_report = validate_kdenlive_file(kdenlive)
+        if kdenlive_report.get("ok") is not True:
+            kdenlive_ok = False
+            errors.append("kdenlive_validation_failed")
+    except (OSError, ValueError) as exc:
+        kdenlive_ok = False
+        errors.append(f"invalid_kdenlive_file: {exc}")
+
+    root: ET.Element | None = None
+    if kdenlive.is_file():
+        try:
+            root = ET.parse(kdenlive).getroot()
+        except (ET.ParseError, OSError) as exc:
+            errors.append(f"invalid_kdenlive_xml: {exc}")
+            root = None
+
+    bad_filters = _count_bad_user_filters(root)
+    internal_added_ok = bad_filters == 0
+    if not internal_added_ok:
+        errors.append(
+            "user_filters_with_internal_added_237: "
+            f"{bad_filters if bad_filters >= 0 else 'unparseable'}"
+        )
+
+    subtitle_file = ""
+    if kdenlive_report is not None:
+        subtitle_file = str(kdenlive_report.get("subtitle_file") or "")
+
+    missing: list[str] = []
+    checked = 0
+    for local in _xml_referenced_paths(root, kdenlive.parent, subtitle_file):
+        checked += 1
+        if not local.is_file():
+            missing.append(str(local))
+
+    manifests: list[tuple[str, Path, dict[str, Any]]] = []
+    raw_manifests = job.get("manifests")
+    manifest_map: dict[str, str] = (
+        {str(k): str(v) for k, v in raw_manifests.items()}
+        if isinstance(raw_manifests, dict)
+        else {}
+    )
+    audio_manifest_declared = "audio" in manifest_map
+    for stage, raw_path in manifest_map.items():
+        manifest_path = _resolve(raw_path, [job_path.parent])
+        checked += 1
+        if not manifest_path.is_file():
+            missing.append(str(manifest_path))
+            errors.append(f"manifest_missing: {stage}: {manifest_path}")
+            continue
+        try:
+            payload = _load_json_object(manifest_path)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            errors.append(f"manifest_unreadable: {stage}: {exc}")
+            continue
+        manifests.append((stage, manifest_path, payload))
+        for raw_ref, candidates in _manifest_asset_paths(
+            stage,
+            payload,
+            manifest_path.parent,
+            [job_path.parent, kdenlive.parent],
+        ):
+            checked += 1
+            if not any(candidate.is_file() for candidate in candidates):
+                missing.append(raw_ref)
+    files_ok = not missing
+    if missing:
+        errors.append(f"missing_referenced_files: {len(missing)}")
+
+    source_video = str(job.get("source_video") or "")
+    source_resolved = (
+        _resolve(source_video, [job_path.parent]).resolve()
+        if source_video
+        else None
+    )
+    mp4_files: list[str] = []
+    if out_dir.is_dir():
+        for candidate in sorted(out_dir.rglob("*")):
+            if candidate.suffix.lower() != ".mp4" or not candidate.is_file():
+                continue
+            if (
+                source_resolved is not None
+                and candidate.resolve() == source_resolved
+            ):
+                continue
+            try:
+                mp4_files.append(
+                    candidate.relative_to(out_dir).as_posix()
+                )
+            except ValueError:
+                mp4_files.append(str(candidate))
+    mp4_ok = not require_zero_mp4 or not mp4_files
+    if not mp4_ok:
+        errors.append(f"unexpected_mp4_files: {len(mp4_files)}")
+
+    if audio_manifest_declared and not any(
+        stage == "audio" for stage, _path, _payload in manifests
+    ):
+        audio_check = "missing"
+        _ignored_check, audio = _audio_summary(manifests)
+    else:
+        audio_check, audio = _audio_summary(manifests)
+    if audio_check == "missing":
+        warnings.append("audio manifest declared but missing/unreadable")
+
+    attributions, incomplete = _collect_attributions(manifests)
+    if incomplete:
+        warnings.append(
+            "incomplete_attributions: " + ", ".join(incomplete)
+        )
+
+    ok = bool(
+        job_ok
+        and kdenlive_ok
+        and internal_added_ok
+        and files_ok
+        and mp4_ok
+    )
+
+    report_path: Path | None = None
+    credits_path: Path | None = None
+    if write_reports:
+        report_path = out_dir / "final_validation_report.json"
+        credits_path = out_dir / "CREDITS.md"
+
+    result: dict[str, Any] = {
+        "ok": ok,
+        "kdenlive_path": str(kdenlive),
+        "job_state_path": str(job_path),
+        "output_dir": str(out_dir),
+        "kdenlive_ok": kdenlive_ok,
+        "kdenlive_validation": kdenlive_report,
+        "internal_added_user_filters": bad_filters,
+        "internal_added_ok": internal_added_ok,
+        "referenced_files_checked": checked,
+        "missing_files": missing,
+        "files_ok": files_ok,
+        "mp4_count": len(mp4_files),
+        "mp4_files": mp4_files,
+        "mp4_ok": mp4_ok,
+        "audio_check": audio_check,
+        "audio": audio,
+        "attributions": attributions,
+        "incomplete_attributions": incomplete,
+        "attributions_complete": not incomplete,
+        "errors": errors,
+        "warnings": warnings,
+        "report_path": str(report_path) if report_path else None,
+        "credits_path": str(credits_path) if credits_path else None,
+    }
+
+    if write_reports and report_path is not None and credits_path is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _write_text_atomic(
+            credits_path,
+            _credits_markdown(attributions, kdenlive.name),
+        )
+        write_json_atomic(report_path, result)
+    return result

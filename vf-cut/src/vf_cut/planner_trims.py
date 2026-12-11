@@ -82,6 +82,61 @@ def _normalize_tokens(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", folded)
 
 
+def _merge_clip_trim(existing: ClipTrim, incoming: ClipTrim) -> ClipTrim:
+    """Merge ``incoming`` into ``existing`` field by field (additive)."""
+    if incoming.trim_start_at_word_index is not None:
+        start_index = incoming.trim_start_at_word_index
+        expected_start = incoming.expected_start_word
+        if expected_start is None and (
+            existing.trim_start_at_word_index == start_index
+        ):
+            expected_start = existing.expected_start_word
+    else:
+        start_index = existing.trim_start_at_word_index
+        expected_start = existing.expected_start_word
+    if incoming.trim_end_before_word_index is not None:
+        end_index = incoming.trim_end_before_word_index
+        expected_end = incoming.expected_end_before_word
+        if expected_end is None and (
+            existing.trim_end_before_word_index == end_index
+        ):
+            expected_end = existing.expected_end_before_word
+    else:
+        end_index = existing.trim_end_before_word_index
+        expected_end = existing.expected_end_before_word
+
+    merged_ranges = list(existing.excise_ranges)
+    for excision in incoming.excise_ranges:
+        if excision not in merged_ranges:
+            merged_ranges.append(excision)
+    merged_ranges.sort(
+        key=lambda item: (
+            item.start_word_index,
+            item.end_before_word_index,
+        )
+    )
+    for left, right in zip(
+        merged_ranges, merged_ranges[1:], strict=False
+    ):
+        if right.start_word_index < left.end_before_word_index:
+            raise PlannerError(
+                f"overlapping_excisions: clip {existing.clip_id} "
+                f"ranges {left.start_word_index}:"
+                f"{left.end_before_word_index} and "
+                f"{right.start_word_index}:"
+                f"{right.end_before_word_index} overlap"
+            )
+    return ClipTrim(
+        clip_id=existing.clip_id,
+        trim_start_at_word_index=start_index,
+        trim_end_before_word_index=end_index,
+        excise_ranges=merged_ranges,
+        expected_start_word=expected_start,
+        expected_end_before_word=expected_end,
+        force=existing.force or incoming.force,
+    )
+
+
 def _upsert_clip_trims(
     base: Sequence[ClipTrim],
     additions: Sequence[ClipTrim],
@@ -91,7 +146,12 @@ def _upsert_clip_trims(
     for trim in [*base, *additions]:
         if trim.clip_id not in by_id:
             order.append(trim.clip_id)
-        by_id[trim.clip_id] = trim
+            by_id[trim.clip_id] = trim
+        else:
+            by_id[trim.clip_id] = _merge_clip_trim(
+                by_id[trim.clip_id],
+                trim,
+            )
     return [by_id[clip_id] for clip_id in order]
 
 

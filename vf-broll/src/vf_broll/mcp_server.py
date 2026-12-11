@@ -18,6 +18,7 @@ from vf_core.contracts import (
     JobState,
     read_json_model,
 )
+from vf_core.env import configure_clean_cli
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
@@ -424,6 +425,7 @@ def broll_render(
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_clean_cli()
     parser = argparse.ArgumentParser(prog="vf-broll-mcp")
     parser.add_argument(
         "--check",

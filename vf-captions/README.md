@@ -1,4 +1,4 @@
-# vf-captions v1.1
+# vf-captions v1.2.0
 
 Legendas karaoke seletivas, nativas do Kdenlive 26.08.2, para projetos
 Kdenlive-first (`2b`, sem MP4 intermediário) ou vídeos avulsos (`2C`).

@@ -20,11 +20,16 @@ from vf_core.kdenlive import (
 )
 
 import vf_shorts
+from vf_shorts import face_tracker
 from vf_shorts.face_tracker import (
     build_smoothed_crop_keyframes,
     track_speaker_centers,
+    track_speaker_centers_from_segments,
 )
-from vf_shorts.hook_selector import suggest_short_hooks
+from vf_shorts.hook_selector import (
+    _ends_with_dangling_token,
+    suggest_short_hooks,
+)
 from vf_shorts.models import FaceTrackPoint
 from vf_shorts.pipeline import (
     slice_base_timeline,
@@ -151,7 +156,9 @@ def test_suggest_short_hooks_short_videos() -> None:
     )
     hooks = suggest_short_hooks(short)
     assert len(hooks) == 1
-    assert hooks[0].duration_sec == 20.0
+    # Adapted min duration (12 s) for short videos: shortest valid
+    # whole-sentence window wins over the whole 20 s video.
+    assert hooks[0].duration_sec >= 12.0
 
     tiny = _transcript(
         [_sentence(0, 0.0, 5.0, "frase curta demais")],
@@ -350,5 +357,127 @@ def test_slice_base_timeline_and_transcript() -> None:
     assert second.edited_start_sec == pytest.approx(1.0)
     assert second.source_start_sec == pytest.approx(2.0)
     assert sliced_transcript.edited_duration_sec == pytest.approx(2.0)
+
+
+def _make_black_then_white(path: Path) -> Path:
+    ffmpeg = find_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=640x360:d=4:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=white:s=640x360:d=4:r=30",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="shorts_segments_video",
+    )
+    return path
+
+
+class _BrightnessCascade:
+    def empty(self) -> bool:
+        return False
+
+    def detectMultiScale(self, gray, **_kwargs):
+        if float(gray.mean()) > 128:
+            return [(10, 10, 80, 80)]
+        return []
+
+
+def test_track_from_segments_samples_source_and_remaps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    video = _make_black_then_white(tmp_path / "bw.mp4")
+    monkeypatch.setattr(
+        face_tracker.cv2,
+        "CascadeClassifier",
+        lambda _path: _BrightnessCascade(),
+    )
+
+    points = track_speaker_centers_from_segments(
+        video,
+        [
+            {
+                "source_start_sec": 4.0,
+                "source_end_sec": 6.0,
+                "edited_start_sec": 0.0,
+                "duration_sec": 2.0,
+            },
+            {
+                "source_start_sec": 0.0,
+                "source_end_sec": 2.0,
+                "edited_start_sec": 2.0,
+                "duration_sec": 2.0,
+            },
+        ],
+    )
+
+    # White source segment (4-6s) remapped to edited [0,2]; the black
+    # segment contributes nothing. Sampling edited-as-source [0,4]
+    # would find no faces at all.
+    assert points
+    assert all(point.time_sec < 2.0 for point in points)
+    assert track_speaker_centers_from_segments(video, []) == []
+
+
+def test_hooks_never_end_with_dangling_token() -> None:
+    texts = [
+        "gancho inicial forte aqui",
+        "desenvolvimento calmo do tema",
+        "resultado importante revelado",
+        "detalhe curioso do processo",
+        "contexto completo da historia",
+        "ultima frase termina ou",
+    ]
+    sentences = [
+        _sentence(index, index * 7.0, index * 7.0 + 6.0, text)
+        for index, text in enumerate(texts)
+    ]
+    transcript = _transcript(sentences, duration=42.0)
+
+    hooks = suggest_short_hooks(transcript, max_hooks=5)
+
+    assert hooks
+    for hook in hooks:
+        assert not _ends_with_dangling_token(hook.text)
+
+
+def test_hooks_adapt_min_duration_on_short_video() -> None:
+    sentences = [
+        _sentence(
+            index,
+            index * 7.0,
+            index * 7.0 + 6.0,
+            f"linha calma numero {index} importante",
+        )
+        for index in range(10)
+    ]
+    transcript = _transcript(sentences, duration=60.0)
+
+    hooks = suggest_short_hooks(transcript, max_hooks=3)
+
+    assert len(hooks) == 3
+    for hook in hooks:
+        assert hook.duration_sec >= 12.0
+        assert not _ends_with_dangling_token(hook.text)
+    for previous, following in zip(hooks, hooks[1:], strict=False):
+        assert following.start_sec >= previous.end_sec
     with pytest.raises(ValueError, match="invalid_short_bounds"):
         slice_base_timeline(_base_multi_clip(), 3.0, 3.0)

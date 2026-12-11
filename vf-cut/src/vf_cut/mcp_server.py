@@ -34,6 +34,7 @@ from . import __version__, aligner, nle, planner, recut, render, verify
 from .asr import (
     build_hotwords,
     detect_cuda_available,
+    extract_post_transcript_glossary_candidates,
     sample_clips_for_glossary,
     transcribe_clips,
 )
@@ -198,6 +199,14 @@ _FIX_HINTS = {
     "aligner_probe_failed": (
         "O forward CTC falhou. Rode uv sync --extra align, confira CUDA "
         "e o campo aligner.probe.error antes de analisar."
+    ),
+    "aligner_unavailable": (
+        "Extra align indisponivel (torch/transformers/modelo). Rode "
+        "uv sync --extra align antes de analisar."
+    ),
+    "vad_failed": (
+        "O VAD nao detectou fala no audio sintetico de verificacao; "
+        "confira FFmpeg/flite e rode cut_health novamente."
     ),
     "incomplete_transcript_read": (
         "Leia 100% dos blocos com cut_transcript(limit=40, overlap=5) "
@@ -662,10 +671,15 @@ def _analyze_impl(
             model_size=model_size,
             asr_backend=asr_backend,
         )
+        post_candidates = extract_post_transcript_glossary_candidates(
+            clips,
+            glossary_terms,
+        )
         _emit_progress(work, "analyze", 3, 3, progress_cb)
         return {
             "ok": True,
             "sample_only": True,
+            "post_glossary_candidates": post_candidates,
             "cached": assets.cached,
             "work_dir": str(work),
             "analysis_json": str(assets.analysis_json),
@@ -724,10 +738,15 @@ def _analyze_impl(
             for item in clips_payload
             if isinstance(item, dict)
         )
+        post_candidates = extract_post_transcript_glossary_candidates(
+            clips_payload,  # type: ignore[arg-type]
+            glossary_terms,
+        )
         _emit_progress(work, "analyze", 3, 3, progress_cb)
         return {
             "ok": True,
             "cached": True,
+            "post_glossary_candidates": post_candidates,
             "work_dir": str(work),
             "analysis_json": str(analysis_path),
             "clips_path": str(work / "clips.json"),
@@ -920,6 +939,12 @@ def _analyze_impl(
     return {
         "ok": True,
         "cached": False,
+        "post_glossary_candidates": (
+            extract_post_transcript_glossary_candidates(
+                clips_out,
+                glossary_terms,
+            )
+        ),
         "work_dir": str(work),
         "analysis_json": str(assets.analysis_json),
         "clips_path": str(work / "clips.json"),
@@ -1135,14 +1160,15 @@ def _validate_trim_word_proofs(trims: Sequence[ClipTrim]) -> None:
                 )
 
 
-def _unconfirmed_verify_repetitions(
+def _split_verify_repetitions(
     plan: CutPlan,
-) -> list[dict[str, object]]:
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     summary = plan.verify_summary
     if summary is None:
-        return []
-    confirmed = set(plan.confirm_verify_clip_ids)
+        return [], []
+    confirmed_ids = set(plan.confirm_verify_clip_ids)
     pending: list[dict[str, object]] = []
+    confirmed: list[dict[str, object]] = []
     for item in summary.heard_repetitions:
         if (
             item.get("autocorrection") is True
@@ -1153,8 +1179,17 @@ def _unconfirmed_verify_repetitions(
         clip_ids = item.get("clip_ids")
         if not isinstance(clip_ids, list):
             clip_ids = []
-        if not any(clip_id in confirmed for clip_id in clip_ids):
+        if any(clip_id in confirmed_ids for clip_id in clip_ids):
+            confirmed.append(item)
+        else:
             pending.append(item)
+    return pending, confirmed
+
+
+def _unconfirmed_verify_repetitions(
+    plan: CutPlan,
+) -> list[dict[str, object]]:
+    pending, _confirmed = _split_verify_repetitions(plan)
     return pending
 
 
@@ -1311,6 +1346,46 @@ def _plan_impl(
         status = "ok"
     else:
         status = "needs_cleanup"
+    pending_heard, confirmed_heard = _split_verify_repetitions(plan)
+    blocking_reasons: list[str] = []
+    if plan.aligner_error:
+        blocking_reasons.append("aligner_error")
+    if not plan.repetition_gate_passed:
+        blocking_reasons.append("repetition_gate_failed")
+    if plan.destructive_drop_warnings:
+        blocking_reasons.append("destructive_drop_unconfirmed")
+    if plan.verify_summary is not None and not _verify_passed(plan):
+        blocking_reasons.append("verify_not_passed")
+    advisory_warnings: list[str] = []
+    if plan.broken_continuity_warnings:
+        advisory_warnings.append("broken_continuity_warnings")
+    if plan.review_flags:
+        advisory_warnings.append("review_flags")
+    if plan.risky_cuts:
+        advisory_warnings.append("risky_cuts")
+    unchecked_gaps_count = sum(
+        1
+        for gap in plan.long_silent_gaps
+        if gap.visual_kind == "unchecked"
+    )
+    if unchecked_gaps_count:
+        advisory_warnings.append("unchecked_long_silent_gaps")
+    report_paths: dict[str, object] = {
+        "plan_path": None if dry_run else str(work / "cut_plan.json"),
+        "audit_path": None if dry_run else str(work / "cut_audit.md"),
+        "review_script_path": (
+            None if dry_run else str(work / "review_script.md")
+        ),
+        "csv_path": None if dry_run else str(work / "cut_plan.csv"),
+        "dropped_clips_diff_path": (
+            None if dry_run else str(work / "dropped_clips_diff.md")
+        ),
+        "edited_transcript_path": (
+            str((work / "edited_transcript.json").resolve())
+            if (work / "edited_transcript.json").is_file()
+            else None
+        ),
+    }
     return {
         "ok": True,
         "dry_run": dry_run,
@@ -1380,6 +1455,13 @@ def _plan_impl(
         "offset_status": plan.offset_status,
         "status": status,
         "next_step": " ".join(next_steps) if next_steps else None,
+        "export_blocked": bool(blocking_reasons),
+        "blocking_reasons": blocking_reasons,
+        "advisory_warnings": advisory_warnings,
+        "pending_heard_repetitions": pending_heard,
+        "confirmed_heard_repetitions": confirmed_heard,
+        "unchecked_gaps_count": unchecked_gaps_count,
+        "report_paths": report_paths,
     }
 
 
@@ -1663,6 +1745,7 @@ def _export_impl(
     filename_prefix: str = "",
     auto_suffix_if_locked: bool = True,
     require_verify: bool = False,
+    cleanup_analysis_wav: bool = False,
     progress_cb: ProgressCallback | None = None,
 ) -> dict[str, object]:
     work = Path(work_dir).resolve()
@@ -1741,6 +1824,8 @@ def _export_impl(
             "outputs": outputs,
             "confirm_verify_clip_ids": plan.confirm_verify_clip_ids,
             "confirmed_keep_clip_ids": plan.confirmed_keep_clip_ids,
+            "kdenlive_stage_path": "",
+            "kdenlive_final_path": "",
         }
 
     output = Path(output_dir).resolve() if output_dir else work / "exports"
@@ -1913,6 +1998,8 @@ def _export_impl(
                 emit("export", index, len(selected))
                 continue
 
+            stage_path: Path | None = None
+            final_path: Path | None = None
             if target == "resolve":
                 path = _resolve_output_path(
                     output, "resolve", output_names, filename_prefix, stem
@@ -1931,6 +2018,11 @@ def _export_impl(
                 )
                 nle.write_kdenlive(plan, path)
                 kind = "kdenlive"
+                stage_path = output / "stages" / f"{stem}_cut.kdenlive"
+                final_path = output / f"{stem}_final.kdenlive"
+                stage_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, stage_path)
+                shutil.copyfile(path, final_path)
 
             validation = nle.validate_nle_file(
                 path,
@@ -1941,12 +2033,19 @@ def _export_impl(
                 ),
             )
             validation_payload = asdict(validation)
+            extra_output_fields: dict[str, object] = {}
+            if stage_path is not None and final_path is not None:
+                extra_output_fields = {
+                    "stage_path": str(stage_path),
+                    "final_path": str(final_path),
+                }
             outputs.append(
                 {
                     "target": target,
                     "path": str(path),
                     "ok": bool(validation_payload.get("ok")),
                     "valid": bool(validation_payload.get("ok")),
+                    **extra_output_fields,
                     **validation_payload,
                 }
             )
@@ -1961,11 +2060,27 @@ def _export_impl(
         plan,
         outputs,
     )
+    kdenlive_output = next(
+        (
+            item
+            for item in outputs
+            if item.get("target") == "kdenlive"
+        ),
+        None,
+    )
+    if cleanup_analysis_wav:
+        (work / "analysis_16k.wav").unlink(missing_ok=True)
     return {
         "ok": all(bool(item.get("valid")) for item in outputs),
         "outputs": outputs,
         "confirm_verify_clip_ids": plan.confirm_verify_clip_ids,
         "confirmed_keep_clip_ids": plan.confirmed_keep_clip_ids,
+        "kdenlive_stage_path": str(
+            (kdenlive_output or {}).get("stage_path", "")
+        ),
+        "kdenlive_final_path": str(
+            (kdenlive_output or {}).get("final_path", "")
+        ),
         **bridge,
     }
 
@@ -2052,17 +2167,22 @@ def _health_impl(
     probe_aligner: bool = True,
 ) -> dict[str, object]:
     aligner_payload = aligner.aligner_status()
-    probe: dict[str, object] | None = None
+    aligner_probe: dict[str, object] | None = None
     if probe_aligner:
-        probe = aligner.probe_aligner()
-        aligner_payload["probe"] = probe
-        aligner_payload["forward_ok"] = bool(probe.get("ok"))
+        aligner_probe = aligner.probe_aligner()
+        aligner_payload["probe"] = aligner_probe
+        aligner_payload["forward_ok"] = bool(aligner_probe.get("ok"))
     else:
         aligner_payload["probe"] = {
             "attempted": False,
             "ok": None,
             "reason": "disabled",
         }
+    blocking_failures: list[str] = []
+    if not aligner_payload.get("ok"):
+        blocking_failures.append("aligner_unavailable")
+    if probe_aligner and not (aligner_probe or {}).get("ok"):
+        blocking_failures.append("aligner_probe_failed")
     result: dict[str, object] = {
         "ok": True,
         "python": platform.python_version(),
@@ -2070,18 +2190,22 @@ def _health_impl(
         "code_mtime": _code_mtime(),
         "cuda": detect_cuda_available(),
         "aligner": aligner_payload,
+        "blocking_failures": blocking_failures,
     }
-    if (
-        probe is not None
-        and aligner_payload.get("ok")
-        and not probe.get("ok")
-    ):
+    if blocking_failures:
         result["ok"] = False
-        result["error_code"] = "aligner_probe_failed"
-        result["error"] = str(
-            probe.get("error") or "aligner probe failed"
+        error_code = (
+            "aligner_probe_failed"
+            if "aligner_probe_failed" in blocking_failures
+            else "aligner_unavailable"
         )
-        result["fix_hint"] = _FIX_HINTS["aligner_probe_failed"]
+        result["error_code"] = error_code
+        result["error"] = str(
+            (aligner_probe or {}).get("error")
+            or aligner_payload.get("reason")
+            or error_code
+        )
+        result["fix_hint"] = _FIX_HINTS[error_code]
     temp_root: Path | None = None
     temporary_dir: Path | None = None
     try:
@@ -2158,6 +2282,15 @@ def _health_impl(
             }
         result["vad"] = vad_status
         result["vad_ok"] = bool(vad_status["ok"])
+        if not vad_status["ok"]:
+            blocking_failures.append("vad_failed")
+            result["ok"] = False
+            if "error_code" not in result:
+                result["error_code"] = "vad_failed"
+                result["error"] = str(
+                    vad_status.get("error") or "vad check failed"
+                )
+                result["fix_hint"] = _FIX_HINTS["vad_failed"]
 
         sample = temporary_dir / "health.mp4"
         started = time.perf_counter()
@@ -2200,6 +2333,7 @@ def _health_impl(
     except Exception as exc:
         result["ok"] = False
         result["ffmpeg_probe_ok"] = False
+        blocking_failures.append("media_probe_failed")
         if isinstance(exc, MediaError):
             result["error_code"] = exc.code
             result["error"] = str(exc)
@@ -2410,6 +2544,7 @@ async def cut_export(
     filename_prefix: str = "",
     auto_suffix_if_locked: bool = True,
     require_verify: bool = True,
+    cleanup_analysis_wav: bool = False,
     ctx: Context | None = None,
 ) -> dict[str, object]:
     """Render MP4s and write/validate Resolve, Premiere, Kdenlive and Recut."""
@@ -2430,6 +2565,7 @@ async def cut_export(
         filename_prefix=filename_prefix,
         auto_suffix_if_locked=auto_suffix_if_locked,
         require_verify=require_verify,
+        cleanup_analysis_wav=cleanup_analysis_wav,
     )
 
 

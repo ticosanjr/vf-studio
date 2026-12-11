@@ -770,3 +770,165 @@ def test_sfx_short_token_fallback(
     assert warnings == []
     assert len(candidates) == 1
     assert candidates[0].query == "whoosh cinematic"
+
+
+def test_openverse_504_retries_then_succeeds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    music_bytes = _tone_bytes(tmp_path, "music.mp3", seconds=12.0)
+    calls = {"openverse": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            calls["openverse"] += 1
+            if calls["openverse"] < 3:
+                return httpx.Response(
+                    504, json={"error": "gateway timeout"}
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-retry",
+                            "title": "calm piano loop",
+                            "creator": None,
+                            "duration": 30,
+                            "license": "by",
+                            "license_version": "4.0",
+                            "url": "https://cdn.test/music.mp3",
+                            "foreign_landing_url": "https://ov.test/retry",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=music_bytes)
+
+    candidates, warnings = search_audio(
+        "calm piano",
+        tmp_path / "out",
+        kind="music",
+        limit=1,
+        allow_attribution=True,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert calls["openverse"] == 3
+    assert len(candidates) == 1
+    assert candidates[0].creator == "Unknown"
+    assert candidates[0].license_version == "4.0"
+    assert candidates[0].query == "calm piano"
+
+
+def test_anti_vocal_rejects_vocal_music_by_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    music_bytes = _tone_bytes(tmp_path, "bed.mp3", seconds=12.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-vocal",
+                            "title": "Electro Vocal Mix",
+                            "duration": 30,
+                            "license": "cc0",
+                            "url": "https://cdn.test/vocal.mp3",
+                            "foreign_landing_url": "https://ov.test/vocal",
+                        },
+                        {
+                            "id": "ov-calm",
+                            "title": "Calm Instrumental Bed",
+                            "duration": 30,
+                            "license": "cc0",
+                            "url": "https://cdn.test/calm.mp3",
+                            "foreign_landing_url": "https://ov.test/calm",
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, content=music_bytes)
+
+    candidates, _warnings = search_audio(
+        "electronic",
+        tmp_path / "out",
+        kind="music",
+        limit=2,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+    assert [candidate.title for candidate in candidates] == [
+        "Calm Instrumental Bed"
+    ]
+
+    candidates_allowed, _warnings_allowed = search_audio(
+        "electronic",
+        tmp_path / "out2",
+        kind="music",
+        limit=2,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        allow_vocals=True,
+    )
+    assert {candidate.title for candidate in candidates_allowed} == {
+        "Electro Vocal Mix",
+        "Calm Instrumental Bed",
+    }
+
+
+def test_sfx_long_burst_trim_and_duration_limits(
+    tmp_path: Path,
+) -> None:
+    import wave as wav_module
+
+    from vf_audio import providers as audio_providers
+
+    assert audio_providers._duration_acceptable("sfx", 22.0) is True
+    assert audio_providers._duration_acceptable("sfx", 50.0) is False
+
+    def write_wav(path: Path, bursts: list[tuple[int, int]]) -> Path:
+        sample_rate = 48000
+        total = 22 * sample_rate
+        samples = bytearray(total * 2)
+        for start_sec, end_sec in bursts:
+            for index in range(
+                start_sec * sample_rate, end_sec * sample_rate
+            ):
+                value = int(16000 * (1 if index % 2 == 0 else -1))
+                samples[index * 2 : index * 2 + 2] = value.to_bytes(
+                    2, "little", signed=True
+                )
+        with wav_module.open(str(path), "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(sample_rate)
+            handle.writeframes(bytes(samples))
+        return path
+
+    burst_source = write_wav(tmp_path / "burst.wav", [(10, 12)])
+    dest = tmp_path / "trimmed.wav"
+    prepared, probe = prepare_audio_wav(
+        burst_source,
+        dest,
+        kind="sfx",
+    )
+    assert prepared == dest.resolve()
+    assert 2.4 <= probe.duration_sec <= 2.6
+
+    silence_source = write_wav(tmp_path / "silence.wav", [])
+    with pytest.raises(ValueError, match="sfx_pure_silence"):
+        prepare_audio_wav(
+            silence_source,
+            tmp_path / "silence_out.wav",
+            kind="sfx",
+        )

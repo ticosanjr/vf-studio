@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import shutil
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -16,10 +17,13 @@ from vf_core.contracts import (
     read_json_model,
     write_json_atomic,
 )
+from vf_core.env import configure_clean_cli
 from vf_core.envelope import (
     BaseTimeline,
     base_timeline_from_video,
+    canonical_final_kdenlive_path,
     compile_envelope_kdenlive,
+    stage_kdenlive_path,
     upsert_stage_manifest,
 )
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
@@ -159,6 +163,54 @@ def _standalone_job(
     return job, job_path
 
 
+def _find_cut_aligned_words(
+    job_path: Path,
+    extra_dirs: Sequence[Path] = (),
+) -> Path | None:
+    """Locate vf-cut's ``aligned_words.json`` near the job state."""
+    candidates: list[Path] = []
+    for base in [job_path.parent, *extra_dirs]:
+        candidates.extend(
+            [
+                base / "aligned_words.json",
+                base / "work" / "aligned_words.json",
+                base.parent / "work" / "aligned_words.json",
+            ]
+        )
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if resolved.is_file():
+            return resolved
+    return None
+
+
+def _range_presets(
+    computed_ranges: Sequence[CaptionRange],
+    selected_moments: Sequence[SmartCaptionMoment],
+) -> list[dict[str, Any]]:
+    if selected_moments:
+        return [
+            {
+                "start_sec": moment.start_sec,
+                "end_sec": moment.end_sec,
+                "preset": moment.preset,
+            }
+            for moment in selected_moments
+        ]
+    return [
+        {
+            "start_sec": item.start_sec,
+            "end_sec": item.end_sec,
+            "preset": item.preset,
+        }
+        for item in computed_ranges
+    ]
+
+
 def _unique_presets(
     chunks: Sequence[CaptionChunk],
 ) -> str:
@@ -180,7 +232,7 @@ def generate_captions_project(
     ranges: Sequence[CaptionRange | dict[str, Any]] = (),
     caption_mode: CaptionMode | None = None,
     first_seconds: float = 30.0,
-    smart_max_moments: int = 8,
+    smart_max_moments: int = 0,
     smart_max_coverage: float = 0.28,
     smart_hook_window_sec: float = 30.0,
     smart_hook_preset: str = "",
@@ -196,7 +248,9 @@ def generate_captions_project(
     glossary: Sequence[str] = (),
     allow_fallback_asr: bool = True,
     project_name: str = "",
+    text_corrections: Mapping[str, str] | None = None,
 ) -> CaptionGenerateResult:
+    configure_clean_cli()
     if job_state_path is None and video_path is None:
         raise ValueError("missing_caption_input")
     output = Path(output_dir)
@@ -284,11 +338,19 @@ def generate_captions_project(
         range_windows = [
             (0.0, transcript.edited_duration_sec)
         ]
+    cut_aligned_words_path = _find_cut_aligned_words(
+        job_path,
+        [Path(job_state_path).parent] if job_state_path else [],
+    )
     transcript, alignment = align_transcript_ranges(
         transcript,
         source_video,
         range_windows,
         mode=align_words,
+        cut_aligned_words_path=cut_aligned_words_path,
+    )
+    reused_cut_alignments = int(
+        alignment.get("reused_cut_alignments", 0)
     )
     width, height, fps_num, fps_den = _project_geometry(
         job,
@@ -317,9 +379,21 @@ def generate_captions_project(
         min_last_word_sec=min_last_word_sec,
         timing_offset_ms=timing_offset_ms,
         max_sentence_tail_expand_sec=max_sentence_tail_expand_sec,
+        text_corrections=text_corrections,
     )
-    stem = _project_stem(job, project_name)
-    kdenlive_path = output / f"{stem}.kdenlive"
+    range_presets = _range_presets(computed_ranges, selected_moments)
+    source_stem = Path(job.source_video).stem
+    stage_path: Path | None = None
+    if project_name:
+        stem = _project_stem(job, project_name)
+        kdenlive_path = output / f"{stem}.kdenlive"
+    else:
+        stem = f"{source_stem}_captions"
+        kdenlive_path = canonical_final_kdenlive_path(
+            output,
+            source_stem,
+        )
+        stage_path = stage_kdenlive_path(output, source_stem, "captions")
     ass_path = Path(str(kdenlive_path) + ".ass")
     srt_path = output / f"{stem}.srt"
     write_captions_files(
@@ -343,6 +417,8 @@ def generate_captions_project(
         tail_linger_sec=effective_tail_linger_sec,
         timing_offset_ms=timing_offset_ms,
         selected_moments=selected_moments,
+        range_presets=range_presets,
+        reused_cut_alignments=reused_cut_alignments,
         chunks=chunks,
         dialogue_count=total_dialogues,
     )
@@ -383,6 +459,9 @@ def generate_captions_project(
         job_path,
         kdenlive_path,
     )
+    if stage_path is not None:
+        stage_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(kdenlive_path, stage_path)
     return CaptionGenerateResult(
         kdenlive_path=str(kdenlive_path.resolve()),
         ass_path=str(ass_path.resolve()),
@@ -398,6 +477,8 @@ def generate_captions_project(
         aligned_sentences=int(
             alignment.get("aligned_sentences", 0)
         ),
+        reused_cut_alignments=reused_cut_alignments,
+        range_presets=range_presets,
         alignment_reason=str(alignment.get("reason", "")),
         caption_mode=effective_mode,
         selected_moments=selected_moments,

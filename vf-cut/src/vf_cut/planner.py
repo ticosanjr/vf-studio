@@ -284,11 +284,19 @@ def _probe_long_silent_gaps(
             f"{gap.source_end_sec:.3f}"
         )
         cached = cached_gaps.get(key)
+        reprobe_unchecked = (
+            isinstance(cached, list)
+            and len(cached) == 2
+            and cached[1] == "unchecked"
+            and not dry_run
+            and source.is_file()
+        )
         if (
             isinstance(cached, list)
             and len(cached) == 2
             and cached[1]
             in {"static_pause", "active_visual_broll", "unchecked"}
+            and not reprobe_unchecked
         ):
             score, kind = cached
         elif dry_run:

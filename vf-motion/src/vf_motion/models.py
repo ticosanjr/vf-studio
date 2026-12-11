@@ -24,6 +24,7 @@ MotionPlacementKind = Literal[
     "graphic",
     "perspective_25d",
     "text_behind",
+    "web_scroll",
 ]
 PerspectivePreset = Literal["tilt_left", "tilt_right", "custom"]
 
@@ -151,10 +152,14 @@ class MotionPlacement(BaseModel):
     subtitle: str = ""
     accent_color: str = "#FFD60A"
     source_start_sec: float = Field(default=0.0, ge=0.0)
+    url: str = ""
+    scroll_speed_px_s: float = Field(default=120.0, ge=0.0)
     approved: bool = True
     title: str = ""
     provider: str = "local"
+    creator: str = ""
     license: str = "local_curated"
+    license_version: str = ""
     source_url: str = ""
 
     @model_validator(mode="after")
@@ -173,6 +178,9 @@ class MotionPlacement(BaseModel):
                 raise ValueError("missing_text_behind_text")
             if self.end_sec - self.start_sec > 8.0:
                 raise ValueError("matte_window_too_long")
+        if self.kind == "web_scroll":
+            if not self.url.lower().startswith(("http://", "https://")):
+                raise ValueError("invalid_web_scroll_url")
         return self
 
 

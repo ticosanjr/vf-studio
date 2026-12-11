@@ -2852,7 +2852,7 @@ wheels = [
 
 [[package]]
 name = "vf-captions"
-version = "1.1.1"
+version = "1.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastmcp" },
@@ -2897,7 +2897,7 @@ dev = [
 
 [[package]]
 name = "vf-core"
-version = "1.0.0"
+version = "1.1.0"
 source = { editable = "../vf-core" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },

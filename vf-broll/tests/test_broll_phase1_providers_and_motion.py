@@ -803,3 +803,250 @@ def test_video_short_query_fallback(tmp_path: Path) -> None:
     assert len(candidates) == 1
     assert candidates[0].provider == "archive"
     assert candidates[0].query == "ocean waves cinematic"
+
+
+def test_openverse_504_retries_then_succeeds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+    image_bytes = _png_bytes(800, 600)
+    calls = {"openverse": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://api.openverse.org/v1/images/"):
+            calls["openverse"] += 1
+            if calls["openverse"] < 3:
+                return httpx.Response(504, json={"error": "gateway timeout"})
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-retry",
+                            "title": "Cidade",
+                            "creator": None,
+                            "license": "by",
+                            "license_version": "4.0",
+                            "url": "https://cdn.test/retry.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/retry"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        }
+                    ]
+                },
+            )
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=image_bytes)
+        return httpx.Response(404)
+
+    candidates, warnings = search_broll(
+        "cidade",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert calls["openverse"] == 3
+    assert len(candidates) == 1
+    assert candidates[0].creator == "Unknown"
+    assert candidates[0].license_version == "4.0"
+    assert candidates[0].relevance_score == pytest.approx(1.0)
+
+
+def test_overfetch_skips_wrong_orientation_results(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+    seen_page_sizes: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://api.openverse.org/v1/images/"):
+            seen_page_sizes.append(int(request.url.params.get("page_size", 0)))
+            results = []
+            for index in range(3):
+                results.append(
+                    {
+                        "id": f"ov-portrait-{index}",
+                        "title": "Cidade vertical",
+                        "license": "cc0",
+                        "url": f"https://cdn.test/p{index}.png",
+                        "foreign_landing_url": (
+                            f"https://openverse.test/p{index}"
+                        ),
+                        "width": 600,
+                        "height": 800,
+                    }
+                )
+            for index in range(2):
+                results.append(
+                    {
+                        "id": f"ov-landscape-{index}",
+                        "title": "Cidade horizontal",
+                        "license": "cc0",
+                        "url": f"https://cdn.test/l{index}.png",
+                        "foreign_landing_url": (
+                            f"https://openverse.test/l{index}"
+                        ),
+                        "width": 800,
+                        "height": 600,
+                    }
+                )
+            return httpx.Response(200, json={"results": results})
+        if url.startswith("https://cdn.test/p"):
+            return httpx.Response(200, content=_png_bytes(600, 800))
+        if url.startswith("https://cdn.test/l"):
+            return httpx.Response(200, content=_png_bytes(800, 600))
+        return httpx.Response(404)
+
+    candidates, warnings = search_broll(
+        "cidade",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=2,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert seen_page_sizes and seen_page_sizes[0] >= 12
+    assert len(candidates) == 2
+    assert all(candidate.width >= candidate.height for candidate in candidates)
+    assert any("orientation" in warning for warning in warnings)
+
+
+def test_relevance_drops_offtopic_results(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://api.openverse.org/v1/images/"):
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-goggles",
+                            "title": "Google Goggles invention history",
+                            "license": "cc0",
+                            "url": "https://cdn.test/goggles.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/goggles"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        },
+                        {
+                            "id": "ov-datacenter",
+                            "title": "data center server room racks",
+                            "license": "cc0",
+                            "url": "https://cdn.test/dc.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/dc"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        },
+                    ]
+                },
+            )
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=_png_bytes(800, 600))
+        return httpx.Response(404)
+
+    candidates, warnings = search_broll(
+        "data center server room",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=2,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert [candidate.candidate_id for candidate in candidates] == [
+        "openverse-ov-datacenter"
+    ]
+    assert candidates[0].relevance_score == pytest.approx(1.0)
+    assert any("low_relevance_match" in warning for warning in warnings)
+
+
+def test_wikimedia_creator_license_version_and_truncated_url(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://commons.wikimedia.org/w/api.php"):
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": {
+                            "7": {
+                                "pageid": 7,
+                                "title": "File:Cidade.jpg",
+                                "imageinfo": [
+                                    {
+                                        "url": "https://cdn.test/wm2.png",
+                                        "width": 1024,
+                                        "height": 768,
+                                        "mime": "image/jpeg",
+                                        "descriptionurl": (
+                                            "https://commons.wikimedia.org/wiki/"
+                                            "File:City.jpg..."
+                                        ),
+                                        "extmetadata": {
+                                            "LicenseShortName": {
+                                                "value": "CC BY-SA 4.0"
+                                            },
+                                            "Artist": {
+                                                "value": (
+                                                    '<a href="https://example.test">'
+                                                    "Ada Lovelace</a>"
+                                                )
+                                            },
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    }
+                },
+            )
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=_png_bytes(1024, 768))
+        return httpx.Response(404)
+
+    candidates, warnings = search_broll(
+        "cidade",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["wikimedia"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert len(candidates) == 1
+    assert candidates[0].creator == "Ada Lovelace"
+    assert candidates[0].license == "CC BY-SA"
+    assert candidates[0].license_version == "4.0"
+    assert candidates[0].source_url == ""

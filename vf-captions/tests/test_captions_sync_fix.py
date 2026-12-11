@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -426,3 +427,147 @@ def test_aligner_disk_cache_hit_and_corrupt_recovery(
     )
     assert isinstance(cached, dict) and cached
     assert recovered.sentences[0].words
+
+
+def _cut_words_file(path: Path, words: list[dict[str, object]]) -> Path:
+    path.write_text(
+        json.dumps(
+            {"version": "4.2", "entries": {"sha-cut-1": words}},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_aligner_reuses_cut_aligned_words_without_ctc(
+    tmp_path: Path,
+) -> None:
+    source = _make_mp4(tmp_path / "source.mp4")
+    transcript = _transcript(
+        [
+            ("um", 1.0, 1.2),
+            ("dois", 1.2, 1.4),
+        ],
+        sentence_start=1.0,
+        sentence_end=1.6,
+        duration=2.0,
+    )
+    cut_file = _cut_words_file(
+        tmp_path / "aligned_words.json",
+        [
+            {
+                "index": 0,
+                "text": "um",
+                "start_sample": 50400,
+                "end_sample": 60000,
+            },
+            {
+                "index": 1,
+                "text": "dois",
+                "start_sample": 60000,
+                "end_sample": 69600,
+            },
+        ],
+    )
+    calls: list[str] = []
+
+    def exploding_loader(model_id: str, *, device: str):
+        calls.append(model_id)
+        raise AssertionError("CTC model must not be loaded on reuse")
+
+    aligned, info = align_transcript_ranges(
+        transcript,
+        source,
+        [(0.0, 2.0)],
+        mode="ctc",
+        model_loader=exploding_loader,
+        cache_dir=tmp_path / "aligner-cache",
+        cut_aligned_words_path=cut_file,
+    )
+
+    assert calls == []
+    assert info["applied"] is True
+    assert info["aligned_sentences"] == 1
+    assert info["reused_cut_alignments"] == 1
+    assert info["reason"] == "reused_cut_alignments"
+    sentence = aligned.sentences[0]
+    assert sentence.words[0].source_start_sec == pytest.approx(1.05)
+    assert sentence.words[-1].source_end_sec == pytest.approx(1.45)
+    assert sentence.words[-1].edited_end_sec == pytest.approx(1.45)
+
+
+def test_aligner_cut_file_malformed_or_partial_falls_back_to_ctc(
+    tmp_path: Path,
+) -> None:
+    source = _make_mp4(tmp_path / "source.mp4")
+    transcript = _transcript(
+        [
+            ("um", 1.0, 1.2),
+            ("dois", 1.2, 1.4),
+        ],
+        sentence_start=1.0,
+        sentence_end=1.6,
+        duration=2.0,
+    )
+
+    class FakeAligner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def align_words(
+            self,
+            audio: object,
+            sample_rate: int,
+            words: list[str],
+        ) -> list[tuple[float, float]]:
+            self.calls += 1
+            return [(0.15, 0.53), (0.53, 0.73)]
+
+    fake = FakeAligner()
+
+    def loader(model_id: str, *, device: str) -> FakeAligner:
+        return fake
+
+    malformed = tmp_path / "aligned_words.json"
+    malformed.write_text("{not json", encoding="utf-8")
+    aligned, info = align_transcript_ranges(
+        transcript,
+        source,
+        [(0.0, 2.0)],
+        mode="ctc",
+        model_loader=loader,
+        cache_dir=tmp_path / "cache-malformed",
+        cut_aligned_words_path=malformed,
+    )
+    assert info["reused_cut_alignments"] == 0
+    assert fake.calls == 1
+    assert aligned.sentences[0].words[-1].source_end_sec == pytest.approx(
+        1.58
+    )
+
+    partial_file = _cut_words_file(
+        tmp_path / "aligned_words_partial.json",
+        [
+            {
+                "index": 0,
+                "text": "um",
+                "start_sample": 50400,
+                "end_sample": 60000,
+            }
+        ],
+    )
+    aligned_partial, info_partial = align_transcript_ranges(
+        transcript,
+        source,
+        [(0.0, 2.0)],
+        mode="ctc",
+        model_loader=loader,
+        cache_dir=tmp_path / "cache-partial",
+        cut_aligned_words_path=partial_file,
+    )
+    assert info_partial["reused_cut_alignments"] == 0
+    assert fake.calls == 2
+    assert aligned_partial.sentences[0].words[-1].source_end_sec == (
+        pytest.approx(1.58)
+    )

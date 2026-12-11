@@ -19,6 +19,7 @@ from vf_core.contracts import (
     StageManifest,
     read_json_model,
 )
+from vf_core.env import configure_clean_cli
 from vf_core.envelope import BaseTimeline, base_timeline_from_video
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from vf_core.melt import find_melt
@@ -341,6 +342,7 @@ def audio_search_impl(
     prefer_local: bool = True,
     allow_attribution: bool = False,
     providers: list[str] | None = None,
+    allow_vocals: bool = False,
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid audio."""
     candidates, warnings = search_audio(
@@ -352,6 +354,7 @@ def audio_search_impl(
         prefer_local=prefer_local,
         allow_attribution=allow_attribution,
         providers=providers,
+        allow_vocals=allow_vocals,
     )
     return {
         "ok": True,
@@ -376,6 +379,7 @@ def audio_search(
     prefer_local: bool = True,
     allow_attribution: bool = False,
     providers: list[str] | None = None,
+    allow_vocals: bool = False,
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid audio."""
     return audio_search_impl(
@@ -387,6 +391,7 @@ def audio_search(
         prefer_local=prefer_local,
         allow_attribution=allow_attribution,
         providers=providers,
+        allow_vocals=allow_vocals,
     )
 
 
@@ -499,6 +504,7 @@ def audio_render(
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_clean_cli()
     parser = argparse.ArgumentParser(prog="vf-audio-mcp")
     parser.add_argument(
         "--check",

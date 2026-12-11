@@ -7,8 +7,13 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .mcp_server import (
+from vf_core.env import configure_clean_cli
+
+configure_clean_cli()
+
+from .mcp_server import (  # noqa: E402
     motion_apply_impl,
+    motion_capture_web_scroll_impl,
     motion_health_impl,
     motion_render_graphic_impl,
     motion_render_impl,
@@ -18,7 +23,7 @@ from .mcp_server import (
 
 def _print(payload: dict[str, Any]) -> int:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
-    return 0 if payload.get("ok") else 1
+    return 0 if payload.get("ok") is True else 1
 
 
 def _read_json(raw: str) -> Any:
@@ -46,6 +51,18 @@ def main(argv: list[str] | None = None) -> int:
     graphic_parser.add_argument("--height", type=int, default=1080)
     graphic_parser.add_argument("--fps", type=int, default=30)
     graphic_parser.add_argument("--name", default="graphic_01")
+
+    scroll_parser = subparsers.add_parser("capture-web-scroll")
+    scroll_parser.add_argument("--output-dir", required=True)
+    scroll_parser.add_argument("--url", required=True)
+    scroll_parser.add_argument("--duration", type=float, default=5.0)
+    scroll_parser.add_argument("--width", type=int, default=1280)
+    scroll_parser.add_argument("--height", type=int, default=720)
+    scroll_parser.add_argument("--fps", type=int, default=30)
+    scroll_parser.add_argument(
+        "--scroll-speed", type=float, default=120.0, dest="scroll_speed_px_s"
+    )
+    scroll_parser.add_argument("--name", default="web_scroll_01")
 
     apply_parser = subparsers.add_parser("apply")
     apply_parser.add_argument("--output-dir", required=True)
@@ -114,6 +131,19 @@ def main(argv: list[str] | None = None) -> int:
                 width=args.width,
                 height=args.height,
                 fps=args.fps,
+                name=args.name,
+            )
+        )
+    if args.command == "capture-web-scroll":
+        return _print(
+            motion_capture_web_scroll_impl(
+                output_dir=args.output_dir,
+                url=args.url,
+                duration_sec=args.duration,
+                width=args.width,
+                height=args.height,
+                fps=args.fps,
+                scroll_speed_px_s=args.scroll_speed_px_s,
                 name=args.name,
             )
         )

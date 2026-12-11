@@ -1,0 +1,581 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import warnings
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+import vf_core
+from vf_core.contracts import (
+    AssetEntry,
+    JobState,
+    ReviewItem,
+    StageManifest,
+    write_json_atomic,
+)
+from vf_core.envelope import (
+    BaseTimeline,
+    canonical_final_kdenlive_path,
+    compile_envelope_kdenlive,
+    map_edited_window_to_source,
+    stage_kdenlive_path,
+)
+from vf_core.kdenlive import (
+    KdenliveAsset,
+    KdenliveClipItem,
+    KdenliveProfile,
+    KdenliveTrackSpec,
+)
+from vf_core.validator import validate_final_project
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _profile() -> KdenliveProfile:
+    return KdenliveProfile(
+        width=1280,
+        height=720,
+        fps_num=30,
+        fps_den=1,
+    )
+
+
+def _multi_cut_base(tmp_path: Path) -> BaseTimeline:
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"source video")
+    asset = KdenliveAsset(
+        asset_id="source",
+        path=str(source),
+        kind="video",
+        duration_frames=240,
+        width=1280,
+        height=720,
+        fps_num=30,
+        fps_den=1,
+    )
+    clips = [
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=0,
+            source_in_frame=15,
+            duration_frames=60,
+            av_group_key="cut-1",
+        ),
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=60,
+            source_in_frame=105,
+            duration_frames=60,
+            av_group_key="cut-2",
+        ),
+    ]
+    return BaseTimeline(
+        source_video=str(source),
+        edited_duration_sec=4.0,
+        profile=_profile(),
+        assets=[asset],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=clips),
+            KdenliveTrackSpec(name="V1", kind="video", clips=clips),
+        ],
+    )
+
+
+class _FakeStream:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, str]] = []
+
+    def reconfigure(self, **kwargs: str) -> None:
+        self.calls.append(kwargs)
+
+
+def test_configure_clean_cli_reconfigures_and_filters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stdout = _FakeStream()
+    stderr = _FakeStream()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "stderr", stderr)
+
+    vf_core.configure_clean_cli()
+
+    expected = {"encoding": "utf-8", "errors": "replace"}
+    assert stdout.calls == [expected]
+    assert stderr.calls == [expected]
+    filters = [
+        item
+        for item in warnings.filters
+        if item[0] == "ignore" and item[2] is DeprecationWarning
+    ]
+    assert filters
+    pattern = filters[0][3]
+    assert pattern is not None
+    match = pattern.match if hasattr(pattern, "match") else None
+    assert match is not None
+    assert match("some_third_party.mod")
+    assert not match("vf_core.env")
+
+
+def test_attribution_fields_and_source_url_validation() -> None:
+    entry = AssetEntry(
+        asset_id="photo1",
+        stage="broll",
+        kind="image",
+        path="/tmp/photo.jpg",
+        start_sec=0.0,
+        end_sec=1.0,
+        duration_sec=1.0,
+        creator="Ada Lovelace",
+        license="CC-BY",
+        license_version="4.0",
+        source_url="https://example.org/photos/ada-1",
+    )
+    assert entry.creator == "Ada Lovelace"
+    assert entry.license_version == "4.0"
+    payload = entry.model_dump()
+    assert payload["creator"] == "Ada Lovelace"
+    assert payload["license_version"] == "4.0"
+
+    defaults = AssetEntry(
+        asset_id="local1",
+        stage="broll",
+        kind="image",
+        path="/tmp/local.jpg",
+        start_sec=0.0,
+        end_sec=1.0,
+        duration_sec=1.0,
+    )
+    assert defaults.creator == ""
+    assert defaults.license_version == ""
+    assert defaults.source_url == ""
+
+    for bad_url in (
+        "https://flickr.com/photos/123...",
+        "https://example.org/a b",
+        "ftp://example.org/file",
+        "example.org/no-scheme",
+    ):
+        with pytest.raises(ValidationError):
+            AssetEntry(
+                asset_id="bad1",
+                stage="broll",
+                kind="image",
+                path="/tmp/bad.jpg",
+                start_sec=0.0,
+                end_sec=1.0,
+                duration_sec=1.0,
+                source_url=bad_url,
+            )
+        with pytest.raises(ValidationError):
+            ReviewItem(
+                asset_id="bad1",
+                kind="image",
+                local_path="/tmp/bad.jpg",
+                start_sec=0.0,
+                end_sec=1.0,
+                source_url=bad_url,
+            )
+
+    review = ReviewItem(
+        asset_id="photo1",
+        kind="image",
+        local_path="/tmp/photo.jpg",
+        start_sec=0.0,
+        end_sec=1.0,
+        creator="Ada Lovelace",
+        license="CC-BY",
+        license_version="4.0",
+        source_url="https://example.org/photos/ada-1",
+    )
+    assert review.creator == "Ada Lovelace"
+    assert review.license_version == "4.0"
+
+
+def test_map_edited_window_to_source_multi_cut(tmp_path: Path) -> None:
+    base = _multi_cut_base(tmp_path)
+
+    segments = map_edited_window_to_source(base, 1.0, 3.0)
+    assert len(segments) == 2
+    assert segments[0]["edited_start_sec"] == pytest.approx(1.0)
+    assert segments[0]["edited_end_sec"] == pytest.approx(2.0)
+    assert segments[0]["source_start_sec"] == pytest.approx(1.5)
+    assert segments[0]["source_end_sec"] == pytest.approx(2.5)
+    assert segments[1]["edited_start_sec"] == pytest.approx(2.0)
+    assert segments[1]["edited_end_sec"] == pytest.approx(3.0)
+    assert segments[1]["source_start_sec"] == pytest.approx(3.5)
+    assert segments[1]["source_end_sec"] == pytest.approx(4.5)
+    assert sum(s["duration_sec"] for s in segments) == pytest.approx(2.0)
+
+    tail = map_edited_window_to_source(base, 3.0, 10.0)
+    assert len(tail) == 1
+    assert tail[0]["source_start_sec"] == pytest.approx(4.5)
+    assert tail[0]["source_end_sec"] == pytest.approx(5.5)
+    assert tail[0]["duration_sec"] == pytest.approx(1.0)
+
+    head = map_edited_window_to_source(base, 0.0, 0.5)
+    assert head[0]["source_start_sec"] == pytest.approx(0.5)
+    assert head[0]["source_end_sec"] == pytest.approx(1.0)
+
+    assert map_edited_window_to_source(base, 10.0, 11.0) == []
+    with pytest.raises(ValueError):
+        map_edited_window_to_source(base, 2.0, 2.0)
+    with pytest.raises(ValueError):
+        map_edited_window_to_source(base, -1.0, 1.0)
+
+
+def test_stage_and_final_path_helpers(tmp_path: Path) -> None:
+    assert canonical_final_kdenlive_path(tmp_path, "video") == (
+        tmp_path / "video_final.kdenlive"
+    )
+    assert stage_kdenlive_path(tmp_path, "video", "cut") == (
+        tmp_path / "stages" / "video_cut.kdenlive"
+    )
+    assert stage_kdenlive_path(tmp_path, "video", "motion") == (
+        tmp_path / "stages" / "video_motion.kdenlive"
+    )
+
+
+def _ass_file(tmp_path: Path) -> Path:
+    path = tmp_path / "captions.ass"
+    path.write_text(
+        "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "",
+                "[Kdenlive Extradata]",
+                "MaxLayer: 0",
+                "DefaultStyles: Default",
+                "",
+                "[Events]",
+                (
+                    "Format: Layer, Start, End, Style, Name, MarginL, "
+                    "MarginR, MarginV, Effect, Text"
+                ),
+                "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Oi",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _project(
+    tmp_path: Path,
+    *,
+    with_audio: bool = True,
+) -> tuple[Path, Path, Path]:
+    base = _multi_cut_base(tmp_path)
+    source = Path(base.source_video)
+    base_path = tmp_path / "base_timeline.json"
+    write_json_atomic(base_path, base)
+
+    broll_file = tmp_path / "broll.mp4"
+    broll_file.write_bytes(b"broll video")
+    music_file = tmp_path / "music.wav"
+    music_file.write_bytes(b"music wav")
+    ass = _ass_file(tmp_path)
+
+    manifests_dir = tmp_path / "manifests"
+    manifests_dir.mkdir(parents=True, exist_ok=True)
+
+    broll = StageManifest(
+        stage="broll",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="broll_clip",
+                stage="broll",
+                kind="video",
+                path=str(broll_file),
+                start_sec=0.0,
+                end_sec=2.0,
+                duration_sec=2.0,
+                z_hint=20,
+                creator="Ada Lovelace",
+                license="CC-BY",
+                license_version="4.0",
+                provider="openverse",
+                source_url="https://example.org/photos/ada-1",
+                meta={
+                    "width": 1280,
+                    "height": 720,
+                    "fps_num": 30,
+                    "fps_den": 1,
+                    "transform_keyframes": [
+                        {
+                            "frame_offset": 0,
+                            "x": 0,
+                            "y": 0,
+                            "width": 1280,
+                            "height": 720,
+                        },
+                        {
+                            "frame_offset": 30,
+                            "x": 100,
+                            "y": 0,
+                            "width": 1280,
+                            "height": 720,
+                        },
+                    ],
+                },
+            )
+        ],
+        created_at_utc="2026-12-10T00:00:00Z",
+    )
+    broll_path = manifests_dir / "broll.json"
+    write_json_atomic(broll_path, broll)
+
+    captions = StageManifest(
+        stage="captions",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="captions_ass",
+                stage="captions",
+                kind="subtitle",
+                path=str(ass),
+                start_sec=1.0,
+                end_sec=3.0,
+                duration_sec=2.0,
+                z_hint=40,
+            )
+        ],
+        created_at_utc="2026-12-10T00:00:00Z",
+    )
+    captions_path = manifests_dir / "captions.json"
+    write_json_atomic(captions_path, captions)
+
+    manifests: dict[str, str] = {
+        "broll": str(broll_path),
+        "captions": str(captions_path),
+    }
+    if with_audio:
+        audio = StageManifest(
+            stage="audio",
+            base_video=str(source),
+            assets=[
+                AssetEntry(
+                    asset_id="music",
+                    stage="audio",
+                    kind="music",
+                    path=str(music_file),
+                    start_sec=0.0,
+                    end_sec=2.0,
+                    duration_sec=2.0,
+                    meta={"asset_duration_frames": 60},
+                )
+            ],
+            created_at_utc="2026-12-10T00:00:00Z",
+            meta={
+                "measured_lufs": -16.2,
+                "true_peak_dbtp": -1.8,
+                "effective_lufs": -16.1,
+                "target_reached": True,
+            },
+        )
+        audio_path = manifests_dir / "audio.json"
+        write_json_atomic(audio_path, audio)
+        manifests["audio"] = str(audio_path)
+
+    job = JobState(
+        job_id="job-phase5",
+        project_dir=str(tmp_path),
+        source_video=str(source),
+        base_timeline_path=str(base_path),
+        completed_stages=["cut", "broll", "captions"],
+        manifests=manifests,
+    )
+    job_path = tmp_path / "job_state.json"
+    write_json_atomic(job_path, job)
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    kdenlive = canonical_final_kdenlive_path(out_dir, "video")
+    compile_envelope_kdenlive(job_path, kdenlive)
+    return kdenlive, job_path, out_dir
+
+
+def test_validate_final_project_pass_and_credits(
+    tmp_path: Path,
+) -> None:
+    kdenlive, job_path, out_dir = _project(tmp_path)
+
+    result = validate_final_project(kdenlive, job_path)
+
+    assert result["ok"] is True, result["errors"]
+    assert result["kdenlive_ok"] is True
+    assert result["internal_added_user_filters"] == 0
+    assert result["internal_added_ok"] is True
+    assert result["files_ok"] is True
+    assert result["missing_files"] == []
+    assert result["mp4_count"] == 0
+    assert result["audio_check"] == "present"
+    assert result["audio"]["measured_lufs"] == pytest.approx(-16.2)
+    assert result["audio"]["true_peak_dbtp"] == pytest.approx(-1.8)
+    assert result["audio"]["effective_lufs"] == pytest.approx(-16.1)
+    assert result["audio"]["target_reached"] is True
+    assert result["attributions_complete"] is True
+
+    credits = out_dir / "CREDITS.md"
+    assert credits.is_file()
+    credits_text = credits.read_text(encoding="utf-8")
+    assert "Ada Lovelace" in credits_text
+    assert "CC-BY" in credits_text
+    assert "4.0" in credits_text
+    assert "https://example.org/photos/ada-1" in credits_text
+    assert result["credits_path"] == str(credits)
+
+    report = out_dir / "final_validation_report.json"
+    assert report.is_file()
+    report_payload = json.loads(report.read_text(encoding="utf-8"))
+    assert report_payload["ok"] is True
+    assert report_payload["kdenlive_path"] == str(kdenlive.resolve())
+
+
+def test_validate_final_project_without_audio_manifest(
+    tmp_path: Path,
+) -> None:
+    kdenlive, job_path, _out_dir = _project(tmp_path, with_audio=False)
+
+    result = validate_final_project(kdenlive, job_path)
+
+    assert result["ok"] is True, result["errors"]
+    assert result["audio_check"] == "not_applicable"
+    assert result["audio"]["measured_lufs"] is None
+    assert result["audio"]["target_reached"] is None
+
+
+def test_validate_final_project_fails_on_stray_mp4(
+    tmp_path: Path,
+) -> None:
+    kdenlive, job_path, out_dir = _project(tmp_path)
+    stray = out_dir / "rendered.mp4"
+    stray.write_bytes(b"stray render")
+
+    result = validate_final_project(kdenlive, job_path)
+
+    assert result["ok"] is False
+    assert result["mp4_ok"] is False
+    assert result["mp4_count"] >= 1
+    assert "rendered.mp4" in result["mp4_files"]
+
+
+def test_validate_final_project_fails_on_internal_added(
+    tmp_path: Path,
+) -> None:
+    kdenlive, job_path, _out_dir = _project(tmp_path)
+    tree = ET.parse(kdenlive)
+    root = tree.getroot()
+    injected = False
+    for element in root.iter("filter"):
+        service_prop = element.find("property[@name='mlt_service']")
+        service = (
+            service_prop.text
+            if service_prop is not None and service_prop.text
+            else ""
+        )
+        disable_prop = element.find("property[@name='disable']")
+        disabled = (
+            disable_prop is not None and disable_prop.text == "1"
+        )
+        if (
+            service in {"qtblend", "volume", "crop", "fadein", "fadeout"}
+            and not disabled
+        ):
+            prop = ET.SubElement(element, "property")
+            prop.set("name", "internal_added")
+            prop.text = "237"
+            injected = True
+            break
+    assert injected
+    tree.write(kdenlive, encoding="utf-8", xml_declaration=True)
+
+    result = validate_final_project(kdenlive, job_path)
+
+    assert result["ok"] is False
+    assert result["kdenlive_ok"] is True
+    assert result["internal_added_user_filters"] >= 1
+    assert result["internal_added_ok"] is False
+
+
+def test_validate_final_project_fails_on_missing_file(
+    tmp_path: Path,
+) -> None:
+    kdenlive, job_path, _out_dir = _project(tmp_path)
+    (tmp_path / "broll.mp4").unlink()
+
+    result = validate_final_project(kdenlive, job_path)
+
+    assert result["ok"] is False
+    assert result["files_ok"] is False
+    assert any(
+        "broll.mp4" in missing for missing in result["missing_files"]
+    )
+
+
+def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
+    kdenlive, job_path, out_dir = _project(tmp_path)
+
+    ok_run = subprocess.run(
+        [
+            "uv",
+            "run",
+            "vf-core",
+            "validate-project",
+            str(kdenlive),
+            "--job-state",
+            str(job_path),
+            "--output-dir",
+            str(out_dir),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert ok_run.returncode == 0, ok_run.stderr
+    assert "DeprecationWarning" not in ok_run.stderr
+    payload = json.loads(ok_run.stdout)
+    assert payload["ok"] is True
+    assert (out_dir / "CREDITS.md").is_file()
+
+    (out_dir / "stray.mp4").write_bytes(b"stray")
+    fail_run = subprocess.run(
+        [
+            "uv",
+            "run",
+            "vf-core",
+            "validate-project",
+            str(kdenlive),
+            "--job-state",
+            str(job_path),
+            "--output-dir",
+            str(out_dir),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert fail_run.returncode == 1
+    fail_payload = json.loads(fail_run.stdout)
+    assert fail_payload["ok"] is False
+    assert fail_payload["mp4_count"] >= 1
+
+
+def test_public_phase5_api() -> None:
+    assert vf_core.__version__ == "1.1.0"
+    assert callable(vf_core.configure_clean_cli)
+    assert callable(vf_core.map_edited_window_to_source)
+    assert callable(vf_core.canonical_final_kdenlive_path)
+    assert callable(vf_core.stage_kdenlive_path)
+    assert callable(vf_core.validate_final_project)

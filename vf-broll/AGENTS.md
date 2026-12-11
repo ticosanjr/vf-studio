@@ -1,4 +1,4 @@
-# vf-broll v1.0 — B-roll free Kdenlive-first
+# vf-broll v1.2.0 — B-roll free Kdenlive-first
 
 Você opera o `vf-broll` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -16,6 +16,8 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
 3. `broll_search`: busque mídia free em cascata e baixe só o que for validado.
    - `PEXELS_API_KEY`/`PIXABAY_API_KEY` são opcionais;
    - sem chaves, usa `openverse`/`wikimedia` (keyless) e `local_media_dir`;
+   - busca com retry/backoff (429/5xx), queries em inglês e relevância
+     por título; imagem menor que o canvas gera `broll_image_upscaled`;
    - nunca invente mídia procedural; se nada for válido, retorne `warnings`.
 4. `broll_apply`: envie os `items` aprovados com `local_path`, `start_sec`,
    `end_sec`, `kind` e `motion` (`zoom_in`, `zoom_out`, `pan_left`, `pan_right`

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import html
 import os
 import re
+import time
+import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -31,6 +34,8 @@ VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 _OPENVERSE_LICENSES = ("cc0", "pdm", "by", "by-sa")
 _WIKIMEDIA_API = "https://commons.wikimedia.org/w/api.php"
+RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+RETRY_DELAYS = (0.4, 1.2)
 
 
 def providers_status() -> dict[str, Any]:
@@ -78,14 +83,44 @@ def _build_client(
     )
 
 
+def _request_with_retry(
+    client: httpx.Client,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    retry_delays: Sequence[float] | None = None,
+) -> httpx.Response:
+    delays = list(RETRY_DELAYS if retry_delays is None else retry_delays)
+    while True:
+        try:
+            response = client.get(url, params=params, headers=headers)
+        except httpx.TimeoutException:
+            if not delays:
+                raise
+            time.sleep(delays.pop(0))
+            continue
+        if response.status_code in RETRY_STATUS_CODES and delays:
+            time.sleep(delays.pop(0))
+            continue
+        return response
+
+
 def _get_json(
     client: httpx.Client,
     url: str,
     *,
     params: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
+    retry_delays: Sequence[float] | None = None,
 ) -> Any:
-    response = client.get(url, params=params, headers=headers)
+    response = _request_with_retry(
+        client,
+        url,
+        params=params,
+        headers=headers,
+        retry_delays=retry_delays,
+    )
     response.raise_for_status()
     return response.json()
 
@@ -105,6 +140,61 @@ def _orientation_matches(
 def _safe_stem(value: str) -> str:
     stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", value).strip("-_")
     return (stem or "broll")[:60]
+
+
+def _clean_source_url(value: object) -> str:
+    """Drop truncated/malformed source URLs instead of propagating them."""
+    text = str(value or "").strip()
+    if not text or "..." in text:
+        return ""
+    if any(character.isspace() for character in text):
+        return ""
+    if not text.startswith(("http://", "https://")):
+        return ""
+    return text
+
+
+def _fold_tokens(text: str) -> list[str]:
+    folded = unicodedata.normalize("NFKD", text.casefold())
+    folded = "".join(
+        character
+        for character in folded
+        if not unicodedata.combining(character)
+    )
+    return [
+        token
+        for token in re.findall(r"[a-z0-9]+", folded)
+        if len(token) >= 3
+    ]
+
+
+def _relevance_score(query: str, title: str) -> float:
+    query_tokens = set(_fold_tokens(query))
+    if not query_tokens:
+        return 0.0
+    title_tokens = set(_fold_tokens(title))
+    matched = len(query_tokens & title_tokens)
+    return matched / len(query_tokens)
+
+
+def _license_version_from_text(raw: object) -> str:
+    match = re.search(r"(\d+\.\d+)", str(raw or ""))
+    return match.group(1) if match else ""
+
+
+def _split_license_version(label: str) -> tuple[str, str]:
+    match = re.match(r"^(.*?)\s+(\d+\.\d+(?:\.\d+)?)$", label.strip())
+    if match:
+        return match.group(1).strip(), match.group(2)
+    return label.strip(), ""
+
+
+def _clean_creator(raw: object) -> str:
+    if isinstance(raw, (list, tuple)):
+        raw = ", ".join(str(item) for item in raw if str(item).strip())
+    text = re.sub(r"<[^>]+>", " ", str(raw or ""))
+    text = " ".join(html.unescape(text).split())
+    return text or "Unknown"
 
 
 def _pexels_candidates(
@@ -144,14 +234,16 @@ def _pexels_candidates(
                     entry.get("height") or 0,
                 ),
             )
+            user = item.get("user") or {}
             candidates.append(
                 BrollCandidate(
                     candidate_id=f"pexels-video-{item.get('id')}",
                     kind="video",
                     provider="pexels",
                     title=f"Pexels video {item.get('id')}",
+                    creator=str(user.get("name") or "") if isinstance(user, dict) else "",
                     license="Pexels License",
-                    source_url=str(item.get("url") or ""),
+                    source_url=_clean_source_url(item.get("url")),
                     download_url=str(chosen["link"]),
                     width=int(chosen.get("width") or 0),
                     height=int(chosen.get("height") or 0),
@@ -182,8 +274,9 @@ def _pexels_candidates(
                 kind="image",
                 provider="pexels",
                 title=str(item.get("alt") or f"Pexels photo {item.get('id')}"),
+                creator=str(item.get("photographer") or ""),
                 license="Pexels License",
-                source_url=str(item.get("url") or ""),
+                source_url=_clean_source_url(item.get("url")),
                 download_url=str(url),
                 width=int(item.get("width") or 0),
                 height=int(item.get("height") or 0),
@@ -232,8 +325,9 @@ def _pixabay_candidates(
                     kind="video",
                     provider="pixabay",
                     title=str(item.get("tags") or f"Pixabay video {item.get('id')}"),
+                    creator=str(item.get("user") or ""),
                     license="Pixabay License",
-                    source_url=str(item.get("pageURL") or ""),
+                    source_url=_clean_source_url(item.get("pageURL")),
                     download_url=str(chosen["url"]),
                     width=int(chosen.get("width") or 0),
                     height=int(chosen.get("height") or 0),
@@ -269,8 +363,9 @@ def _pixabay_candidates(
                 kind="image",
                 provider="pixabay",
                 title=str(item.get("tags") or f"Pixabay image {item.get('id')}"),
+                creator=str(item.get("user") or ""),
                 license="Pixabay License",
-                source_url=str(item.get("pageURL") or ""),
+                source_url=_clean_source_url(item.get("pageURL")),
                 download_url=str(url),
                 width=int(item.get("imageWidth") or 0),
                 height=int(item.get("imageHeight") or 0),
@@ -306,8 +401,16 @@ def _openverse_candidates(
                 kind="image",
                 provider="openverse",
                 title=str(item.get("title") or query),
+                creator=_clean_creator(item.get("creator")),
                 license=license_name.upper(),
-                source_url=str(item.get("foreign_landing_url") or ""),
+                license_version=str(
+                    item.get("license_version")
+                    or _license_version_from_text(item.get("license"))
+                    or ""
+                ),
+                source_url=_clean_source_url(
+                    item.get("foreign_landing_url")
+                ),
                 download_url=str(url),
                 width=int(item.get("width") or 0),
                 height=int(item.get("height") or 0),
@@ -350,9 +453,11 @@ def _wikimedia_candidates(
         if not mime.startswith(mime_prefix) or not url:
             continue
         metadata = info.get("extmetadata") or {}
-        license_value = str(
-            (metadata.get("LicenseShortName") or {}).get("value")
-            or "Wikimedia Commons"
+        license_label, license_version = _split_license_version(
+            str(
+                (metadata.get("LicenseShortName") or {}).get("value")
+                or "Wikimedia Commons"
+            )
         )
         candidates.append(
             BrollCandidate(
@@ -360,8 +465,13 @@ def _wikimedia_candidates(
                 kind=kind,
                 provider="wikimedia",
                 title=str(page.get("title") or query),
-                license=license_value,
-                source_url=str(info.get("descriptionurl") or ""),
+                creator=_clean_creator(
+                    (metadata.get("Artist") or {}).get("value")
+                    or (metadata.get("Credit") or {}).get("value")
+                ),
+                license=license_label,
+                license_version=license_version,
+                source_url=_clean_source_url(info.get("descriptionurl")),
                 download_url=str(url),
                 width=int(info.get("width") or 0),
                 height=int(info.get("height") or 0),
@@ -476,7 +586,13 @@ def _archive_video_candidates(
                 title=str(
                     metadata.get("title") or doc.get("title") or query
                 ),
+                creator=_clean_creator(
+                    metadata.get("creator") or doc.get("creator")
+                ),
                 license=license_label,
+                license_version=_license_version_from_text(
+                    metadata.get("license") or doc.get("license")
+                ),
                 source_url=(
                     "https://archive.org/details/"
                     f"{quote(identifier, safe='')}"
@@ -546,6 +662,7 @@ def _nasa_video_candidates(
                 kind="video",
                 provider="nasa",
                 title=str(data.get("title") or query),
+                creator=str(data.get("creator") or ""),
                 license="Public Domain",
                 source_url=(
                     f"https://images.nasa.gov/details/{quote(nasa_id, safe='')}"
@@ -696,7 +813,7 @@ def _validated_candidate(
         f"{destination.name}.tmp.{uuid4().hex}"
     )
     try:
-        response = client.get(candidate.download_url)
+        response = _request_with_retry(client, candidate.download_url)
         response.raise_for_status()
         temporary.write_bytes(response.content)
         if candidate.kind == "image":
@@ -815,6 +932,7 @@ def search_broll(
             if provider == "local" and not local_media_dir:
                 continue
             remaining = limit - len(results)
+            fetch_limit = min(50, max(remaining * 4, 12))
             try:
                 if provider == "local":
                     candidates = _local_candidates(
@@ -830,7 +948,7 @@ def search_broll(
                         effective_query,
                         current_kind,
                         orientation,
-                        remaining,
+                        fetch_limit,
                     )
                 elif provider == "pixabay":
                     candidates = _pixabay_candidates(
@@ -838,32 +956,32 @@ def search_broll(
                         effective_query,
                         current_kind,
                         orientation,
-                        remaining,
+                        fetch_limit,
                     )
                 elif provider == "openverse":
                     candidates = _openverse_candidates(
                         client,
                         effective_query,
-                        remaining,
+                        fetch_limit,
                     )
                 elif provider == "archive":
                     candidates = _archive_video_candidates(
                         client,
                         effective_query,
-                        remaining,
+                        fetch_limit,
                     )
                 elif provider == "nasa":
                     candidates = _nasa_video_candidates(
                         client,
                         effective_query,
-                        remaining,
+                        fetch_limit,
                     )
                 else:
                     candidates = _wikimedia_candidates(
                         client,
                         effective_query,
                         current_kind,
-                        remaining,
+                        fetch_limit,
                     )
             except (
                 httpx.HTTPError,
@@ -876,6 +994,34 @@ def search_broll(
                     f"{provider}: {type(exc).__name__}: {exc}"
                 )
                 continue
+            if provider != "local":
+                candidates = [
+                    candidate.model_copy(
+                        update={
+                            "relevance_score": _relevance_score(
+                                effective_query,
+                                candidate.title,
+                            )
+                        }
+                    )
+                    for candidate in candidates
+                ]
+                relevant = [
+                    candidate
+                    for candidate in candidates
+                    if candidate.relevance_score > 0
+                ]
+                if relevant:
+                    for dropped in candidates:
+                        if dropped.relevance_score <= 0:
+                            warnings.append(
+                                f"{provider}: low_relevance_match "
+                                f"dropped {dropped.candidate_id}"
+                            )
+                    candidates = sorted(
+                        relevant,
+                        key=lambda item: -item.relevance_score,
+                    )
             for candidate in candidates:
                 if len(results) >= limit:
                     break

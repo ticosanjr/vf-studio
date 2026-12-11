@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from vf_core.contracts import EditedSentence, EditedTranscript
@@ -149,6 +149,71 @@ def _repair_sentence_words(
     return repaired
 
 
+def _correction_token(token: str) -> str:
+    return token.casefold().strip(".,;:!?()[]{}\"'…")
+
+
+def _apply_text_corrections(
+    words: list[tuple[str, float, float]],
+    corrections: Mapping[str, str] | None,
+) -> list[tuple[str, float, float]]:
+    """Replace ASR phrases case-insensitively, preserving word spans.
+
+    A multi-word source (``"team minis"``) merges into the replacement
+    span ``[first.start, last.end]``; a multi-word replacement splits
+    that span evenly across its tokens, keeping monotonic timings.
+    """
+    if not corrections:
+        return words
+    patterns: list[tuple[list[str], str]] = []
+    for source, replacement in corrections.items():
+        source_tokens = [
+            normalized
+            for normalized in (
+                _correction_token(token) for token in source.split()
+            )
+            if normalized
+        ]
+        if source_tokens:
+            patterns.append((source_tokens, replacement.strip()))
+    if not patterns:
+        return words
+    patterns.sort(key=lambda item: -len(item[0]))
+    corrected: list[tuple[str, float, float]] = []
+    index = 0
+    while index < len(words):
+        matched = False
+        for source_tokens, replacement in patterns:
+            width = len(source_tokens)
+            window = words[index : index + width]
+            if len(window) < width:
+                continue
+            if [
+                _correction_token(text) for text, _start, _end in window
+            ] != source_tokens:
+                continue
+            span_start = window[0][1]
+            span_end = window[-1][2]
+            if replacement:
+                replacement_words = replacement.split()
+                share = (span_end - span_start) / len(replacement_words)
+                for position, word_text in enumerate(replacement_words):
+                    corrected.append(
+                        (
+                            word_text,
+                            span_start + position * share,
+                            span_start + (position + 1) * share,
+                        )
+                    )
+            index += width
+            matched = True
+            break
+        if not matched:
+            corrected.append(words[index])
+            index += 1
+    return corrected
+
+
 def _selected_words(
     transcript: EditedTranscript,
     ranges: list[CaptionRange],
@@ -162,6 +227,7 @@ def _selected_words(
     min_last_word_sec: float,
     timing_offset_ms: int,
     max_sentence_tail_expand_sec: float = MAX_LAST_WORD_EXTENSION_SEC,
+    text_corrections: Mapping[str, str] | None = None,
 ) -> list[tuple[str, float, float, CaptionStylePreset]]:
     selected: list[tuple[str, float, float, CaptionStylePreset]] = []
     for index, sentence in enumerate(transcript.sentences):
@@ -178,6 +244,7 @@ def _selected_words(
             timing_offset_ms=timing_offset_ms,
             max_last_word_extension_sec=max_sentence_tail_expand_sec,
         )
+        repaired = _apply_text_corrections(repaired, text_corrections)
         for text, start, end in repaired:
             midpoint = (start + end) / 2.0
             chosen = _chosen_range(midpoint, ranges)
@@ -292,6 +359,7 @@ def build_caption_chunks(
     min_last_word_sec: float = 0.22,
     timing_offset_ms: int = 0,
     max_sentence_tail_expand_sec: float = MAX_LAST_WORD_EXTENSION_SEC,
+    text_corrections: Mapping[str, str] | None = None,
 ) -> list[CaptionChunk]:
     """Filter transcript words by ranges and group them into caption chunks."""
     project_width = width or transcript.width
@@ -317,6 +385,7 @@ def build_caption_chunks(
         min_last_word_sec=min_last_word_sec,
         timing_offset_ms=timing_offset_ms,
         max_sentence_tail_expand_sec=max_sentence_tail_expand_sec,
+        text_corrections=text_corrections,
     )
     normalised = _normalise_words(selected)
     if not normalised:

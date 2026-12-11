@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import html
 import os
 import re
+import time
+import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -11,7 +14,8 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
-from vf_core.audio import normalize_loudness_2pass
+import numpy as np
+from vf_core.audio import normalize_loudness_2pass, read_wav_mono_float32
 from vf_core.env import load_workspace_env
 from vf_core.ffmpeg import (
     CoreMediaError,
@@ -28,8 +32,27 @@ USER_AGENT = (
     "contact@bernardes.ai) httpx"
 )
 HTTP_TIMEOUT_SEC = 20.0
-MAX_SFX_DURATION_SEC = 15.0
+MAX_SFX_DURATION_SEC = 45.0
+SFX_TRIM_MAX_SEC = 2.5
 MIN_MUSIC_DURATION_SEC = 10.0
+RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+RETRY_DELAYS = (0.4, 1.2)
+_VOCAL_BLOCKLIST = frozenset(
+    {
+        "vocal",
+        "vocals",
+        "vocalist",
+        "lyrics",
+        "lyric",
+        "singing",
+        "singer",
+        "choir",
+        "rap",
+        "spoken",
+        "voice",
+        "acapella",
+    }
+)
 AUDIO_EXTENSIONS = {".mp3", ".ogg", ".wav", ".flac", ".m4a"}
 OPENVERSE_AUDIO_API = "https://api.openverse.org/v1/audio/"
 WIKIMEDIA_API = "https://commons.wikimedia.org/w/api.php"
@@ -143,6 +166,8 @@ def _online_candidate(
     channels: int,
     query: str,
     allow_attribution: bool,
+    creator: str = "",
+    license_version: str = "",
 ) -> AudioCandidate | None:
     classified = _classify_license(
         raw_license,
@@ -158,10 +183,12 @@ def _online_candidate(
         kind=kind,
         provider=provider,
         title=title,
+        creator=creator,
         license=license_label,
+        license_version=license_version,
         license_safe=license_safe,
         attribution_required=attribution,
-        source_url=source_url,
+        source_url=_clean_source_url(source_url),
         download_url=download_url,
         duration_sec=max(0.0, duration_sec),
         sample_rate=max(0, sample_rate),
@@ -184,15 +211,78 @@ def _build_client(
     )
 
 
+def _request_with_retry(
+    client: httpx.Client,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    retry_delays: Sequence[float] | None = None,
+) -> httpx.Response:
+    delays = list(RETRY_DELAYS if retry_delays is None else retry_delays)
+    while True:
+        try:
+            response = client.get(url, params=params)
+        except httpx.TimeoutException:
+            if not delays:
+                raise
+            time.sleep(delays.pop(0))
+            continue
+        if response.status_code in RETRY_STATUS_CODES and delays:
+            time.sleep(delays.pop(0))
+            continue
+        return response
+
+
 def _get_json(
     client: httpx.Client,
     url: str,
     *,
     params: dict[str, Any] | None = None,
+    retry_delays: Sequence[float] | None = None,
 ) -> Any:
-    response = client.get(url, params=params)
+    response = _request_with_retry(
+        client,
+        url,
+        params=params,
+        retry_delays=retry_delays,
+    )
     response.raise_for_status()
     return response.json()
+
+
+def _clean_source_url(value: object) -> str:
+    text = str(value or "").strip()
+    if not text or "..." in text:
+        return ""
+    if any(character.isspace() for character in text):
+        return ""
+    if not text.startswith(("http://", "https://")):
+        return ""
+    return text
+
+
+def _license_version_from_text(raw: object) -> str:
+    match = re.search(r"(\d+\.\d+)", str(raw or ""))
+    return match.group(1) if match else ""
+
+
+def _clean_creator(raw: object) -> str:
+    if isinstance(raw, (list, tuple)):
+        raw = ", ".join(str(item) for item in raw if str(item).strip())
+    text = re.sub(r"<[^>]+>", " ", str(raw or ""))
+    text = " ".join(html.unescape(text).split())
+    return text or "Unknown"
+
+
+def _is_vocal_title(title: str) -> bool:
+    folded = unicodedata.normalize("NFKD", title.casefold())
+    folded = "".join(
+        character
+        for character in folded
+        if not unicodedata.combining(character)
+    )
+    tokens = set(re.findall(r"[a-z0-9]+", folded))
+    return bool(tokens & _VOCAL_BLOCKLIST)
 
 
 def _safe_stem(value: str) -> str:
@@ -240,6 +330,10 @@ def _freesound_candidates(
             channels=0,
             query=query,
             allow_attribution=allow_attribution,
+            creator=_clean_creator(item.get("username")),
+            license_version=_license_version_from_text(
+                item.get("license")
+            ),
         )
         if candidate is not None:
             candidates.append(candidate)
@@ -296,6 +390,11 @@ def _jamendo_candidates(
             channels=0,
             query=query,
             allow_attribution=allow_attribution,
+            creator=_clean_creator(
+                item.get("artist_displayname")
+                or item.get("artist_name")
+            ),
+            license_version=_license_version_from_text(raw_license),
         )
         if candidate is not None:
             candidates.append(candidate)
@@ -333,6 +432,12 @@ def _openverse_candidates(
             channels=int(item.get("channels") or 0),
             query=query,
             allow_attribution=allow_attribution,
+            creator=_clean_creator(item.get("creator")),
+            license_version=str(
+                item.get("license_version")
+                or _license_version_from_text(item.get("license"))
+                or ""
+            ),
         )
         if candidate is not None:
             candidates.append(candidate)
@@ -390,6 +495,11 @@ def _wikimedia_candidates(
             channels=0,
             query=query,
             allow_attribution=allow_attribution,
+            creator=_clean_creator(
+                (metadata.get("Artist") or {}).get("value")
+                or (metadata.get("Credit") or {}).get("value")
+            ),
+            license_version=_license_version_from_text(raw_license),
         )
         if candidate is not None:
             candidates.append(candidate)
@@ -494,6 +604,10 @@ def _archive_candidates(
                 metadata.get("title") or doc.get("title") or query
             ),
             raw_license=raw_license,
+            creator=_clean_creator(
+                metadata.get("creator") or doc.get("creator")
+            ),
+            license_version=_license_version_from_text(raw_license),
             source_url=(
                 f"https://archive.org/details/{quote(identifier, safe='')}"
             ),
@@ -592,13 +706,82 @@ def _convert_to_wav(source: Path, dest: Path) -> None:
     )
 
 
+def _first_burst_onset_sec(
+    audio: np.ndarray,
+    sample_rate: int,
+) -> float | None:
+    """First 10 ms frame ≥ noise floor (10th pct) + 12 dB, in seconds."""
+    if audio.size == 0 or sample_rate <= 0:
+        return None
+    frame = max(1, int(round(sample_rate * 0.010)))
+    usable = (audio.size // frame) * frame
+    if usable <= 0:
+        return None
+    frames = audio[:usable].astype(np.float64).reshape(-1, frame)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    db = np.maximum(20.0 * np.log10(np.maximum(rms, 1e-9)), -80.0)
+    floor_db = float(np.percentile(db, 10))
+    hits = np.flatnonzero(db >= floor_db + 12.0)
+    if hits.size == 0:
+        return None
+    return float(hits[0]) * frame / float(sample_rate)
+
+
+def _trim_sfx_burst(
+    source_wav: Path,
+    dest_wav: Path,
+    *,
+    trim_sfx_max_sec: float = SFX_TRIM_MAX_SEC,
+) -> None:
+    """Cut the first burst ([onset−0,05, onset+trim]) with 0,08 s fade-out."""
+    audio, sample_rate = read_wav_mono_float32(source_wav)
+    onset = _first_burst_onset_sec(audio, sample_rate)
+    if onset is None:
+        raise ValueError("sfx_pure_silence")
+    start_sec = max(0.0, onset - 0.05)
+    end_sec = onset + float(trim_sfx_max_sec)
+    duration_sec = max(0.05, end_sec - start_sec)
+    fade_start = max(0.0, duration_sec - 0.08)
+    ffmpeg = find_ffmpeg()
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-ss",
+            f"{start_sec:.6f}",
+            "-i",
+            str(source_wav),
+            "-t",
+            f"{duration_sec:.6f}",
+            "-vn",
+            "-af",
+            f"afade=t=out:st={fade_start:.6f}:d=0.080000",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-c:a",
+            "pcm_s16le",
+            str(dest_wav),
+        ],
+        timeout=120.0,
+        stage="vf_audio_sfx_trim",
+    )
+
+
 def prepare_audio_wav(
     source_path: Path,
     dest_wav_path: Path,
     *,
     target_lufs: float | None = None,
+    kind: AudioKind | None = None,
+    trim_sfx_max_sec: float = SFX_TRIM_MAX_SEC,
 ) -> tuple[Path, MediaProbe]:
-    """Convert valid audio to atomic PCM16 48 kHz stereo WAV."""
+    """Convert valid audio to atomic PCM16 48 kHz stereo WAV.
+
+    Long SFX (15–45 s) with ``kind="sfx"`` are trimmed to the first
+    RMS burst (≤ ``trim_sfx_max_sec``); pure-silence SFX are rejected.
+    """
     source = Path(source_path).expanduser()
     if not source.is_file():
         raise FileNotFoundError("audio_asset_missing")
@@ -630,6 +813,22 @@ def prepare_audio_wav(
         probe = probe_media(temporary)
         if not probe.has_audio or probe.duration_sec <= 0:
             raise ValueError("invalid_audio_asset")
+        if (
+            kind == "sfx"
+            and 15.0 < probe.duration_sec <= MAX_SFX_DURATION_SEC
+        ):
+            trimmed = dest.with_name(
+                f"{dest.stem}.trim.{uuid4().hex}.wav"
+            )
+            try:
+                _trim_sfx_burst(
+                    temporary,
+                    trimmed,
+                    trim_sfx_max_sec=float(trim_sfx_max_sec),
+                )
+                trimmed.replace(temporary)
+            finally:
+                trimmed.unlink(missing_ok=True)
         temporary.replace(dest)
         return dest.resolve(), probe_media(dest)
     except CoreMediaError as exc:
@@ -655,10 +854,14 @@ def _download_prepared(
         f".{stem}.tmp.{uuid4().hex}{_audio_suffix(candidate.download_url)}"
     )
     try:
-        response = client.get(candidate.download_url)
+        response = _request_with_retry(client, candidate.download_url)
         response.raise_for_status()
         raw_temp.write_bytes(response.content)
-        _prepared, probe = prepare_audio_wav(raw_temp, dest)
+        _prepared, probe = prepare_audio_wav(
+            raw_temp,
+            dest,
+            kind=candidate.kind,
+        )
         if (
             candidate.kind == "music"
             and probe.duration_sec < MIN_MUSIC_DURATION_SEC
@@ -737,6 +940,7 @@ def search_audio(
     allow_attribution: bool = False,
     providers: Sequence[str] | None = None,
     transport: httpx.BaseTransport | None = None,
+    allow_vocals: bool = False,
 ) -> tuple[list[AudioCandidate], list[str]]:
     """Cascade free providers, download valid audio and return warnings."""
     load_workspace_env()
@@ -757,6 +961,13 @@ def search_audio(
     warnings: list[str] = []
 
     def collect(effective_query: str, client: httpx.Client) -> None:
+        provider_query = effective_query
+        if (
+            kind == "music"
+            and not allow_vocals
+            and "instrumental" not in effective_query.casefold()
+        ):
+            provider_query = f"{effective_query} instrumental"
         for provider in order:
             if len(results) >= limit:
                 break
@@ -772,7 +983,7 @@ def search_audio(
                 elif provider == "freesound":
                     candidates = _freesound_candidates(
                         client,
-                        effective_query,
+                        provider_query,
                         kind,
                         remaining,
                         allow_attribution=allow_attribution,
@@ -780,7 +991,7 @@ def search_audio(
                 elif provider == "jamendo":
                     candidates = _jamendo_candidates(
                         client,
-                        effective_query,
+                        provider_query,
                         kind,
                         remaining,
                         allow_attribution=allow_attribution,
@@ -788,7 +999,7 @@ def search_audio(
                 elif provider == "openverse":
                     candidates = _openverse_candidates(
                         client,
-                        effective_query,
+                        provider_query,
                         kind,
                         remaining,
                         allow_attribution=allow_attribution,
@@ -796,7 +1007,7 @@ def search_audio(
                 elif provider == "archive":
                     candidates = _archive_candidates(
                         client,
-                        effective_query,
+                        provider_query,
                         kind,
                         remaining,
                         allow_attribution=allow_attribution,
@@ -804,7 +1015,7 @@ def search_audio(
                 else:
                     candidates = _wikimedia_candidates(
                         client,
-                        effective_query,
+                        provider_query,
                         kind,
                         remaining,
                         allow_attribution=allow_attribution,
@@ -823,6 +1034,12 @@ def search_audio(
             for candidate in candidates:
                 if len(results) >= limit:
                     break
+                if (
+                    kind == "music"
+                    and not allow_vocals
+                    and _is_vocal_title(candidate.title)
+                ):
+                    continue
                 if provider == "local":
                     results.append(candidate)
                     continue
@@ -841,6 +1058,10 @@ def search_audio(
                         f"{provider}: {type(exc).__name__}: {exc}"
                     )
                     continue
+                if validated.query != effective_query:
+                    validated = validated.model_copy(
+                        update={"query": effective_query}
+                    )
                 results.append(validated)
 
     with _build_client(transport) as client:

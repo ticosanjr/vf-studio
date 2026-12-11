@@ -35,6 +35,8 @@ from vf_captions.presets import (
     resolve_preset,
 )
 from vf_captions.smart_selector import (
+    _candidate_windows,
+    _ends_with_dangling_token,
     select_first_seconds_range,
     select_smart_caption_ranges,
 )
@@ -442,10 +444,15 @@ def test_smart_selector_hooks_gap_and_coverage() -> None:
             if other is not moment
         )
 
-    assert select_smart_caption_ranges(
+    auto_moments = select_smart_caption_ranges(
         transcript,
         max_moments=0,
-    ) == []
+    )
+    # max_moments=0 auto-scales: max(6, min(28, 180 // 35)) == 6.
+    assert 1 <= len(auto_moments) <= 6
+    assert auto_moments == sorted(
+        auto_moments, key=lambda item: item.start_sec
+    )
 
 
 def _pipeline_case(
@@ -663,6 +670,195 @@ def test_pipeline_short_video_first_and_smart(tmp_path: Path) -> None:
     assert smart.chunk_count > 0
     assert smart.caption_mode == "smart"
     assert smart.selected_moments
+
+
+def test_smart_moments_never_end_with_dangling_token() -> None:
+    transcript = _transcript_from_texts(
+        [
+            "o Google One Pessoal ou",
+            "o plano família vale a pena",
+            "segredo importante que você precisa conhecer",
+            "respira fundo e continua devagar",
+        ],
+        gap_sec=5.0,
+        sentence_sec=3.5,
+        duration_sec=20.0,
+    )
+
+    moments = select_smart_caption_ranges(transcript, max_moments=4)
+
+    assert moments
+    for moment in moments:
+        assert not _ends_with_dangling_token(moment.text)
+    assert not any(
+        moment.text.casefold().rstrip().endswith(" ou")
+        for moment in moments
+    )
+
+
+def test_smart_candidate_extension_and_retreat_close_phrases() -> None:
+    extending = _transcript_from_texts(
+        [
+            "o Google One Pessoal ou",
+            "plano família vale a pena",
+            "texto calmo continua aqui",
+        ],
+        gap_sec=2.1,
+        sentence_sec=2.0,
+        duration_sec=10.0,
+    )
+    candidates = _candidate_windows(
+        extending,
+        hook_window_sec=30.0,
+        min_moment_sec=2.0,
+        max_moment_sec=8.5,
+    )
+    assert not any(
+        _ends_with_dangling_token(candidate.text)
+        for candidate in candidates
+    )
+    assert any(
+        candidate.start_sec == 0.0
+        and candidate.end_sec == pytest.approx(4.1)
+        and candidate.text.endswith("pena")
+        for candidate in candidates
+    )
+
+    retreating = _transcript_from_texts(
+        [
+            "frase completa e clara",
+            "a frase termina ou",
+            "outra frase qualquer aqui",
+        ],
+        gap_sec=5.0,
+        sentence_sec=3.5,
+        duration_sec=20.0,
+    )
+    retreat_candidates = _candidate_windows(
+        retreating,
+        hook_window_sec=30.0,
+        min_moment_sec=2.2,
+        max_moment_sec=8.5,
+    )
+    assert not any(
+        _ends_with_dangling_token(candidate.text)
+        for candidate in retreat_candidates
+    )
+    assert any(
+        candidate.start_sec == 0.0
+        and candidate.end_sec == pytest.approx(3.5)
+        for candidate in retreat_candidates
+    )
+
+
+def test_smart_auto_scales_coverage_on_long_video() -> None:
+    transcript = _transcript_from_texts(
+        [f"linha calma numero {index} importante" for index in range(180)],
+        gap_sec=5.0,
+        sentence_sec=4.5,
+        duration_sec=900.0,
+    )
+
+    moments = select_smart_caption_ranges(transcript, max_moments=0)
+
+    covered = sum(
+        moment.end_sec - moment.start_sec for moment in moments
+    )
+    assert len(moments) <= 25
+    assert covered / 900.0 >= 0.10
+    assert covered / 900.0 <= 0.28
+
+    explicit = select_smart_caption_ranges(transcript, max_moments=8)
+    assert len(explicit) <= 8
+    assert explicit
+
+
+def test_pipeline_range_presets_and_text_corrections(
+    tmp_path: Path,
+) -> None:
+    transcript = _transcript_from_texts(_LONG_TEXTS)
+    job_path = _pipeline_case(tmp_path, transcript, name="ranges-job")
+
+    ranges = generate_captions_project(
+        output_dir=tmp_path / "ranges-out",
+        job_state_path=job_path,
+        ranges=[{"start_sec": 45.0, "end_sec": 53.5}],
+    )
+    assert ranges.range_presets == [
+        {"start_sec": 45.0, "end_sec": 53.5, "preset": ""}
+    ]
+    assert ranges.reused_cut_alignments == 0
+    ranges_plan = read_json_model(
+        Path(ranges.caption_plan_path),
+        CaptionPlan,
+    )
+    assert ranges_plan.range_presets == ranges.range_presets
+
+    correction_transcript = _transcript_from_texts(
+        ["o team minis chegou hoje"],
+        duration_sec=20.0,
+    )
+    correction_job = _pipeline_case(
+        tmp_path,
+        correction_transcript,
+        name="corr-job",
+    )
+    corrected = generate_captions_project(
+        output_dir=tmp_path / "corr-out",
+        job_state_path=correction_job,
+        caption_mode="full",
+        text_corrections={"team minis": "Gemini"},
+    )
+    corrected_plan = read_json_model(
+        Path(corrected.caption_plan_path),
+        CaptionPlan,
+    )
+    gemini_words = [
+        word
+        for chunk in corrected_plan.chunks
+        for word in chunk.words
+        if word.text == "Gemini"
+    ]
+    assert len(gemini_words) == 1
+    assert gemini_words[0].start_sec == pytest.approx(0.7, abs=0.05)
+    assert gemini_words[0].end_sec == pytest.approx(2.1, abs=0.05)
+    ass_text = Path(corrected.ass_path).read_text(encoding="utf-8")
+    assert "Gemini" in ass_text
+    assert "minis" not in ass_text
+
+
+def test_pipeline_default_final_and_stage_paths(
+    tmp_path: Path,
+) -> None:
+    transcript = _transcript_from_texts(
+        _LONG_TEXTS[:4],
+        duration_sec=20.0,
+    )
+    job_path = _pipeline_case(tmp_path, transcript, name="paths-job")
+
+    result = generate_captions_project(
+        output_dir=tmp_path / "paths-out",
+        job_state_path=job_path,
+        caption_mode="full",
+    )
+
+    final_path = Path(result.kdenlive_path)
+    assert final_path.name == "source_final.kdenlive"
+    assert final_path.is_file()
+    stage_path = (
+        tmp_path / "paths-out" / "stages" / "source_captions.kdenlive"
+    )
+    assert stage_path.is_file()
+    assert stage_path.read_bytes() == final_path.read_bytes()
+
+    explicit = generate_captions_project(
+        output_dir=tmp_path / "paths-out2",
+        job_state_path=job_path,
+        caption_mode="full",
+        project_name="custom_name",
+    )
+    assert Path(explicit.kdenlive_path).name == "custom_name.kdenlive"
+    assert Path(explicit.kdenlive_path).is_file()
 
 
 def test_smart_moment_rejects_invalid_bounds() -> None:

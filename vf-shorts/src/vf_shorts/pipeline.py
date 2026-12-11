@@ -20,10 +20,12 @@ from vf_core.contracts import (
     read_json_model,
     write_json_atomic,
 )
+from vf_core.env import configure_clean_cli
 from vf_core.envelope import (
     BaseTimeline,
     base_timeline_from_video,
     compile_envelope_kdenlive,
+    map_edited_window_to_source,
 )
 from vf_core.ffmpeg import CoreMediaError, probe_media
 from vf_core.kdenlive import (
@@ -39,7 +41,7 @@ from vf_core.transcript import resolve_transcript
 
 from .face_tracker import (
     build_smoothed_crop_keyframes,
-    track_speaker_centers,
+    track_speaker_centers_from_segments,
 )
 from .models import (
     FaceTrackPoint,
@@ -396,6 +398,7 @@ def create_short_project(
     target_height: int = 1920,
 ) -> ShortCreateResult:
     """Create a 9:16 Short envelope project without generating MP4."""
+    configure_clean_cli()
     if job_state_path is None and video_path is None:
         raise ValueError("missing_short_input")
     if end_sec <= start_sec or start_sec < 0:
@@ -481,10 +484,6 @@ def create_short_project(
         target_width=int(target_width),
         target_height=int(target_height),
     )
-    start_frame = _frame_at(float(start_sec), original_profile)
-    start_exact = (
-        start_frame * original_profile.fps_den / original_profile.fps_num
-    )
     sliced_transcript = slice_edited_transcript(
         transcript,
         float(start_sec),
@@ -500,21 +499,15 @@ def create_short_project(
 
     points: list[FaceTrackPoint] = []
     if track_face:
-        raw_points = track_speaker_centers(
-            source_video,
+        source_segments = map_edited_window_to_source(
+            base,
             float(start_sec),
             float(end_sec),
         )
-        points = [
-            point.model_copy(
-                update={
-                    "time_sec": max(
-                        0.0, float(point.time_sec) - start_exact
-                    )
-                }
-            )
-            for point in raw_points
-        ]
+        points = track_speaker_centers_from_segments(
+            source_video,
+            source_segments,
+        )
 
     video_tracks = [
         track for track in sliced_base.tracks if track.kind == "video"
@@ -633,19 +626,27 @@ def create_short_project(
                     raise ValueError("invalid_bottom_media") from exc
                 if not probe.has_video:
                     raise ValueError("invalid_bottom_media")
-                bottom_frames = max(
-                    short_frames,
+                if float(probe.duration_sec) < 0.2:
+                    raise ValueError("short_bottom_media_too_short")
+                available_frames = int(
                     probe.total_frames
                     or _frame_at(
                         float(probe.duration_sec),
                         sliced_base.profile,
-                    ),
+                    )
                 )
+                bottom_source_in = _frame_at(
+                    max(0.0, float(bottom_media_start_sec)),
+                    sliced_base.profile,
+                )
+                usable_frames = available_frames - bottom_source_in
+                if usable_frames <= 0:
+                    raise ValueError("short_bottom_media_too_short")
                 bottom_asset = KdenliveAsset(
                     asset_id=f"{clean_name}_bottom",
                     path=str(bottom_path),
                     kind="video",
-                    duration_frames=max(1, bottom_frames),
+                    duration_frames=max(1, available_frames),
                     width=probe.width,
                     height=probe.height,
                     fps_num=probe.fps_num or sliced_base.profile.fps_num,
@@ -659,24 +660,45 @@ def create_short_project(
                         else -1
                     ),
                 )
-                bottom_source_in = _frame_at(
-                    max(0.0, float(bottom_media_start_sec)),
-                    sliced_base.profile,
-                )
+                bottom_clips: list[KdenliveClipItem] = []
+                timeline_cursor = 0
+                while timeline_cursor < short_frames:
+                    take = min(
+                        usable_frames,
+                        short_frames - timeline_cursor,
+                    )
+                    bottom_clips.append(
+                        KdenliveClipItem(
+                            asset_id=bottom_asset.asset_id,
+                            timeline_in_frame=timeline_cursor,
+                            source_in_frame=bottom_source_in,
+                            duration_frames=take,
+                            av_group_key=f"{clean_name}_bottom",
+                            transform_keyframes=[
+                                KdenliveTransformKeyframe.model_validate(
+                                    dict(bottom_rect)
+                                )
+                            ],
+                        )
+                    )
+                    timeline_cursor += take
             else:
                 raise ValueError("invalid_bottom_media")
-            bottom_clip = KdenliveClipItem(
-                asset_id=bottom_asset.asset_id,
-                timeline_in_frame=0,
-                source_in_frame=bottom_source_in,
-                duration_frames=short_frames,
-                av_group_key=f"{clean_name}_bottom",
-                transform_keyframes=[
-                    KdenliveTransformKeyframe.model_validate(
-                        dict(bottom_rect)
+            if bottom_path.suffix.lower() in _IMAGE_EXTENSIONS:
+                bottom_clips = [
+                    KdenliveClipItem(
+                        asset_id=bottom_asset.asset_id,
+                        timeline_in_frame=0,
+                        source_in_frame=0,
+                        duration_frames=short_frames,
+                        av_group_key=f"{clean_name}_bottom",
+                        transform_keyframes=[
+                            KdenliveTransformKeyframe.model_validate(
+                                dict(bottom_rect)
+                            )
+                        ],
                     )
-                ],
-            )
+                ]
             sliced_base = sliced_base.model_copy(
                 update={
                     "assets": [
@@ -688,7 +710,7 @@ def create_short_project(
                         KdenliveTrackSpec(
                             name="V2",
                             kind="video",
-                            clips=[bottom_clip],
+                            clips=bottom_clips,
                         ),
                     ],
                 }
@@ -698,7 +720,9 @@ def create_short_project(
                 video_tracks and video_tracks[0].clips
             ) else None
             bottom_source_in = (
-                first_clip.source_in_frame if first_clip else start_frame
+                first_clip.source_in_frame
+                if first_clip
+                else _frame_at(float(start_sec), original_profile)
             )
             bottom_clip = KdenliveClipItem(
                 asset_id=(

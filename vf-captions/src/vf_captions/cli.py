@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 from typing import Any
 
-from .mcp_server import (
+from vf_core.env import configure_clean_cli
+
+configure_clean_cli()
+
+from .mcp_server import (  # noqa: E402
     captions_generate_impl,
     captions_health_impl,
     captions_presets_impl,
@@ -30,7 +35,17 @@ def _parse_range(raw: str) -> dict[str, Any]:
 
 def _print(payload: dict[str, Any]) -> int:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
-    return 0 if payload.get("ok") else 1
+    return 0 if payload.get("ok") is True else 1
+
+
+def _parse_text_corrections(raw: str) -> dict[str, str]:
+    text = raw
+    if raw.startswith("@"):
+        text = Path(raw[1:]).read_text(encoding="utf-8-sig")
+    payload = json.loads(text)
+    if not isinstance(payload, dict):
+        raise ValueError("--text-corrections must be a JSON object")
+    return {str(key): str(value) for key, value in payload.items()}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -55,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     suggest_parser.add_argument("--video", default="")
     suggest_parser.add_argument("--transcript", default="")
     suggest_parser.add_argument("--hook-window", type=float, default=30.0)
-    suggest_parser.add_argument("--max-moments", type=int, default=8)
+    suggest_parser.add_argument("--max-moments", type=int, default=0)
     suggest_parser.add_argument("--max-coverage", type=float, default=0.28)
     suggest_parser.add_argument("--min-gap", type=float, default=18.0)
     suggest_parser.add_argument(
@@ -94,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     generate_parser.add_argument(
         "--smart-max-moments",
         type=int,
-        default=8,
+        default=0,
     )
     generate_parser.add_argument(
         "--smart-hook-preset",
@@ -141,6 +156,11 @@ def main(argv: list[str] | None = None) -> int:
         default=True,
     )
     generate_parser.add_argument("--project-name", default="")
+    generate_parser.add_argument(
+        "--text-corrections",
+        default="",
+        help='JSON object {"team minis": "Gemini"} or @caminho.json',
+    )
 
     render_parser = subparsers.add_parser("render")
     render_parser.add_argument("kdenlive_path")
@@ -199,6 +219,21 @@ def main(argv: list[str] | None = None) -> int:
             for item in args.glossary.split(",")
             if item.strip()
         ]
+        try:
+            text_corrections = (
+                _parse_text_corrections(args.text_corrections)
+                if args.text_corrections
+                else None
+            )
+        except (OSError, ValueError) as exc:
+            return _print(
+                {
+                    "ok": False,
+                    "error_code": "validation_error",
+                    "message": str(exc),
+                    "fix_hint": 'Use --text-corrections \'{"de": "para"}\'.',
+                }
+            )
         return _print(
             captions_generate_impl(
                 output_dir=args.output_dir,
@@ -223,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
                 glossary=glossary,
                 allow_fallback_asr=args.allow_fallback_asr,
                 project_name=args.project_name,
+                text_corrections=text_corrections,
             )
         )
     if args.command == "render":

@@ -14,6 +14,7 @@ from vf_core.contracts import (
 )
 from vf_core.envelope import base_timeline_from_video
 from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+from vf_core.kdenlive import KdenliveClipItem, KdenliveTrackSpec
 
 from vf_audio.cues import suggest_audio_cues
 from vf_audio.dialogue import (
@@ -359,6 +360,47 @@ def test_suggest_audio_cues_music_broll_and_gaps(tmp_path: Path) -> None:
 
     only_music = suggest_audio_cues(transcript, max_sfx=0)
     assert [cue.kind for cue in only_music] == ["music"]
+
+
+def test_build_normalized_dialogue_wav_batches_twenty_clips(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "batch20.mp4",
+        seconds=20.0,
+        volume_db=-10,
+    )
+    base = base_timeline_from_video(video)
+    clips = [
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=index * 15,
+            source_in_frame=index * 15,
+            duration_frames=15,
+            av_group_key=f"cut-{index}",
+        )
+        for index in range(20)
+    ]
+    batched = base.model_copy(
+        update={
+            "tracks": [
+                KdenliveTrackSpec(
+                    name="A1",
+                    kind="audio",
+                    clips=clips,
+                )
+            ]
+        }
+    )
+
+    built = build_normalized_dialogue_wav(
+        batched,
+        tmp_path / "dialogue_batch20.wav",
+    )
+
+    assert abs(built["duration_sec"] - 10.0) <= 0.25
+    assert built["measured_lufs"] is not None
+    assert built["channels"] == 2
 
 
 def test_build_normalized_dialogue_wav(tmp_path: Path) -> None:

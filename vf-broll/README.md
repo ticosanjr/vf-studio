@@ -1,4 +1,4 @@
-# vf-broll v1.0
+# vf-broll v1.2.0
 
 Busca de B-roll free, revisão e compilação Kdenlive-first (`2b`, sem MP4
 intermediário), com Ken Burns via `qtblend`.

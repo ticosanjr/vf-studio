@@ -4,9 +4,44 @@ from __future__ import annotations
 
 import os
 import re
+import sys
+import warnings
 from pathlib import Path
 
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+_THIRD_PARTY_WARNING_MODULE = r"^(?!vf_).*"
+
+
+def configure_clean_cli() -> None:
+    """Keep CLI stderr clean: UTF-8/replace streams, no third-party noise.
+
+    Suppresses ``DeprecationWarning`` raised outside ``vf_*`` packages and
+    reconfigures stdout/stderr to UTF-8 with ``errors="replace"`` so
+    PT-BR output never crashes on legacy consoles. Streams without a
+    ``reconfigure`` method (captured/replaced streams) are left alone.
+    """
+    try:
+        # authlib.deprecate registers simplefilter("always") for its
+        # DeprecationWarning subclass at import time; importing it
+        # first lets the ignore filter below (inserted at the front)
+        # win over that later "always" during FastMCP/authlib imports.
+        import authlib.deprecate  # noqa: F401
+    except ImportError:
+        pass
+    warnings.filterwarnings(
+        "ignore",
+        category=DeprecationWarning,
+        module=_THIRD_PARTY_WARNING_MODULE,
+    )
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            continue
 
 
 def _start_dir(search_from: Path | None) -> Path:

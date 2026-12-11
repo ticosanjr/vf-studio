@@ -1717,7 +1717,13 @@ def sample_clips_for_glossary(
     max_slice_sec: float = 30.0,
     model_factory: Callable[..., Any] | None = None,
 ) -> dict[str, object]:
-    """Sample three real speech windows without persisting ASR output."""
+    """Sample real speech windows at five anchors without persisting ASR.
+
+    Anchors sit at 10/30/50/70/90% of the speech clips; the total
+    sampled audio stays under the legacy cap (90 s at the default
+    30 s slice, hard ceiling of 100 s), so short videos keep every
+    anchor while long ones stop adding slices once the cap is hit.
+    """
     if max_slice_sec <= 0:
         raise ValueError("max_slice_sec must be positive")
     audio = np.asarray(audio_16k, dtype=np.float32)
@@ -1741,13 +1747,18 @@ def sample_clips_for_glossary(
 
     anchors = sorted(
         {
-            0,
-            int(len(speech) * 0.35),
-            int(len(speech) * 0.70),
+            int(len(speech) * fraction)
+            for fraction in (0.10, 0.30, 0.50, 0.70, 0.90)
         }
     )
     max_slice_samples = int(round(max_slice_sec * ASR_SAMPLE_RATE))
-    max_total_samples = max_slice_samples * 3
+    max_total_samples = min(
+        int(round(100.0 * ASR_SAMPLE_RATE)),
+        max(
+            int(round(90.0 * ASR_SAMPLE_RATE)),
+            max_slice_samples * 3,
+        ),
+    )
     separator = np.zeros(
         int(round(0.2 * ASR_SAMPLE_RATE)),
         dtype=np.float32,
@@ -1849,6 +1860,152 @@ def sample_clips_for_glossary(
     }
 
 
+
+
+def _is_sentence_initial(text: str, start: int) -> bool:
+    prefix = text[:start].rstrip()
+    return not prefix or prefix[-1] in ".!?"
+
+
+def extract_post_transcript_glossary_candidates(
+    clips: Sequence[AtomicClip],
+    existing_glossary: Sequence[str] = (),
+    *,
+    max_candidates: int = 35,
+) -> list[str]:
+    """Suggest glossary terms the transcript itself surfaced.
+
+    Collects proper-name/acronym phrases (skipping lone sentence-initial
+    capitals) plus frequent content words, excluding anything already
+    in ``existing_glossary``. Proper phrases rank first, then content
+    words by frequency; ordering is deterministic (count, first seen).
+    """
+    if max_candidates <= 0:
+        return []
+    existing_keys = {
+        " ".join(_normalize_tokens(term))
+        for term in existing_glossary
+        if " ".join(_normalize_tokens(term))
+    }
+    token_re = re.compile(r"[^\W_]+", re.UNICODE)
+    proper: dict[str, dict[str, Any]] = {}
+    content: dict[str, dict[str, Any]] = {}
+    sequence = 0
+
+    def register(
+        bucket: dict[str, dict[str, Any]],
+        key: str,
+        surface: str,
+    ) -> None:
+        nonlocal sequence
+        entry = bucket.get(key)
+        if entry is None:
+            bucket[key] = {
+                "surface": surface,
+                "count": 1,
+                "first": sequence,
+            }
+            sequence += 1
+        else:
+            entry["count"] += 1
+
+    prepared: list[tuple[str, list[re.Match[str]]]] = []
+    lowercase_seen: set[str] = set()
+    for clip in clips:
+        if isinstance(clip, dict):
+            kind = clip.get("kind", "speech")
+            text = str(clip.get("text") or "")
+        else:
+            kind = getattr(clip, "kind", "speech")
+            text = getattr(clip, "text", "") or ""
+        if kind != "speech" or not text:
+            continue
+        tokens = list(token_re.finditer(text))
+        prepared.append((text, tokens))
+        for match in tokens:
+            if match.group()[:1].islower():
+                lowercase_seen.update(_normalize_tokens(match.group()))
+
+    def register_run(
+        run_matches: list[re.Match[str]],
+        clip_text: str,
+    ) -> None:
+        trimmed = list(run_matches)
+        while len(trimmed) > 1:
+            first = trimmed[0]
+            first_key_parts = _normalize_tokens(first.group())
+            first_key = first_key_parts[0] if first_key_parts else ""
+            if not (
+                _is_sentence_initial(clip_text, first.start())
+                and (
+                    first_key in lowercase_seen
+                    or first_key in _STOPWORDS
+                )
+            ):
+                break
+            trimmed.pop(0)
+        if not trimmed:
+            return
+        acronym = len(trimmed) == 1 and trimmed[0].group().isupper()
+        qualifies = (
+            acronym
+            or len(trimmed) >= 2
+            or not _is_sentence_initial(clip_text, trimmed[0].start())
+        )
+        if not qualifies:
+            return
+        surface = " ".join(match.group() for match in trimmed)
+        key = " ".join(_normalize_tokens(surface))
+        if key and key not in existing_keys:
+            register(proper, key, surface)
+
+    for text, tokens in prepared:
+        run: list[re.Match[str]] = []
+        for match in tokens:
+            surface_token = match.group()
+            capitalized = surface_token[:1].isupper() and any(
+                character.isalpha() for character in surface_token
+            )
+            if capitalized:
+                run.append(match)
+            else:
+                register_run(run, text)
+                run = []
+        register_run(run, text)
+
+        surfaces: dict[str, str] = {}
+        for match in tokens:
+            normalized = _normalize_tokens(match.group())
+            if normalized:
+                surfaces.setdefault(normalized[0], match.group())
+        for token in _normalize_tokens(text):
+            if (
+                len(token) < 4
+                or token in _STOPWORDS
+                or token.isdigit()
+            ):
+                continue
+            register(content, token, surfaces.get(token, token))
+
+    candidates: list[str] = []
+    seen_keys: set[str] = set()
+    for key in sorted(
+        proper,
+        key=lambda item: (-proper[item]["count"], proper[item]["first"]),
+    ):
+        seen_keys.add(key)
+        candidates.append(proper[key]["surface"])
+    for key in sorted(
+        content,
+        key=lambda item: (-content[item]["count"], content[item]["first"]),
+    ):
+        if key in seen_keys or key in existing_keys:
+            continue
+        if content[key]["count"] < 3:
+            continue
+        seen_keys.add(key)
+        candidates.append(content[key]["surface"])
+    return candidates[:max_candidates]
 
 
 def transcribe_clips(

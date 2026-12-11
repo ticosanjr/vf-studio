@@ -155,6 +155,75 @@ def _frame_at(seconds: float, profile: KdenliveProfile) -> int:
     )
 
 
+def canonical_final_kdenlive_path(output_dir: Path, stem: str) -> Path:
+    """Single cumulative project path: ``<output_dir>/<stem>_final.kdenlive``."""
+    return Path(output_dir) / f"{stem}_final.kdenlive"
+
+
+def stage_kdenlive_path(output_dir: Path, stem: str, stage: str) -> Path:
+    """Per-stage intermediate path: ``<output_dir>/stages/<stem>_<stage>.kdenlive``."""
+    return Path(output_dir) / "stages" / f"{stem}_{stage}.kdenlive"
+
+
+def _first_video_track(base: BaseTimeline) -> KdenliveTrackSpec | None:
+    for track in base.tracks:
+        if track.name == "V1" and track.kind == "video":
+            return track
+    for track in base.tracks:
+        if track.kind == "video":
+            return track
+    return None
+
+
+def map_edited_window_to_source(
+    base: BaseTimeline,
+    start_sec: float,
+    end_sec: float,
+) -> list[dict[str, float]]:
+    """Map an edited-timeline window to real source segments on ``V1``.
+
+    Walks the clips of the first video track intersecting
+    ``[start_sec, end_sec)`` (frame-accurate via the base profile fps)
+    and returns contiguous segments with edited/source bounds, so mode
+    ``2b`` consumers (shorts face tracking, motion text-behind) sample
+    the *source* video exactly where the edited timeline shows it.
+    Returns ``[]`` when nothing intersects (no video track / outside).
+    """
+    if start_sec < 0:
+        raise ValueError("start_sec must be >= 0")
+    if end_sec <= start_sec:
+        raise ValueError("end_sec must be > start_sec")
+    track = _first_video_track(base)
+    if track is None:
+        return []
+    fps = base.profile.fps_num / base.profile.fps_den
+    window_start = _frame_at(start_sec, base.profile)
+    window_end = _frame_at(end_sec, base.profile)
+    segments: list[dict[str, float]] = []
+    ordered = sorted(track.clips, key=lambda clip: clip.timeline_in_frame)
+    for clip in ordered:
+        clip_start = clip.timeline_in_frame
+        clip_end = clip_start + clip.duration_frames
+        start = max(clip_start, window_start)
+        end = min(clip_end, window_end)
+        if end <= start:
+            continue
+        duration_sec = (end - start) / fps
+        source_start_sec = (
+            clip.source_in_frame + (start - clip_start)
+        ) / fps
+        segments.append(
+            {
+                "edited_start_sec": start / fps,
+                "edited_end_sec": end / fps,
+                "source_start_sec": source_start_sec,
+                "source_end_sec": source_start_sec + duration_sec,
+                "duration_sec": duration_sec,
+            }
+        )
+    return segments
+
+
 def _unique_id(raw: str, used: set[str]) -> str:
     candidate = raw
     index = 2

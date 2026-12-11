@@ -1,4 +1,4 @@
-# vf-motion v1.0 — Web Animation Kdenlive-first
+# vf-motion v1.1.0 — Web Animation Kdenlive-first
 
 Você opera o `vf-motion` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -17,9 +17,11 @@ local para perspectiva.
    `lower_third`, `news_card`, `kinetic_title`, `callout_box`.
 3. `motion_render_graphic` (opcional): gere só o asset WebM VP9 com alfa
    real a partir de template + params, para conferir antes de aplicar.
+   `motion_capture_web_scroll`: capture uma página rolando para MP4.
 4. `motion_apply`: aplique os itens ao envelope cumulativo:
    - `kind="graphic"`: Web Animation transparente (`z_hint=20`, sobre V1);
    - `kind="perspective_25d"`: mídia com `corners` 2.5D (`z_hint=15`);
+   - `kind="web_scroll"`: captura rolando (`url`, `z_hint=20`);
    - `kind="text_behind"`: letreiro (`z_hint=20`) + apresentador recortado
      com alfa (`z_hint=30`) — janela de no máximo 8 s, exige `[matte]`.
 5. Confira `kdenlive_path`, `manifest_path`, `review_motion.html`,

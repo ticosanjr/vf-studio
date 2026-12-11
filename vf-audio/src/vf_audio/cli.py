@@ -7,7 +7,11 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .mcp_server import (
+from vf_core.env import configure_clean_cli
+
+configure_clean_cli()
+
+from .mcp_server import (  # noqa: E402
     audio_apply_impl,
     audio_health_impl,
     audio_render_impl,
@@ -18,7 +22,7 @@ from .mcp_server import (
 
 def _print(payload: dict[str, Any]) -> int:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
-    return 0 if payload.get("ok") else 1
+    return 0 if payload.get("ok") is True else 1
 
 
 def _read_items(raw: str) -> list[dict[str, Any]]:
@@ -67,6 +71,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
     )
     search_parser.add_argument("--providers", default="")
+    search_parser.add_argument(
+        "--allow-vocals",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+    )
 
     apply_parser = subparsers.add_parser("apply")
     apply_parser.add_argument("--output-dir", required=True)
@@ -154,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
                 prefer_local=args.prefer_local,
                 allow_attribution=args.allow_attribution,
                 providers=providers or None,
+                allow_vocals=args.allow_vocals,
             )
         )
     if args.command == "apply":

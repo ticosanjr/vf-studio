@@ -851,3 +851,107 @@ def test_cover_image_full_frame_melt(tmp_path: Path) -> None:
     right_center = frame[360, 1270].astype(int)
     assert top_left[0] > top_left[1] + 20
     assert right_center[1] > right_center[0] + 20
+
+
+def test_suggest_slots_queries_in_english() -> None:
+    def sentence(
+        sentence_id: int,
+        start: float,
+        text: str,
+    ) -> EditedSentence:
+        words = text.split()
+        share = 4.0 / len(words)
+        edited_words = [
+            EditedWord(
+                word=word,
+                edited_start_sec=start + index * share,
+                edited_end_sec=start + (index + 1) * share,
+                source_start_sec=start + index * share,
+                source_end_sec=start + (index + 1) * share,
+            )
+            for index, word in enumerate(words)
+        ]
+        return EditedSentence(
+            id=sentence_id,
+            edited_start_sec=start,
+            edited_end_sec=start + 4.0,
+            source_start_sec=start,
+            source_end_sec=start + 4.0,
+            text=text,
+            words=edited_words,
+        )
+
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=60.0,
+        sentences=[
+            sentence(0, 0.0, "o centro de dados ficou lento"),
+            sentence(1, 20.0, "a equipe usa notebook no escritorio"),
+        ],
+    )
+
+    slots = suggest_broll_slots(transcript, max_slots=0)
+    all_queries = [
+        query for slot in slots for query in slot.suggested_queries
+    ]
+
+    assert "data center server room" in all_queries
+    assert "office laptop team" in all_queries
+    assert all(query.isascii() for query in all_queries)
+
+
+def test_apply_broll_upscale_warning_attribution_and_final_path(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    image = _make_small_png(tmp_path / "small.png", (10, 200, 30))
+    job_path = _job_fixture(
+        tmp_path,
+        video,
+        duration_sec=6.0,
+    )
+    output = tmp_path / "broll out2"
+
+    result = apply_broll_project(
+        output_dir=output,
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="small_image",
+                local_path=str(image),
+                kind="image",
+                start_sec=0.5,
+                end_sec=2.5,
+                motion="zoom_in",
+                creator="Ada Lovelace",
+                license="CC-BY",
+                license_version="4.0",
+                source_url="https://example.test/photos/123...",
+            )
+        ],
+    )
+
+    assert any(
+        warning.startswith("broll_image_upscaled:")
+        for warning in result.warnings
+    )
+    manifest = read_json_model(
+        Path(result.manifest_path),
+        StageManifest,
+    )
+    asset = manifest.assets[0]
+    assert asset.creator == "Ada Lovelace"
+    assert asset.license_version == "4.0"
+    assert asset.source_url == ""
+    assert Path(result.kdenlive_path).name == "base_final.kdenlive"
+    stage_path = output / "stages" / "base_broll.kdenlive"
+    assert stage_path.is_file()
+    assert stage_path.read_bytes() == Path(result.kdenlive_path).read_bytes()

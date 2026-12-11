@@ -93,11 +93,24 @@ def build_review_html(
             if item.spoken_context
             else ""
         )
+        license_label = " ".join(
+            value
+            for value in (item.license, item.license_version)
+            if value
+        ).strip()
         metadata = " · ".join(
             value
-            for value in (item.provider, item.license)
+            for value in (item.creator, license_label, item.provider)
             if value
         )
+        source_link = ""
+        if item.source_url:
+            source_href = html.escape(item.source_url, quote=True)
+            source_link = (
+                '<p class="source"><a href="'
+                f'{source_href}" target="_blank" rel="noopener">'
+                f"{html.escape(item.source_url)}</a></p>"
+            )
         asset_id = html.escape(item.asset_id, quote=True)
         cards.append(
             '<article class="item" '
@@ -107,6 +120,7 @@ def build_review_html(
             f"<h2>{html.escape(item.title or item.asset_id)}</h2>"
             f"{context}"
             f'<p class="meta">{html.escape(metadata)}</p>'
+            f"{source_link}"
             f'<p class="note">{html.escape(item.note)}</p>'
             '<div class="actions">'
             f'<button type="button" data-decision="approve" '
@@ -138,7 +152,8 @@ main {{
 .card {{ min-height: 120px; display: grid; place-items: center; font-size: 24px; }}
 .badge {{ font-variant-numeric: tabular-nums; color: #57534e; margin-top: 8px; }}
 h2 {{ font-size: 17px; margin: 8px 0; }}
-.context, .note, .meta {{ color: #57534e; font-size: 14px; }}
+.context, .note, .meta, .source {{ color: #57534e; font-size: 14px; }}
+.source a {{ color: #2563eb; word-break: break-all; }}
 .actions {{ display: flex; gap: 8px; }}
 button {{ border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; }}
 [data-decision="approve"] {{ background: #dcfce7; color: #166534; }}

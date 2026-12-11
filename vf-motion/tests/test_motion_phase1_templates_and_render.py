@@ -136,6 +136,56 @@ def test_all_templates_offline_with_virtual_clock() -> None:
         assert "requestAnimationFrame" not in html
 
 
+def test_templates_are_responsive_portrait_9x16() -> None:
+    for kind in _ALL_KINDS:
+        portrait = render_template(
+            kind,
+            _VALID_PARAMS[kind],
+            width=1080,
+            height=1920,
+            duration_sec=2.0,
+        )
+        assert "stage portrait" in portrait
+        assert ".stage.portrait" in portrait
+        assert "window.__vfSetTime" in portrait
+
+        landscape = render_template(
+            kind,
+            _VALID_PARAMS[kind],
+            width=1920,
+            height=1080,
+            duration_sec=2.0,
+        )
+        assert "stage portrait" not in landscape
+
+
+def test_render_portrait_alpha_webm_real_browser(
+    tmp_path: Path,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    html_content = render_template(
+        "kpi_counter",
+        _VALID_PARAMS["kpi_counter"],
+        width=1080,
+        height=1920,
+        duration_sec=1.0,
+    )
+    output = tmp_path / "kpi_portrait.webm"
+    probe = render_html_alpha_webm(
+        html_content,
+        output,
+        width=1080,
+        height=1920,
+        fps=10,
+        duration_sec=1.0,
+    )
+    assert (probe.width, probe.height) == (1080, 1920)
+    frame = _extract_png_rgba(output, 0.5, tmp_path)
+    assert frame.shape == (1920, 1080, 4)
+    assert int(frame[:, :, 3].min()) == 0
+
+
 def test_template_escapes_xss_text() -> None:
     html = render_template(
         "kinetic_title",

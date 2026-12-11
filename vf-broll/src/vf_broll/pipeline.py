@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,12 +16,16 @@ from vf_core.contracts import (
     ReviewItem,
     StageManifest,
     read_json_model,
+    validate_source_url,
     write_json_atomic,
 )
+from vf_core.env import configure_clean_cli
 from vf_core.envelope import (
     BaseTimeline,
     base_timeline_from_video,
+    canonical_final_kdenlive_path,
     compile_envelope_kdenlive,
+    stage_kdenlive_path,
     upsert_stage_manifest,
 )
 from vf_core.ffmpeg import probe_media
@@ -31,6 +36,13 @@ from vf_core.transcript import resolve_transcript
 
 from .models import BrollApplyResult, BrollPlacement
 from .motion import build_ken_burns_keyframes
+
+
+def _clean_source_url(value: str) -> str:
+    try:
+        return validate_source_url(value)
+    except ValueError:
+        return ""
 
 
 def _resolve_path(base: Path, raw: str) -> Path:
@@ -307,8 +319,10 @@ def _asset_from_placement(
         duration_sec=placement.end_sec - placement.start_sec,
         z_hint=placement.z_hint,
         provider=placement.provider,
+        creator=placement.creator,
         license=placement.license,
-        source_url=placement.source_url,
+        license_version=placement.license_version,
+        source_url=_clean_source_url(placement.source_url),
         approved=placement.approved,
         meta=meta,
     )
@@ -325,6 +339,7 @@ def apply_broll_project(
     project_name: str = "",
 ) -> BrollApplyResult:
     """Compile B-roll placements into a cumulative Kdenlive project."""
+    configure_clean_cli()
     if job_state_path is None and video_path is None:
         raise ValueError("missing_broll_input")
     parsed = [
@@ -359,11 +374,19 @@ def apply_broll_project(
     profile = base.profile
     assets: list[AssetEntry] = []
     review_items: list[ReviewItem] = []
+    warnings: list[str] = []
     used_ids: set[str] = set()
     for placement, local in resolved:
         asset_id = _unique_id(placement.asset_id, used_ids)
         asset_local = local
         if placement.kind == "image":
+            source_width, source_height = _image_size(local)
+            if source_width < profile.width:
+                warnings.append(
+                    f"broll_image_upscaled: {local.name} "
+                    f"{source_width}x{source_height} -> canvas "
+                    f"{profile.width}x{profile.height}"
+                )
             asset_local = _prepare_cover_image(
                 local,
                 output / "assets" / "broll" / f"{asset_id}.png",
@@ -387,12 +410,24 @@ def apply_broll_project(
                 spoken_context=placement.spoken_context,
                 title=placement.title or local.stem,
                 note=f"motion={placement.motion}",
+                creator=placement.creator,
                 license=placement.license,
+                license_version=placement.license_version,
                 provider=placement.provider,
+                source_url=_clean_source_url(placement.source_url),
             )
         )
-    stem = _project_stem(job, project_name)
-    kdenlive_path = output / f"{stem}.kdenlive"
+    source_stem = Path(job.source_video).stem
+    stage_path: Path | None = None
+    if project_name:
+        stem = _project_stem(job, project_name)
+        kdenlive_path = output / f"{stem}.kdenlive"
+    else:
+        kdenlive_path = canonical_final_kdenlive_path(
+            output,
+            source_stem,
+        )
+        stage_path = stage_kdenlive_path(output, source_stem, "broll")
     manifest = StageManifest(
         stage="broll",
         base_video=job.base_video or job.source_video,
@@ -408,6 +443,9 @@ def apply_broll_project(
         kdenlive_path=kdenlive_path,
     )
     compile_envelope_kdenlive(job_path, kdenlive_path)
+    if stage_path is not None:
+        stage_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(kdenlive_path, stage_path)
     review_path: Path | None = None
     if generate_review_html:
         review_path = build_review_html(
@@ -425,6 +463,7 @@ def apply_broll_project(
         job_state_path=str(job_path.resolve()),
         placement_count=len(assets),
         approved_count=sum(1 for asset in assets if asset.approved),
+        warnings=warnings,
     )
 
 

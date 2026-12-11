@@ -13,10 +13,12 @@ from vf_core.audio import measure_loudness, normalize_loudness_2pass
 from vf_core.envelope import BaseTimeline
 from vf_core.ffmpeg import (
     CoreMediaError,
+    build_filter_complex_args,
     find_ffmpeg,
     probe_media,
     run_ffmpeg_safe,
 )
+from vf_core.kdenlive import KdenliveClipItem
 
 
 def _skipped_result() -> dict[str, Any]:
@@ -91,6 +93,74 @@ def _concat_segments(
         ],
         timeout=120.0,
         stage="vf_audio_dialogue_concat",
+    )
+    return dest
+
+
+def _extract_batch(
+    ffmpeg: str,
+    source: Path,
+    batch: list[KdenliveClipItem],
+    dest: Path,
+    *,
+    fps_num: int,
+    fps_den: int,
+    work_dir: Path,
+) -> Path:
+    """Extract up to 16 A1 clips (with internal silences) in one spawn."""
+    inputs: list[str] = [ffmpeg, "-y", "-i", str(source)]
+    segments: list[tuple[int, float | None, float]] = []
+    cursor_frame = batch[0].timeline_in_frame
+    gap_input = 1
+    for gap_position, clip in enumerate(batch):
+        gap_frames = clip.timeline_in_frame - cursor_frame
+        if gap_frames > 0:
+            gap_sec = gap_frames * fps_den / fps_num
+            silence_path = work_dir / f"batchgap{gap_position}.wav"
+            _write_silence(silence_path, duration_sec=gap_sec)
+            inputs += ["-i", str(silence_path)]
+            segments.append((gap_input, None, gap_sec))
+            gap_input += 1
+        start_sec = clip.source_in_frame * fps_den / fps_num
+        end_sec = start_sec + clip.duration_frames * fps_den / fps_num
+        segments.append((0, start_sec, end_sec))
+        cursor_frame = clip.timeline_in_frame + clip.duration_frames
+    graph_parts: list[str] = []
+    for index, (input_index, start_sec, end_sec) in enumerate(segments):
+        if start_sec is None:
+            graph_parts.append(
+                f"[{input_index}:a]asetpts=PTS-STARTPTS[a{index}]"
+            )
+        else:
+            graph_parts.append(
+                f"[0:a]atrim=start={start_sec:.6f}:end={end_sec:.6f},"
+                f"asetpts=PTS-STARTPTS[a{index}]"
+            )
+    graph_parts.append(
+        "".join(f"[a{index}]" for index in range(len(segments)))
+        + f"concat=n={len(segments)}:v=0:a=1[out]"
+    )
+    command = [
+        *inputs,
+        *build_filter_complex_args(
+            ";".join(graph_parts),
+            work_dir,
+            f"filter_{dest.stem}.txt",
+        ),
+        "-map",
+        "[out]",
+        "-ac",
+        "2",
+        "-ar",
+        "48000",
+        "-c:a",
+        "pcm_s16le",
+        str(dest),
+    ]
+    run_ffmpeg_safe(
+        command,
+        timeout=600.0,
+        stage="vf_audio_dialogue_batch_extract",
     )
     return dest
 
@@ -267,10 +337,12 @@ def build_normalized_dialogue_wav(
             work_dir = Path(raw_dir)
             parts: list[Path] = []
             cursor_frame = 0
-            for index, clip in enumerate(clips):
-                gap_frames = clip.timeline_in_frame - cursor_frame
+            batch_start = 0
+            while batch_start < len(clips):
+                batch = clips[batch_start : batch_start + 16]
+                gap_frames = batch[0].timeline_in_frame - cursor_frame
                 if gap_frames > 0:
-                    silence = work_dir / f"silence{index}.wav"
+                    silence = work_dir / f"silence{batch_start}.wav"
                     _write_silence(
                         silence,
                         duration_sec=(
@@ -280,27 +352,41 @@ def build_normalized_dialogue_wav(
                         ),
                     )
                     parts.append(silence)
-                part = work_dir / f"part{index}.wav"
-                _extract_segment(
-                    ffmpeg,
-                    source,
-                    part,
-                    start_sec=(
-                        clip.source_in_frame
-                        * profile.fps_den
-                        / profile.fps_num
-                    ),
-                    duration_sec=(
-                        clip.duration_frames
-                        * profile.fps_den
-                        / profile.fps_num
-                    ),
-                    channels=2,
-                )
+                if len(batch) == 1:
+                    clip = batch[0]
+                    part = work_dir / f"part{batch_start}.wav"
+                    _extract_segment(
+                        ffmpeg,
+                        source,
+                        part,
+                        start_sec=(
+                            clip.source_in_frame
+                            * profile.fps_den
+                            / profile.fps_num
+                        ),
+                        duration_sec=(
+                            clip.duration_frames
+                            * profile.fps_den
+                            / profile.fps_num
+                        ),
+                        channels=2,
+                    )
+                else:
+                    part = _extract_batch(
+                        ffmpeg,
+                        source,
+                        batch,
+                        work_dir / f"batch{batch_start}.wav",
+                        fps_num=profile.fps_num,
+                        fps_den=profile.fps_den,
+                        work_dir=work_dir,
+                    )
                 parts.append(part)
                 cursor_frame = (
-                    clip.timeline_in_frame + clip.duration_frames
+                    batch[-1].timeline_in_frame
+                    + batch[-1].duration_frames
                 )
+                batch_start += len(batch)
             stitched = _concat_segments(
                 ffmpeg,
                 parts,

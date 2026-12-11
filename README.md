@@ -4,13 +4,13 @@ Workspace único das ferramentas de edição VF:
 
 | Componente | Versão | Papel |
 | --- | --- | --- |
-| [`vf-core`](vf-core/README.md) | 1.0.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
+| [`vf-core`](vf-core/README.md) | 1.1.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
 | [`vf-cut`](vf-cut/README.md) | 4.4.1 | Motor standalone de decupagem com MCP, planner e export NLE/Recut |
-| [`vf-captions`](vf-captions/README.md) | 1.1.1 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
-| [`vf-broll`](vf-broll/README.md) | 1.1.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
-| [`vf-audio`](vf-audio/README.md) | 1.1.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
-| [`vf-shorts`](vf-shorts/README.md) | 1.0.0 | Shorts 9:16 com face tracking, full-face e split-screen |
-| [`vf-motion`](vf-motion/README.md) | 1.0.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
+| [`vf-captions`](vf-captions/README.md) | 1.2.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
+| [`vf-broll`](vf-broll/README.md) | 1.2.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
+| [`vf-audio`](vf-audio/README.md) | 1.2.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
+| [`vf-shorts`](vf-shorts/README.md) | 1.1.0 | Shorts 9:16 com face tracking, full-face e split-screen |
+| [`vf-motion`](vf-motion/README.md) | 1.1.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
 
 ## Origem
 
@@ -43,6 +43,31 @@ vf-studio/
 ├── .env.example                    # modelo de chaves gratuitas opcionais
 └── releases/                       # uma pasta por versão, no máximo 3
 ```
+
+## Novidades v2.1.0
+
+- `vf-core` 1.1.0: `configure_clean_cli()`, atribuição completa
+  (`creator`/`license_version`/`source_url` validada),
+  `map_edited_window_to_source()` para consumidores `2b`,
+  `validator.py` (`vf-core validate-project` + `CREDITS.md`),
+  helpers `stages/` + `<stem>_final.kdenlive` e descoberta resiliente
+  de pastas versionadas (`vf-cut-4.4.1`) no setup.
+- `vf-cut`: health fail-closed do alinhador, paridade total CLI
+  (`transcript`, `plan --trim-clips/@arquivo.json`), trims aditivos,
+  gates com `export_blocked`/`blocking_reasons` e glossário em 5 âncoras.
+- `vf-captions` 1.2.0: reuso de `aligned_words.json` do `vf-cut`,
+  smart sem frase truncada (`smart_max_moments=0` auto-escala),
+  `range_presets` e `text_corrections`.
+- `vf-broll`/`vf-audio` 1.2.0: retry `504`, over-fetch/relevância/
+  queries EN/upscale warning (broll); anti-vocal, trim RMS de SFX
+  15–45 s, loudness auditável e batching do `dialogue_a1_norm.wav` (audio).
+- Hotfix `2b`: `vf-shorts` 1.1.0 com face tracking por segmentos-fonte,
+  loop do bottom no split-screen e ganchos sem conector suspenso;
+  `vf-motion` 1.1.0 com `text_behind` por segmentos, `web_scroll`
+  (6ª tool) e templates responsivos 16:9/9:16.
+- Receitas no contrato final único `<stem>_final.kdenlive` (+ `stages/`)
+  com etapa obrigatória `vf-core validate-project` gerando
+  `final_validation_report.json` e `CREDITS.md`.
 
 ## Novidades v2.0.0
 
@@ -94,8 +119,8 @@ são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe o bundle único `vf-studio-v2.0.0-windows.zip` em
-   [`releases/v2.0.0/`](releases/v2.0.0/) e extraia.
+1. Baixe o bundle único `vf-studio-v2.1.0-windows.zip` em
+   [`releases/v2.1.0/`](releases/v2.1.0/) e extraia.
 2. Execute **`instalar_vf_studio.bat`** uma única vez.
    Ele instala `vf-core[asr]`, `vf-cut[align]`, `vf-captions[asr,align]`,
    `vf-broll`, `vf-audio`, `vf-shorts` e `vf-motion[matte]`, valida
@@ -118,21 +143,23 @@ OpenCode nela e digite `/teste-completo` (ou peça *"faça um teste completo
 usando o vídeo na pasta raiz"*). A receita encadeia `vf-cut` →
 `vf-captions` (smart alinhado) → `vf-broll` (1+1 a cada 45 s) →
 `vf-audio` → `vf-motion` → `vf-shorts` em modo `2b`, sem MP4 automático,
-e entrega o `.kdenlive` longo unificado (`<stem>_completo.kdenlive`) mais
-3 Shorts (`short_01`–`short_03`) em `teste_completo_out/`. O setup grava
+e entrega o `.kdenlive` longo unificado (`<stem>_final.kdenlive`, com
+intermediários em `stages/` e validação `vf-core validate-project` +
+`CREDITS.md`) mais 3 Shorts (`short_01`–`short_03`) em
+`teste_completo_out/`. O setup grava
 as receitas em `MCP_GUIDES/` e `.opencode/commands/`. Chaves opcionais de
 API ficam no modelo `.env.example` (nunca commite valores reais).
 
 ### Python wheels
 
 ```bash
-uv pip install vf_core-1.0.0-py3-none-any.whl
+uv pip install vf_core-1.1.0-py3-none-any.whl
 uv pip install vf_cut-4.4.1-py3-none-any.whl
-uv pip install vf_captions-1.1.1-py3-none-any.whl
-uv pip install vf_broll-1.1.0-py3-none-any.whl
-uv pip install vf_audio-1.1.0-py3-none-any.whl
-uv pip install vf_shorts-1.0.0-py3-none-any.whl
-uv pip install vf_motion-1.0.0-py3-none-any.whl
+uv pip install vf_captions-1.2.0-py3-none-any.whl
+uv pip install vf_broll-1.2.0-py3-none-any.whl
+uv pip install vf_audio-1.2.0-py3-none-any.whl
+uv pip install vf_shorts-1.1.0-py3-none-any.whl
+uv pip install vf_motion-1.1.0-py3-none-any.whl
 vf-core health
 vf-cut health
 vf-captions health
@@ -153,13 +180,14 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v2.0.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.0.0):
-**vf-studio v2.0.0 — hotfixes v1.5.x + `vf-shorts` + `vf-motion` + perfis**,
-com `vf-core` 1.0.0, `vf-cut` 4.4.1, `vf-captions` 1.1.1, `vf-broll` 1.1.0,
-`vf-audio` 1.1.0, `vf-shorts` 1.0.0 e `vf-motion` 1.0.0. Assets e checksums
-em [`releases/v2.0.0/`](releases/v2.0.0/); o histórico fica nas pastas por
-versão em [`releases/`](releases/). O `v1.5.1` foi um snapshot do código
-`v1.5.0` com o plano v2.0.
+O release atual é [`v2.1.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.1.0):
+**vf-studio v2.1.0 — auditoria fechada: sincronia `2b`, atribuição
+completa e validação final**, com `vf-core` 1.1.0, `vf-cut` 4.4.1,
+`vf-captions` 1.2.0, `vf-broll` 1.2.0, `vf-audio` 1.2.0,
+`vf-shorts` 1.1.0 e `vf-motion` 1.1.0. Assets e checksums em
+[`releases/v2.1.0/`](releases/v2.1.0/); o histórico fica nas pastas por
+versão em [`releases/`](releases/). O `v2.0.0` trouxe `vf-shorts` +
+`vf-motion` + perfis; o `v1.5.1` foi um snapshot do código `v1.5.0`.
 
 Cada release exige um repomix novo e mantém no máximo 3 versões em
 `releases/`.

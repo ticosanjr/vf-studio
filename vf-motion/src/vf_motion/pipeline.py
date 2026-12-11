@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,12 +17,17 @@ from vf_core.contracts import (
     ReviewItem,
     StageManifest,
     read_json_model,
+    validate_source_url,
     write_json_atomic,
 )
+from vf_core.env import configure_clean_cli
 from vf_core.envelope import (
     BaseTimeline,
     base_timeline_from_video,
+    canonical_final_kdenlive_path,
     compile_envelope_kdenlive,
+    map_edited_window_to_source,
+    stage_kdenlive_path,
     upsert_stage_manifest,
 )
 from vf_core.ffmpeg import CoreMediaError, probe_media
@@ -36,14 +42,25 @@ from .models import (
     MotionPlacement,
 )
 from .renderer import (
+    capture_web_scroll_mp4,
     perspective_preset_corners,
     render_html_alpha_webm,
 )
-from .subject_matte import SegmentFrameFn, render_foreground_alpha_webm
+from .subject_matte import (
+    SegmentFrameFn,
+    render_foreground_alpha_webm_from_segments,
+)
 from .templates import render_template
 
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 _VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
+
+
+def _clean_source_url(value: str) -> str:
+    try:
+        return validate_source_url(value)
+    except ValueError:
+        return ""
 
 
 def _resolve_path(base: Path, raw: str) -> Path:
@@ -250,6 +267,7 @@ def apply_motion_project(
     matte_segment_fn: SegmentFrameFn | None = None,
 ) -> MotionApplyResult:
     """Apply motion graphics to a cumulative Kdenlive envelope."""
+    configure_clean_cli()
     if job_state_path is None and video_path is None:
         raise ValueError("missing_motion_input")
     parsed = [
@@ -337,8 +355,10 @@ def apply_motion_project(
                     duration_sec=duration,
                     z_hint=20,
                     provider=placement.provider,
+                    creator=placement.creator,
                     license=placement.license,
-                    source_url=placement.source_url,
+                    license_version=placement.license_version,
+                    source_url=_clean_source_url(placement.source_url),
                     approved=placement.approved,
                     meta={
                         **_video_entry_meta(probe, profile),
@@ -357,8 +377,11 @@ def apply_motion_project(
                     title=placement.title
                     or f"{placement.template}:{uid}",
                     note=f"graphic template={placement.template}",
+                    creator=placement.creator,
                     license=placement.license,
+                    license_version=placement.license_version,
                     provider=placement.provider,
+                    source_url=_clean_source_url(placement.source_url),
                 )
             )
         elif placement.kind == "perspective_25d":
@@ -413,8 +436,10 @@ def apply_motion_project(
                     duration_sec=duration,
                     z_hint=15,
                     provider=placement.provider,
+                    creator=placement.creator,
                     license=placement.license,
-                    source_url=placement.source_url,
+                    license_version=placement.license_version,
+                    source_url=_clean_source_url(placement.source_url),
                     approved=placement.approved,
                     meta=meta,
                 )
@@ -429,8 +454,65 @@ def apply_motion_project(
                     spoken_context="",
                     title=placement.title or local.stem,
                     note="perspective_25d",
+                    creator=placement.creator,
                     license=placement.license,
+                    license_version=placement.license_version,
                     provider=placement.provider,
+                    source_url=_clean_source_url(placement.source_url),
+                )
+            )
+        elif placement.kind == "web_scroll":
+            scroll_dest = assets_dir / f"{uid}.mp4"
+            scroll_probe = capture_web_scroll_mp4(
+                placement.url,
+                scroll_dest,
+                width=profile.width,
+                height=profile.height,
+                fps=profile.fps_num,
+                duration_sec=duration,
+                scroll_speed_px_s=float(placement.scroll_speed_px_s),
+            )
+            entries.append(
+                AssetEntry(
+                    asset_id=uid,
+                    stage="motion",
+                    kind="video",
+                    path=str(scroll_dest.resolve()),
+                    start_sec=float(placement.start_sec),
+                    end_sec=float(placement.end_sec),
+                    duration_sec=duration,
+                    z_hint=20,
+                    provider=placement.provider,
+                    creator=placement.creator,
+                    license=placement.license,
+                    license_version=placement.license_version,
+                    source_url=_clean_source_url(placement.url),
+                    approved=placement.approved,
+                    meta={
+                        **_video_entry_meta(scroll_probe, profile),
+                        "web_scroll": True,
+                        "url": placement.url,
+                        "scroll_speed_px_s": float(
+                            placement.scroll_speed_px_s
+                        ),
+                    },
+                )
+            )
+            review_items.append(
+                ReviewItem(
+                    asset_id=uid,
+                    kind="video",
+                    local_path=str(scroll_dest.resolve()),
+                    start_sec=float(placement.start_sec),
+                    end_sec=float(placement.end_sec),
+                    spoken_context=placement.url,
+                    title=placement.title or placement.url,
+                    note="web_scroll",
+                    creator=placement.creator,
+                    license=placement.license,
+                    license_version=placement.license_version,
+                    provider=placement.provider,
+                    source_url=_clean_source_url(placement.url),
                 )
             )
         else:  # text_behind
@@ -447,17 +529,21 @@ def apply_motion_project(
                 profile=profile,
             )
             presenter_dest = assets_dir / f"{uid}_presenter.webm"
-            matte_start = (
-                float(placement.source_start_sec)
-                + float(placement.start_sec)
+            source_segments = map_edited_window_to_source(
+                base,
+                float(placement.start_sec),
+                float(placement.end_sec),
             )
-            presenter_probe = render_foreground_alpha_webm(
-                source_video,
-                matte_start,
-                duration,
-                presenter_dest,
-                fps=profile.fps_num,
-                segment_frame_fn=matte_segment_fn,
+            if not source_segments:
+                raise ValueError("motion_out_of_bounds")
+            presenter_probe = (
+                render_foreground_alpha_webm_from_segments(
+                    source_video,
+                    source_segments,
+                    presenter_dest,
+                    fps=profile.fps_num,
+                    segment_frame_fn=matte_segment_fn,
+                )
             )
             entries.append(
                 AssetEntry(
@@ -470,8 +556,10 @@ def apply_motion_project(
                     duration_sec=duration,
                     z_hint=20,
                     provider=placement.provider,
+                    creator=placement.creator,
                     license=placement.license,
-                    source_url=placement.source_url,
+                    license_version=placement.license_version,
+                    source_url=_clean_source_url(placement.source_url),
                     approved=placement.approved,
                     meta={
                         **_video_entry_meta(sign_probe, profile),
@@ -491,8 +579,10 @@ def apply_motion_project(
                     duration_sec=duration,
                     z_hint=30,
                     provider=placement.provider,
+                    creator=placement.creator,
                     license=placement.license,
-                    source_url=placement.source_url,
+                    license_version=placement.license_version,
+                    source_url=_clean_source_url(placement.source_url),
                     approved=placement.approved,
                     meta={
                         **_video_entry_meta(presenter_probe, profile),
@@ -510,13 +600,25 @@ def apply_motion_project(
                     spoken_context=placement.text,
                     title=placement.title or placement.text,
                     note="text_behind sign+presenter",
+                    creator=placement.creator,
                     license=placement.license,
+                    license_version=placement.license_version,
                     provider=placement.provider,
+                    source_url=_clean_source_url(placement.source_url),
                 )
             )
 
-    stem = _project_stem(job, project_name)
-    kdenlive_path = output / f"{stem}.kdenlive"
+    source_stem = Path(job.source_video).stem
+    stage_path: Path | None = None
+    if project_name:
+        stem = _project_stem(job, project_name)
+        kdenlive_path = output / f"{stem}.kdenlive"
+    else:
+        kdenlive_path = canonical_final_kdenlive_path(
+            output,
+            source_stem,
+        )
+        stage_path = stage_kdenlive_path(output, source_stem, "motion")
     manifest = StageManifest(
         stage="motion",
         base_video=job.base_video or job.source_video,
@@ -532,6 +634,9 @@ def apply_motion_project(
         kdenlive_path=kdenlive_path,
     )
     compile_envelope_kdenlive(job_path, kdenlive_path)
+    if stage_path is not None:
+        stage_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(kdenlive_path, stage_path)
 
     review_path: Path | None = None
     if generate_review_html and review_items:

@@ -635,6 +635,108 @@ def _default_cache_dir() -> Path:
     return Path(tempfile.gettempdir()) / "vf_captions_aligner_cache"
 
 
+CUT_MATCH_TOLERANCE_SEC = 0.5
+CUT_SAMPLE_RATE = 48000
+
+
+def _cut_word_key(text: str) -> str:
+    folded = _fold_text(text.strip())
+    return re.sub(r"^[^\w]+|[^\w]+$", "", folded, flags=re.UNICODE)
+
+
+def _load_cut_aligned_words(
+    path: Path | None,
+) -> list[tuple[str, float, float]]:
+    """Load vf-cut ``aligned_words.json`` entries as (key, start, end).
+
+    Tolerant by contract: a missing file or unexpected shape yields an
+    empty pool and normal CTC alignment proceeds untouched.
+    """
+    if path is None:
+        return []
+    candidate = Path(path).expanduser()
+    if not candidate.is_file():
+        return []
+    try:
+        payload = json.loads(candidate.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(payload, dict):
+        return []
+    entries = payload.get("entries")
+    if not isinstance(entries, dict):
+        entries = payload
+    pool: list[tuple[str, float, float]] = []
+    for value in entries.values():
+        if isinstance(value, dict) and isinstance(
+            value.get("entries"), list
+        ):
+            value = value["entries"]
+        if not isinstance(value, list):
+            continue
+        for item in value:
+            if not isinstance(item, dict):
+                continue
+            text = item.get("text")
+            start = item.get("start_sample")
+            end = item.get("end_sample")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            if isinstance(start, bool) or isinstance(end, bool):
+                continue
+            if not isinstance(start, (int, float)) or not isinstance(
+                end, (int, float)
+            ):
+                continue
+            start_sec = float(start) / CUT_SAMPLE_RATE
+            end_sec = float(end) / CUT_SAMPLE_RATE
+            if end_sec <= start_sec or start_sec < 0:
+                continue
+            pool.append((_cut_word_key(text), start_sec, end_sec))
+    pool.sort(key=lambda item: (item[1], item[2], item[0]))
+    return pool
+
+
+def _cut_reuse_spans(
+    sentence: EditedSentence,
+    pool: Sequence[tuple[str, float, float]],
+    used: set[int],
+    window_start: float,
+) -> list[tuple[float, float]] | None:
+    """Spans (relative to ``window_start``) when every word matches."""
+    spans: list[tuple[float, float]] = []
+    chosen: list[int] = []
+    taken: set[int] = set()
+    for word in sentence.words:
+        key = _cut_word_key(word.word)
+        best_index: int | None = None
+        best_cost = CUT_MATCH_TOLERANCE_SEC * 2 + 1.0
+        for pool_index, (pool_key, start, end) in enumerate(pool):
+            if pool_index in used or pool_index in taken:
+                continue
+            if pool_key != key:
+                continue
+            start_diff = abs(start - word.source_start_sec)
+            end_diff = abs(end - word.source_end_sec)
+            if (
+                start_diff > CUT_MATCH_TOLERANCE_SEC
+                or end_diff > CUT_MATCH_TOLERANCE_SEC
+            ):
+                continue
+            cost = start_diff + end_diff
+            if cost < best_cost:
+                best_cost = cost
+                best_index = pool_index
+        if best_index is None:
+            return None
+        taken.add(best_index)
+        chosen.append(best_index)
+        _key, start, end = pool[best_index]
+        spans.append((start - window_start, end - window_start))
+    used.update(chosen)
+    return spans
+
+
 def align_transcript_ranges(
     transcript: EditedTranscript,
     source_video: Path,
@@ -644,17 +746,23 @@ def align_transcript_ranges(
     device: str = "auto",
     model_loader: Callable[..., Any] | None = None,
     cache_dir: Path | None = None,
+    cut_aligned_words_path: Path | None = None,
 ) -> tuple[EditedTranscript, dict[str, Any]]:
     """Optionally align selected sentences against the source video with CTC.
 
     A custom ``model_loader`` must return an object exposing
     ``align_words(audio, sample_rate, words)`` returning spans in seconds
-    relative to the extracted audio window.
+    relative to the extracted audio window. When
+    ``cut_aligned_words_path`` points at a vf-cut
+    ``aligned_words.json``, sentences whose words all match cached
+    48 kHz timings (normalized text, ±0.5 s) are reused directly and
+    skip the CTC forward pass; ``reused_cut_alignments`` counts them.
     """
     if mode == "off":
         return transcript, {
             "applied": False,
             "aligned_sentences": 0,
+            "reused_cut_alignments": 0,
             "reason": "off",
         }
     source = Path(source_video).expanduser()
@@ -664,14 +772,73 @@ def align_transcript_ranges(
         return transcript, {
             "applied": False,
             "aligned_sentences": 0,
+            "reused_cut_alignments": 0,
             "reason": "video_not_found",
         }
+    windows = list(ranges) or [(0.0, transcript.edited_duration_sec)]
+    sentences = [
+        sentence.model_copy(deep=True)
+        for sentence in transcript.sentences
+    ]
+    pool = _load_cut_aligned_words(cut_aligned_words_path)
+    reused_spans: dict[int, list[tuple[float, float]]] = {}
+    used_pool: set[int] = set()
+    intersecting: list[int] = []
+    for index, sentence in enumerate(transcript.sentences):
+        if not sentence.words or not _sentence_intersects(sentence, windows):
+            continue
+        intersecting.append(index)
+        window_start = max(
+            0.0,
+            sentence.source_start_sec - ALIGNER_PAD_SEC,
+        )
+        spans = _cut_reuse_spans(sentence, pool, used_pool, window_start)
+        if spans is not None:
+            reused_spans[index] = spans
+
+    def _apply_reused() -> EditedTranscript:
+        for reused_index, spans in reused_spans.items():
+            original = transcript.sentences[reused_index]
+            reused_window_start = max(
+                0.0,
+                original.source_start_sec - ALIGNER_PAD_SEC,
+            )
+            sentences[reused_index] = _aligned_sentence(
+                original,
+                spans,
+                window_start=reused_window_start,
+                window_duration=(
+                    original.source_end_sec
+                    + ALIGNER_PAD_SEC
+                    - reused_window_start
+                ),
+                edited_duration_sec=transcript.edited_duration_sec,
+            )
+        return transcript.model_copy(update={"sentences": sentences})
+
+    if pool and intersecting and len(reused_spans) == len(intersecting):
+        return _apply_reused(), {
+            "applied": True,
+            "aligned_sentences": len(reused_spans),
+            "reused_cut_alignments": len(reused_spans),
+            "reason": "reused_cut_alignments",
+            "device_used": "cut_cache",
+        }
     if model_loader is None and not _dependencies_available():
+        if reused_spans and mode == "auto":
+            return _apply_reused(), {
+                "applied": True,
+                "aligned_sentences": len(reused_spans),
+                "reused_cut_alignments": len(reused_spans),
+                "reason": "reused_cut_alignments",
+                "device_used": "cut_cache",
+            }
         if mode == "ctc":
             raise RuntimeError("aligner_unavailable")
         return transcript, {
             "applied": False,
             "aligned_sentences": 0,
+            "reused_cut_alignments": 0,
             "reason": "optional_dependency_missing",
         }
     aligner = (
@@ -690,12 +857,8 @@ def align_transcript_ranges(
     cache = _load_cache(cache_path)
     cache_dirty = False
 
-    windows = list(ranges) or [(0.0, transcript.edited_duration_sec)]
-    sentences = [
-        sentence.model_copy(deep=True)
-        for sentence in transcript.sentences
-    ]
     aligned = 0
+    reused_applied = 0
     for index, sentence in enumerate(transcript.sentences):
         if not sentence.words or not _sentence_intersects(sentence, windows):
             continue
@@ -706,6 +869,18 @@ def align_transcript_ranges(
         window_end = sentence.source_end_sec + ALIGNER_PAD_SEC
         duration = window_end - window_start
         if duration <= 0:
+            continue
+        reused = reused_spans.get(index)
+        if reused is not None:
+            sentences[index] = _aligned_sentence(
+                sentence,
+                reused,
+                window_start=window_start,
+                window_duration=duration,
+                edited_duration_sec=transcript.edited_duration_sec,
+            )
+            aligned += 1
+            reused_applied += 1
             continue
         key = _cache_key(MODEL_ID, sentence)
         cached = cache.get(key)
@@ -756,6 +931,7 @@ def align_transcript_ranges(
         return transcript, {
             "applied": False,
             "aligned_sentences": 0,
+            "reused_cut_alignments": 0,
             "reason": "no_aligned_sentences",
             "device_used": device_used,
         }
@@ -763,6 +939,7 @@ def align_transcript_ranges(
     return updated, {
         "applied": True,
         "aligned_sentences": aligned,
+        "reused_cut_alignments": reused_applied,
         "reason": "ok",
         "device_used": device_used,
     }

@@ -18,30 +18,31 @@ EMA_ALPHA = 0.25
 MAX_KEYFRAMES = 25
 
 
-def track_speaker_centers(
-    video_path: Path,
-    start_sec: float,
-    end_sec: float,
-    *,
-    sample_fps: float = 2.0,
-) -> list[FaceTrackPoint]:
-    """Detect the largest frontal face per sampled frame (2 fps)."""
-    if end_sec <= start_sec or sample_fps <= 0:
-        return []
-    source = Path(video_path).expanduser()
-    if not source.is_file():
-        return []
+def _load_detector() -> tuple[Any, str] | None:
     cascade_path = os.path.join(
         cv2.data.haarcascades,
         "haarcascade_frontalface_default.xml",
     )
     cascade = cv2.CascadeClassifier(cascade_path)
     if cascade.empty():
-        return []
+        return None
     try:
         ffmpeg = find_ffmpeg()
     except CoreMediaError:
-        return []
+        return None
+    return cascade, ffmpeg
+
+
+def _detect_points_in_range(
+    source: Path,
+    cascade: Any,
+    ffmpeg: str,
+    *,
+    source_start_sec: float,
+    source_end_sec: float,
+    sample_fps: float,
+    edited_start_sec: float,
+) -> list[FaceTrackPoint]:
     points: list[FaceTrackPoint] = []
     with tempfile.TemporaryDirectory(prefix="vf_shorts_faces_") as raw:
         frames_dir = Path(raw)
@@ -51,9 +52,9 @@ def track_speaker_centers(
                     ffmpeg,
                     "-y",
                     "-ss",
-                    f"{max(0.0, start_sec):.6f}",
+                    f"{max(0.0, source_start_sec):.6f}",
                     "-t",
-                    f"{max(0.0, end_sec - start_sec):.6f}",
+                    f"{max(0.0, source_end_sec - source_start_sec):.6f}",
                     "-i",
                     str(source),
                     "-vf",
@@ -90,12 +91,112 @@ def track_speaker_centers(
             )
             points.append(
                 FaceTrackPoint(
-                    time_sec=start_sec + index / sample_fps,
+                    time_sec=edited_start_sec + index / sample_fps,
                     cx=min(1.0, max(0.0, (x + face_w / 2.0) / width)),
                     cy=min(1.0, max(0.0, (y + face_h / 2.0) / height)),
                     detected=True,
                 )
             )
+    return points
+
+
+def track_speaker_centers(
+    video_path: Path,
+    start_sec: float,
+    end_sec: float,
+    *,
+    sample_fps: float = 2.0,
+) -> list[FaceTrackPoint]:
+    """Detect the largest frontal face per sampled frame (2 fps)."""
+    if end_sec <= start_sec or sample_fps <= 0:
+        return []
+    source = Path(video_path).expanduser()
+    if not source.is_file():
+        return []
+    detector = _load_detector()
+    if detector is None:
+        return []
+    cascade, ffmpeg = detector
+    return _detect_points_in_range(
+        source,
+        cascade,
+        ffmpeg,
+        source_start_sec=float(start_sec),
+        source_end_sec=float(end_sec),
+        sample_fps=float(sample_fps),
+        edited_start_sec=float(start_sec),
+    )
+
+
+def _segment_values(
+    segment: Any,
+) -> tuple[float, float, float | None, float] | None:
+    if isinstance(segment, dict):
+        getter = segment.get
+    else:
+        getter = lambda key: getattr(segment, key, None)  # noqa: E731
+    try:
+        start = float(getter("source_start_sec"))
+        end = float(getter("source_end_sec"))
+        raw_edited = getter("edited_start_sec")
+        edited = float(raw_edited) if raw_edited is not None else None
+        raw_duration = getter("duration_sec")
+        duration = (
+            float(raw_duration)
+            if raw_duration is not None
+            else end - start
+        )
+    except (TypeError, ValueError):
+        return None
+    if end <= start or duration <= 0:
+        return None
+    return start, end, edited, duration
+
+
+def track_speaker_centers_from_segments(
+    video_path: Path,
+    source_segments: Sequence[Any],
+    *,
+    sample_fps: float = 2.0,
+) -> list[FaceTrackPoint]:
+    """Track faces over real source segments, in edited (Short) time.
+
+    Each segment (as returned by
+    ``vf_core.envelope.map_edited_window_to_source``) is sampled at its
+    *source* interval and points are remapped to
+    ``[edited_start, edited_start + duration]``, so mode ``2b`` cuts
+    stay frame-synchronized with the sliced Short timeline.
+    """
+    if sample_fps <= 0:
+        return []
+    source = Path(video_path).expanduser()
+    if not source.is_file():
+        return []
+    detector = _load_detector()
+    if detector is None:
+        return []
+    cascade, ffmpeg = detector
+    points: list[FaceTrackPoint] = []
+    edited_cursor = 0.0
+    for segment in source_segments:
+        values = _segment_values(segment)
+        if values is None:
+            continue
+        seg_start, seg_end, seg_edited, seg_duration = values
+        edited_start = edited_cursor if seg_edited is None else seg_edited
+        points.extend(
+            _detect_points_in_range(
+                source,
+                cascade,
+                ffmpeg,
+                source_start_sec=seg_start,
+                source_end_sec=seg_end,
+                sample_fps=float(sample_fps),
+                edited_start_sec=edited_start,
+            )
+        )
+        edited_cursor = edited_start + seg_duration
+    points.sort(key=lambda point: point.time_sec)
     return points
 
 

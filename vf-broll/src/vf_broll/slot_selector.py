@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 
 from vf_core.contracts import EditedSentence, EditedTranscript
 
@@ -262,22 +263,131 @@ def _score(
     return score, terms, signals
 
 
+def _fold(text: str) -> str:
+    normalized = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(
+        character
+        for character in normalized
+        if not unicodedata.combining(character)
+    )
+
+
+_PT_EN_TERMS: dict[str, str] = {
+    "academia": "gym",
+    "agua": "water",
+    "animal": "animal",
+    "arvore": "tree",
+    "aviao": "airplane",
+    "barco": "boat",
+    "bicicleta": "bicycle",
+    "cafe": "coffee",
+    "café": "coffee",
+    "carro": "car",
+    "carros": "cars",
+    "casa": "house",
+    "cachorro": "dog",
+    "celular": "smartphone",
+    "ceu": "sky",
+    "céu": "sky",
+    "chuva": "rain",
+    "cidade": "city",
+    "codigo": "code",
+    "comida": "food",
+    "computador": "computer",
+    "corrida": "running",
+    "crianca": "child",
+    "criança": "child",
+    "dados": "data",
+    "dia": "day",
+    "dinheiro": "money",
+    "drone": "drone",
+    "equipe": "team",
+    "escritorio": "office",
+    "escritório": "office",
+    "esporte": "sport",
+    "estrada": "road",
+    "floresta": "forest",
+    "fogo": "fire",
+    "gato": "cat",
+    "grafico": "chart",
+    "gráfico": "chart",
+    "inteligencia": "intelligence",
+    "internet": "internet",
+    "janela": "window",
+    "livro": "book",
+    "loja": "store",
+    "luz": "light",
+    "mapa": "map",
+    "mar": "sea",
+    "mercado": "market",
+    "mesa": "desk",
+    "montanha": "mountain",
+    "musica": "music",
+    "música": "music",
+    "neve": "snow",
+    "notebook": "laptop",
+    "noite": "night",
+    "oceano": "ocean",
+    "parque": "park",
+    "pessoa": "person",
+    "pessoas": "people",
+    "praia": "beach",
+    "predio": "building",
+    "prédio": "building",
+    "programacao": "programming",
+    "robo": "robot",
+    "robô": "robot",
+    "satelite": "satellite",
+    "servidor": "server",
+    "servidores": "servers",
+    "show": "concert",
+    "software": "software",
+    "tela": "screen",
+    "tecnologia": "technology",
+    "trem": "train",
+    "treino": "training",
+    "viagem": "travel",
+}
+
+_CONCEPT_QUERIES: tuple[tuple[str, str], ...] = (
+    ("centro de dados", "data center server room"),
+    ("sala de servidores", "data center server room"),
+    ("data center", "data center server room"),
+    ("inteligencia artificial", "artificial intelligence technology"),
+    ("equipe", "office laptop team"),
+    ("escritorio", "office laptop team"),
+    ("notebook", "person using laptop office"),
+    ("trabalhando", "office laptop team"),
+)
+
+
 def _queries(terms: list[str], text: str) -> list[str]:
     queries: list[str] = []
-    for size in (2, 3):
-        query = " ".join(terms[:size]).strip()
+    folded_text = _fold(text)
+    for phrase, english in _CONCEPT_QUERIES:
+        if phrase in folded_text and english not in queries:
+            queries.append(english)
+    translated: list[str] = []
+    for term in terms:
+        english_term = _PT_EN_TERMS.get(_fold(term))
+        if english_term and english_term not in translated:
+            translated.append(english_term)
+    for size in (3, 2, 1):
+        if len(translated) >= size:
+            query = " ".join(translated[:size] + ["footage"])
+            if query not in queries:
+                queries.append(query)
+            break
+    if translated and len(queries) < 3:
+        query = " ".join(translated[:2])
         if query and query not in queries:
             queries.append(query)
-    fallbacks = [
-        f"{terms[0]} footage" if terms else "b-roll footage",
-        "stock footage",
-        text.strip(),
-    ]
-    for fallback in fallbacks:
-        if len(queries) >= 2:
-            break
-        if fallback and fallback not in queries:
-            queries.append(fallback)
+    if len(queries) < 2:
+        queries.append("b-roll footage")
+    if len(queries) < 2:
+        queries.append("stock footage")
+    if len(queries) == 1:
+        queries.append("stock footage")
     return queries[:3]
 
 

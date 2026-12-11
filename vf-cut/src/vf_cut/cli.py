@@ -5,15 +5,23 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
-from . import __version__
-from .mcp_server import (
+from vf_core.env import configure_clean_cli
+
+# Suppress third-party import-time warnings (FastMCP/authlib below)
+# before they can reach stderr; main() re-applies the same setup.
+configure_clean_cli()
+
+from . import __version__  # noqa: E402
+from .mcp_server import (  # noqa: E402
     ExportTarget,
     _analyze_impl,
     _export_impl,
     _health_impl,
     _plan_impl,
+    _transcript_impl,
 )
 
 
@@ -22,10 +30,26 @@ def _json(value: object) -> str:
 
 
 def _parse_json(value: str, label: str) -> Any:
+    text = value
+    if value.startswith("@"):
+        path = Path(value[1:])
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(
+                f"file_not_found: {path}"
+            ) from exc
     try:
-        return json.loads(value)
+        return json.loads(text)
     except json.JSONDecodeError as exc:
         raise ValueError(f"{label} must be valid JSON: {exc}") from exc
+
+
+def _parse_json_items(value: str, label: str) -> list[Any]:
+    parsed = _parse_json(value, label)
+    if isinstance(parsed, list):
+        return parsed
+    return [parsed]
 
 
 def _parse_output_names(values: list[str]) -> dict[str, str]:
@@ -45,6 +69,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
     health = subparsers.add_parser("health")
     health.add_argument("--work-dir", default="")
+    health.add_argument(
+        "--probe-aligner",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+
+    transcript = subparsers.add_parser("transcript")
+    transcript.add_argument("work_dir")
+    transcript.add_argument("--offset", type=int, default=0)
+    transcript.add_argument("--limit", type=int, default=40)
+    transcript.add_argument("--include-words", action="store_true")
+    transcript.add_argument("--overlap", type=int, default=None)
 
     analyze = subparsers.add_parser("analyze")
     analyze.add_argument("video_path")
@@ -107,6 +143,35 @@ def _build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--no-inspect-long-gaps", action="store_true")
     plan.add_argument("--verify-audio", action="store_true")
     plan.add_argument("--dry-run", action="store_true")
+    plan.add_argument(
+        "--trim-clips",
+        action="append",
+        default=[],
+        help="ClipTrim JSON object/list or @caminho.json (PT-BR safe).",
+    )
+    plan.add_argument(
+        "--add-trim-clips",
+        action="append",
+        default=[],
+        help="ClipTrim JSON object/list or @caminho.json (PT-BR safe).",
+    )
+    plan.add_argument(
+        "--remove-trim-clip-id",
+        action="append",
+        type=int,
+        default=[],
+    )
+    plan.add_argument(
+        "--discard-ranges",
+        action="append",
+        default=[],
+        help="DiscardRange JSON object/list or @caminho.json.",
+    )
+    plan.add_argument(
+        "--require-full-read",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+    )
 
     export = subparsers.add_parser("export")
     export.add_argument("work_dir")
@@ -134,14 +199,27 @@ def _build_parser() -> argparse.ArgumentParser:
     export.add_argument("--output-name", action="append", default=[])
     export.add_argument("--filename-prefix", default="")
     export.add_argument("--no-auto-suffix", action="store_true")
+    export.add_argument("--cleanup-analysis-wav", action="store_true")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_clean_cli()
     args = _build_parser().parse_args(argv)
     try:
         if args.command == "health":
-            payload = _health_impl(args.work_dir)
+            payload = _health_impl(
+                args.work_dir,
+                probe_aligner=args.probe_aligner,
+            )
+        elif args.command == "transcript":
+            payload = _transcript_impl(
+                args.work_dir,
+                args.offset,
+                args.limit,
+                include_words=args.include_words,
+                overlap=args.overlap,
+            )
         elif args.command == "analyze":
             payload = _analyze_impl(
                 args.video_path,
@@ -172,8 +250,12 @@ def main(argv: list[str] | None = None) -> int:
                 args.auto_drop_retakes,
                 args.dry_run,
                 discard_ranges=[
-                    _parse_json(value, "--discard-range")
-                    for value in args.discard_range
+                    item
+                    for value in [
+                        *args.discard_range,
+                        *args.discard_ranges,
+                    ]
+                    for item in _parse_json_items(value, "--discard-ranges")
                 ],
                 discard_clip_ids=args.discard_clip_id,
                 confirm_keep_clip_ids=args.confirm_keep_clip_id,
@@ -186,7 +268,24 @@ def main(argv: list[str] | None = None) -> int:
                 confirm_verify_clip_ids=args.confirm_verify_clip_id,
                 add_confirm_verify_clip_ids=args.add_confirm_verify_clip_id,
                 inspect_long_gaps=not args.no_inspect_long_gaps,
-                require_full_read=False,
+                require_full_read=args.require_full_read,
+                trim_clips=(
+                    [
+                        item
+                        for value in args.trim_clips
+                        for item in _parse_json_items(value, "--trim-clips")
+                    ]
+                    if args.trim_clips
+                    else None
+                ),
+                add_trim_clips=[
+                    item
+                    for value in args.add_trim_clips
+                    for item in _parse_json_items(
+                        value, "--add-trim-clips"
+                    )
+                ],
+                remove_trim_clip_ids=args.remove_trim_clip_id,
                 verify_audio=args.verify_audio,
             )
         else:
@@ -207,20 +306,26 @@ def main(argv: list[str] | None = None) -> int:
                 output_names=_parse_output_names(args.output_name),
                 filename_prefix=args.filename_prefix,
                 auto_suffix_if_locked=not args.no_auto_suffix,
+                cleanup_analysis_wav=args.cleanup_analysis_wav,
             )
     except Exception as exc:
+        error_code = (
+            "file_not_found"
+            if isinstance(exc, FileNotFoundError)
+            else "cli_error"
+        )
         print(
             _json(
                 {
                     "ok": False,
-                    "error_code": "cli_error",
+                    "error_code": error_code,
                     "error": f"{type(exc).__name__}: {exc}",
                 }
             )
         )
         return 1
     print(_json(payload))
-    return 0 if payload.get("ok", True) else 1
+    return 0 if payload.get("ok") is True else 1
 
 
 if __name__ == "__main__":

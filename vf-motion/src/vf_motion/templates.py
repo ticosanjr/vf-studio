@@ -93,11 +93,40 @@ def _number(value: Any, default: float = 0.0) -> float:
         return default
 
 
-def _document(body: str, script: str) -> str:
+_PORTRAIT_CSS = """
+.stage.portrait .card { max-width: 92%; }
+.stage.portrait .bottom-left { left: 4%; right: 4%; bottom: 6%; }
+.stage.portrait .kpi-value { font-size: 104px; }
+.stage.portrait .chart { left: 4%; right: 4%; top: 5%; width: auto; }
+.stage.portrait .bar-label { width: 30%; }
+.stage.portrait .bar-value { width: 64px; }
+.stage.portrait .lower-third { left: 4%; right: 4%; bottom: 8%; }
+.stage.portrait .news-card { left: 4%; top: 5%; max-width: 92%; }
+.stage.portrait .news-headline { font-size: 40px; }
+.stage.portrait .kinetic { padding: 0 6%; }
+.stage.portrait .kinetic-title { font-size: 68px; }
+.stage.portrait .kinetic-sub { font-size: 28px; }
+.stage.portrait .callout { max-width: 72%; }
+.stage.portrait .callout.top_right { top: 4%; right: 4%; }
+.stage.portrait .callout.top_left { top: 4%; left: 4%; }
+.stage.portrait .callout.bottom_center { bottom: 6%; left: 50%; }
+"""
+
+
+def _document(
+    body: str,
+    script: str,
+    *,
+    width: int = 1920,
+    height: int = 1080,
+) -> str:
+    portrait = height > width
+    stage_class = "stage portrait" if portrait else "stage"
+    extra_css = _PORTRAIT_CSS if portrait else ""
     return (
         "<!doctype html>\n<html><head><meta charset=\"utf-8\">"
-        "<style>" + _BASE_CSS + "</style></head><body>"
-        "<div class=\"stage\">" + body + "</div>"
+        "<style>" + _BASE_CSS + extra_css + "</style></head><body>"
+        f"<div class=\"{stage_class}\">" + body + "</div>"
         "<script>" + _COMMON_JS + script + "</script>"
         "</body></html>"
     )
@@ -300,5 +329,4 @@ def render_template(
         body, script = _callout_box(values)
     else:
         raise ValueError("unknown_motion_template")
-    _ = (width, height)
-    return _document(body, script)
+    return _document(body, script, width=width, height=height)

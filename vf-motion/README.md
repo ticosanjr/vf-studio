@@ -1,4 +1,4 @@
-# vf-motion v1.0
+# vf-motion v1.1.0
 
 Gráficos Web Animation com alfa real, perspectiva 2.5D e Texto Atrás do
 Apresentador, compilados cumulativamente no `.kdenlive` em modo

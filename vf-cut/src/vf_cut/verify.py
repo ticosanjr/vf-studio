@@ -522,6 +522,31 @@ def _numbered_words_for_ids(
     return numbered
 
 
+def _is_isolated_terminal_echo(
+    heard: Sequence[dict[str, object]],
+    tokens: Sequence[str],
+    index: int,
+) -> bool:
+    """True for a lone repeated token right after strong punctuation.
+
+    ``"Acabou. Acabou a reunião"`` heard across a stitch/ASR chunk
+    boundary is a false positive: the previous word ends with ``.!?``
+    and only that single token repeats (neighbours on both sides
+    differ), so no content phrase is actually repeated.
+    """
+    if index <= 0 or index >= len(tokens):
+        return False
+    previous_raw = str(heard[index - 1].get("word", "")).rstrip()
+    if not previous_raw.endswith((".", "!", "?")):
+        return False
+    token = tokens[index]
+    if not token or token != tokens[index - 1]:
+        return False
+    if index + 1 < len(tokens) and tokens[index + 1] == token:
+        return False
+    return not (index >= 2 and tokens[index - 2] == token)
+
+
 def _heard_repetitions(
     heard: Sequence[dict[str, object]],
     mapping: Sequence[dict[str, object]],
@@ -535,6 +560,8 @@ def _heard_repetitions(
     ]
     for index in range(1, len(heard)):
         token = tokens[index]
+        if _is_isolated_terminal_echo(heard, tokens, index):
+            continue
         if (
             token
             and token == tokens[index - 1]
@@ -1109,6 +1136,25 @@ def run_read_only_verify(
         repetitions.append(item)
         if pair:
             existing_pairs.add(pair)
+    confirmed_ids = set(plan.confirm_verify_clip_ids)
+    for item in repetitions:
+        clip_ids = item.get("clip_ids")
+        ids = (
+            [value for value in clip_ids if isinstance(value, int)]
+            if isinstance(clip_ids, list)
+            else []
+        )
+        autocorrection_pending = bool(
+            item.get("autocorrection") is True
+            and item.get("discard_range_suggestion")
+        )
+        item["status"] = (
+            "confirmed"
+            if ids
+            and any(clip_id in confirmed_ids for clip_id in ids)
+            and not autocorrection_pending
+            else "pending"
+        )
     elapsed = time.perf_counter() - started
 
     report_path = work / "verify_report.json"

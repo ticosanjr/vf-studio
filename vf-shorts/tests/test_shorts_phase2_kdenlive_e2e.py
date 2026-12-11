@@ -24,6 +24,7 @@ from vf_core.kdenlive import (
 )
 from vf_core.melt import find_melt
 
+from vf_shorts import face_tracker
 from vf_shorts.pipeline import create_short_project, render_short_kdenlive
 
 WIDTH = 1280
@@ -386,3 +387,232 @@ def test_create_short_validation_errors(tmp_path: Path) -> None:
             start_sec=1.0,
             end_sec=5.0,
         )
+
+
+@pytest.mark.integration
+def test_split_screen_bottom_video_loops_to_fill_short(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    green = _make_video(
+        tmp_path / "green.mp4",
+        color="green",
+        seconds=1.5,
+    )
+    job_path = _job(tmp_path, video)
+
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=0.0,
+        end_sec=4.0,
+        job_state_path=job_path,
+        layout="split_screen",
+        bottom_media_path=str(green),
+        track_face=False,
+        short_name="split_loop",
+        target_width=720,
+        target_height=1280,
+    )
+
+    from vf_core.contracts import read_json_model as _read_model
+
+    sliced = _read_model(Path(result.base_timeline_path), BaseTimeline)
+    bottom_assets = [
+        asset
+        for asset in sliced.assets
+        if asset.path.endswith("green.mp4")
+    ]
+    assert len(bottom_assets) == 1
+    bottom_track = next(
+        track for track in sliced.tracks if track.name == "V2"
+    )
+    assert len(bottom_track.clips) >= 3
+    cursor = 0
+    for clip in bottom_track.clips:
+        assert clip.timeline_in_frame == cursor
+        assert clip.asset_id == bottom_assets[0].asset_id
+        cursor += clip.duration_frames
+    assert cursor == 120
+
+    if find_melt() is None:
+        return
+    rendered = render_short_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "split_loop.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_frame(
+        Path(rendered.output_path),
+        3.5,
+        width=720,
+        height=1280,
+        tmp_path=tmp_path,
+    )
+    bottom_pixel = frame[1100, 360].astype(int)
+    assert bottom_pixel[1] > bottom_pixel[0] + 20
+    assert bottom_pixel[1] > bottom_pixel[2] + 20
+
+
+def test_split_screen_rejects_too_short_bottom_video(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    tiny = _make_video(
+        tmp_path / "tiny.mp4",
+        color="green",
+        seconds=0.15,
+    )
+    job_path = _job(tmp_path, video)
+
+    with pytest.raises(
+        ValueError, match="short_bottom_media_too_short"
+    ):
+        create_short_project(
+            output_dir=tmp_path / "shorts out",
+            start_sec=0.0,
+            end_sec=4.0,
+            job_state_path=job_path,
+            layout="split_screen",
+            bottom_media_path=str(tiny),
+            track_face=True,
+            short_name="split_tiny",
+            target_width=720,
+            target_height=1280,
+        )
+
+
+class _BrightnessCascade:
+    def empty(self) -> bool:
+        return False
+
+    def detectMultiScale(self, gray, **_kwargs):
+        if float(gray.mean()) > 128:
+            return [(10, 10, 80, 80)]
+        return []
+
+
+def test_pipeline_face_tracking_uses_source_segments_2b(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ffmpeg = find_ffmpeg()
+    video = tmp_path / "bw.mp4"
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=black:s={WIDTH}x{HEIGHT}:d=4:r={FPS}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c=white:s={WIDTH}x{HEIGHT}:d=4:r={FPS}",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            str(video),
+        ],
+        timeout=120.0,
+        stage="shorts_2b_video",
+    )
+    # Edited timeline shows white source [4,8] first, then black [0,4]:
+    # sampling edited-as-source would invert both windows below.
+    clips = [
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=0,
+            source_in_frame=120,
+            duration_frames=120,
+            av_group_key="cut-white",
+        ),
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=120,
+            source_in_frame=0,
+            duration_frames=120,
+            av_group_key="cut-black",
+        ),
+    ]
+    work = tmp_path / "job2b"
+    work.mkdir(parents=True, exist_ok=True)
+    base = BaseTimeline(
+        source_video=str(video.resolve()),
+        edited_duration_sec=8.0,
+        profile=KdenliveProfile(
+            width=WIDTH,
+            height=HEIGHT,
+            fps_num=FPS,
+            fps_den=1,
+        ),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(video.resolve()),
+                kind="video",
+                duration_frames=240,
+                width=WIDTH,
+                height=HEIGHT,
+                fps_num=FPS,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=clips),
+            KdenliveTrackSpec(name="V1", kind="video", clips=clips),
+        ],
+    )
+    base_path = work / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    transcript_path = work / "edited_transcript.json"
+    write_json_atomic(transcript_path, _transcript(video))
+    job = JobState(
+        job_id="shorts-2b",
+        project_dir=str(work),
+        source_video=str(video.resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_path.resolve()),
+        completed_stages=["cut"],
+        manifests={},
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+    monkeypatch.setattr(
+        face_tracker.cv2,
+        "CascadeClassifier",
+        lambda _path: _BrightnessCascade(),
+    )
+
+    white_first = create_short_project(
+        output_dir=tmp_path / "out2b",
+        start_sec=0.0,
+        end_sec=4.0,
+        job_state_path=job_path,
+        layout="full_face",
+        track_face=True,
+        short_name="white_first",
+        target_width=720,
+        target_height=1280,
+    )
+    assert white_first.face_points > 0
+
+    black_second = create_short_project(
+        output_dir=tmp_path / "out2b",
+        start_sec=4.0,
+        end_sec=8.0,
+        job_state_path=job_path,
+        layout="full_face",
+        track_face=True,
+        short_name="black_second",
+        target_width=720,
+        target_height=1280,
+    )
+    assert black_second.face_points == 0

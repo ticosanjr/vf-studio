@@ -419,7 +419,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-audio-mcp.exe",
         "taskkill /f /im vf-shorts-mcp.exe",
         "taskkill /f /im vf-motion-mcp.exe",
-        "vf-studio v2.0.0",
+        "vf-studio v2.1.0",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -439,16 +439,16 @@ def test_unified_bats_and_wrappers_contract() -> None:
     assert "pause" in prepared
     assert "--profile" in preparer
     assert "PROFILE" in preparer
-    assert "vf-studio v2.0.0" in preparer
+    assert "vf-studio v2.1.0" in preparer
 
     for package, version, root_bat, root_prepare in (
         ("vf-core", "v1.0.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-cut", "v4.4.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-captions", "v1.0.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-broll", "v1.0.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-audio", "v1.0.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-shorts", "v1.0.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-motion", "v1.0.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-captions", "v1.2.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-broll", "v1.2.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-audio", "v1.2.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-shorts", "v1.1.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-motion", "v1.1.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
     ):
         install_wrapper = (
             REPO_ROOT / package / f"instalar_{package.replace('-', '_')}.bat"
@@ -464,7 +464,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
-    assert "vf-studio v2.0.0" in preparer
+    assert "vf-studio v2.1.0" in preparer
 
 
 def test_register_recipes_preserve_custom_agents_and_commands(
@@ -543,7 +543,15 @@ def test_recipe_covers_every_registered_mcp() -> None:
     assert "density_sec=45.0" in recipe_text
     assert "pair_video_and_image=True" in recipe_text
     assert "1 vídeo e 1 imagem para cada 45 segundos" in recipe_text
-    assert "_completo.kdenlive" in recipe_text
+    assert "<stem>_final.kdenlive" in recipe_text
+    assert "_final.kdenlive" in recipe_text
+    assert "validate-project" in recipe_text
+    assert "CREDITS.md" in recipe_text
+    assert "allow_vocals=False" in recipe_text
+    assert "cut_health(probe_aligner=True)" in recipe_text
+    assert "export_blocked == false" in recipe_text
+    assert "smart_max_moments=0" in recipe_text
+    assert "stages/" in recipe_text
     assert "short_01" in recipe_text
     assert "short_02" in recipe_text
     assert "short_03" in recipe_text
@@ -614,3 +622,85 @@ def test_register_mcps_profiles(
             profile="invalido",
         )
     assert not (bad_target / "opencode.json").exists()
+
+
+def test_register_mcps_with_versioned_vf_cut_bundle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    workspace = _fake_workspace(tmp_path / "versioned-case")
+    versioned = workspace / "vf-cut-4.4.1"
+    shutil.move(str(workspace / "vf-cut"), str(versioned))
+    (versioned / "pyproject.toml").write_text(
+        '[project]\nname = "vf-cut"\nversion = "4.4.1"\n',
+        encoding="utf-8",
+    )
+    resolved = vf_studio_setup._resolve_package_dir(
+        workspace,
+        "vf-cut",
+    )
+    assert resolved == versioned
+
+    target = tmp_path / "versioned-case" / "project"
+    target.mkdir()
+    summary = vf_studio_setup.register_mcps(
+        target,
+        root=workspace,
+        create=True,
+    )
+    assert summary["ok"] is True
+    assert "vf-cut" in summary["mcps"]
+    payload = json.loads(
+        (target / "opencode.json").read_text(encoding="utf-8-sig")
+    )
+    assert "vf-cut" in payload["mcp"]
+    assert str(versioned) in payload["mcp"]["vf-cut"]["command"]
+    guide_copy = target / "MCP_GUIDES" / "vf-cut-AGENTS.md"
+    assert guide_copy.is_file()
+    assert "# vf-cut guide" in guide_copy.read_text(encoding="utf-8")
+
+    newest = workspace / "vf-cut-4.5.0"
+    newest.mkdir()
+    (newest / "pyproject.toml").write_text(
+        '[project]\nname = "vf-cut"\nversion = "4.5.0"\n',
+        encoding="utf-8",
+    )
+    (newest / "AGENTS.md").write_text(
+        "# vf-cut guide 4.5.0\n",
+        encoding="utf-8",
+    )
+    assert vf_studio_setup._resolve_package_dir(
+        workspace,
+        "vf-cut",
+    ) == newest
+    second_target = tmp_path / "versioned-case" / "project2"
+    second_target.mkdir()
+    second = vf_studio_setup.register_mcps(
+        second_target,
+        root=workspace,
+        create=True,
+    )
+    assert second["ok"] is True
+    second_payload = json.loads(
+        (second_target / "opencode.json").read_text(
+            encoding="utf-8-sig"
+        )
+    )
+    assert str(newest) in second_payload["mcp"]["vf-cut"]["command"]
+    assert "4.5.0" in (
+        second_target / "MCP_GUIDES" / "vf-cut-AGENTS.md"
+    ).read_text(encoding="utf-8")
+
+    with pytest.raises(
+        vf_studio_setup.SetupError,
+        match="package_dir_missing: vf-inexistente",
+    ):
+        vf_studio_setup._resolve_package_dir(
+            workspace,
+            "vf-inexistente",
+        )

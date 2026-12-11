@@ -19,6 +19,7 @@ from vf_core.contracts import (
     JobState,
     read_json_model,
 )
+from vf_core.env import configure_clean_cli
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
@@ -268,7 +269,7 @@ def captions_generate_impl(
         "ranges",
     ] = "",
     first_seconds: float = 30.0,
-    smart_max_moments: int = 8,
+    smart_max_moments: int = 0,
     smart_max_coverage: float = 0.28,
     smart_hook_window_sec: float = 30.0,
     smart_hook_preset: str = "",
@@ -284,6 +285,7 @@ def captions_generate_impl(
     glossary: list[str] | None = None,
     allow_fallback_asr: bool = True,
     project_name: str = "",
+    text_corrections: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Generate a Kdenlive-first caption project without intermediate MP4."""
     result = generate_captions_project(
@@ -315,6 +317,7 @@ def captions_generate_impl(
         glossary=glossary or (),
         allow_fallback_asr=allow_fallback_asr,
         project_name=project_name,
+        text_corrections=text_corrections,
     )
     return {"ok": True, **result.model_dump()}
 
@@ -335,7 +338,7 @@ def captions_generate(
         "ranges",
     ] = "",
     first_seconds: float = 30.0,
-    smart_max_moments: int = 8,
+    smart_max_moments: int = 0,
     smart_max_coverage: float = 0.28,
     smart_hook_window_sec: float = 30.0,
     smart_hook_preset: str = "",
@@ -351,6 +354,7 @@ def captions_generate(
     glossary: list[str] | None = None,
     allow_fallback_asr: bool = True,
     project_name: str = "",
+    text_corrections: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Generate a Kdenlive-first caption project without intermediate MP4."""
     return captions_generate_impl(
@@ -378,6 +382,7 @@ def captions_generate(
         glossary=glossary,
         allow_fallback_asr=allow_fallback_asr,
         project_name=project_name,
+        text_corrections=text_corrections,
     )
 
 
@@ -387,7 +392,7 @@ def captions_suggest_smart_impl(
     video_path: str = "",
     transcript_path: str = "",
     hook_window_sec: float = 30.0,
-    max_moments: int = 8,
+    max_moments: int = 0,
     max_coverage_ratio: float = 0.28,
     min_gap_sec: float = 18.0,
     hook_preset: str = "opus_punch",
@@ -441,7 +446,7 @@ def captions_suggest_smart(
     video_path: str = "",
     transcript_path: str = "",
     hook_window_sec: float = 30.0,
-    max_moments: int = 8,
+    max_moments: int = 0,
     max_coverage_ratio: float = 0.28,
     min_gap_sec: float = 18.0,
     hook_preset: str = "opus_punch",
@@ -499,6 +504,7 @@ def captions_render(
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_clean_cli()
     parser = argparse.ArgumentParser(prog="vf-captions-mcp")
     parser.add_argument(
         "--check",
