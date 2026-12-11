@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 from collections.abc import Sequence
 
 from vf_core.contracts import EditedSentence, EditedTranscript
+from vf_core.transcript import fold_text
 
 from .models import CaptionRange, SmartCaptionMoment
 from .presets import ELEGANT_PRESETS, PRESETS
@@ -102,13 +102,7 @@ _DEFAULT_EXCLUDE_TERMS = ("porra", "caralho")
 
 
 def _fold_token(token: str) -> str:
-    folded = unicodedata.normalize("NFKD", token.casefold())
-    folded = "".join(
-        character
-        for character in folded
-        if not unicodedata.combining(character)
-    )
-    return folded.strip(".,;:!?()[]{}\"'…")
+    return fold_text(token).strip(".,;:!?()[]{}\"'…")
 
 
 def _ends_with_dangling_token(text: str) -> bool:

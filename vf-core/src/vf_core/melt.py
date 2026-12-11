@@ -6,10 +6,11 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -77,14 +78,15 @@ def _run_melt(
     env: dict[str, str] | None = None,
 ) -> None:
     preview = _command_preview(argv)
+    stderr_file = tempfile.NamedTemporaryFile(
+        mode="wb", delete=False, suffix=".stderr.log"
+    )
+    stderr_path = Path(stderr_file.name)
     popen_kwargs: dict[str, object] = {
         "cwd": str(cwd),
         "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
+        "stdout": subprocess.DEVNULL,
+        "stderr": stderr_file,
     }
     if env is not None:
         popen_kwargs["env"] = env
@@ -95,62 +97,67 @@ def _run_melt(
         )
     else:
         popen_kwargs["start_new_session"] = True
+    process: subprocess.Popen[bytes] | None = None
+    timed_out = False
     try:
-        process = subprocess.Popen(
-            argv,
-            **popen_kwargs,  # type: ignore[arg-type]
-        )
-    except OSError as exc:
-        raise CoreMediaError(
-            f"could not start melt: {exc}",
-            code="melt_start_failed",
-            command=preview,
-        ) from exc
-    deadline = time.monotonic() + timeout
-    stderr = ""
-    try:
+        try:
+            process = subprocess.Popen(
+                argv,
+                **popen_kwargs,  # type: ignore[arg-type]
+            )
+        except OSError as exc:
+            raise CoreMediaError(
+                f"could not start melt: {exc}",
+                code="melt_start_failed",
+                command=preview,
+            ) from exc
+        deadline = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                timed_out = True
                 _kill_process_tree(process)
-                try:
-                    _, stderr = process.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass
-                raise CoreMediaError(
-                    f"melt timed out after {timeout:.1f}s",
-                    code="melt_timeout",
-                    command=preview,
-                    stderr_tail=_stderr_tail(stderr),
-                )
+                break
             try:
-                _, stderr = process.communicate(
-                    timeout=min(0.25, remaining)
-                )
+                process.wait(timeout=min(0.25, remaining))
                 break
             except subprocess.TimeoutExpired:
                 continue
     finally:
-        if process.poll() is None:
+        if process is not None and process.poll() is None:
             _kill_process_tree(process)
+        try:
+            stderr_file.close()
+        except Exception:
+            pass
+    stderr_text = ""
+    try:
+        if stderr_path.is_file():
+            stderr_text = stderr_path.read_text(
+                encoding="utf-8", errors="replace"
+            )
+    finally:
+        stderr_path.unlink(missing_ok=True)
+    if timed_out:
+        raise CoreMediaError(
+            f"melt timed out after {timeout:.1f}s",
+            code="melt_timeout",
+            command=preview,
+            stderr_tail=_stderr_tail(stderr_text),
+        )
+    assert process is not None
     if process.returncode != 0:
         raise CoreMediaError(
             f"melt failed (exit {process.returncode}): {preview}"
-            + (f"\n{_stderr_tail(stderr)}" if stderr else ""),
+            + (f"\n{_stderr_tail(stderr_text)}" if stderr_text else ""),
             code="melt_failed",
             command=preview,
-            stderr_tail=_stderr_tail(stderr),
+            stderr_tail=_stderr_tail(stderr_text),
         )
 
 
-def _profile_fps(project_path: Path) -> tuple[int, int]:
-    try:
-        profile = ET.parse(project_path).getroot().find("profile")
-    except (ET.ParseError, OSError) as exc:
-        raise CoreMediaError(
-            f"could not read Kdenlive profile: {exc}",
-            code="invalid_kdenlive_file",
-        ) from exc
+def _fps_from_root(root: Any) -> tuple[int, int]:
+    profile = root.find("profile")
     if profile is None:
         raise CoreMediaError(
             "Kdenlive profile missing",
@@ -170,6 +177,17 @@ def _profile_fps(project_path: Path) -> tuple[int, int]:
             code="invalid_kdenlive_file",
         )
     return fps_num, fps_den
+
+
+def _profile_fps(project_path: Path) -> tuple[int, int]:
+    try:
+        root = ET.parse(project_path).getroot()
+    except (ET.ParseError, OSError) as exc:
+        raise CoreMediaError(
+            f"could not read Kdenlive profile: {exc}",
+            code="invalid_kdenlive_file",
+        ) from exc
+    return _fps_from_root(root)
 
 
 def _codec_properties(
@@ -201,7 +219,16 @@ def render_kdenlive_mp4(
 ) -> MeltRenderResult:
     """Render a validated Kdenlive project to MP4 through melt."""
     project = Path(project_path).resolve()
-    validation = validate_kdenlive_file(project)
+    try:
+        parsed_root = ET.parse(project).getroot()
+    except (ET.ParseError, OSError) as exc:
+        raise CoreMediaError(
+            f"could not read Kdenlive project: {exc}",
+            code="invalid_kdenlive_file",
+        ) from exc
+    validation = validate_kdenlive_file(
+        project, parsed_root=parsed_root
+    )
     if not validation["ok"]:
         raise CoreMediaError(
             "invalid Kdenlive project",
@@ -215,7 +242,7 @@ def render_kdenlive_mp4(
         )
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
-    fps_num, fps_den = _profile_fps(project)
+    fps_num, fps_den = _fps_from_root(parsed_root)
     total_frames = int(validation["total_frames"])
     expected_duration = (
         total_frames * fps_den / fps_num if total_frames > 0 else 0.0

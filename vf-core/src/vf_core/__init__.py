@@ -37,7 +37,7 @@ from .themes import (
     list_brand_themes,
     load_brand_theme,
 )
-from .transcript import resolve_transcript
+from .transcript import fold_text, resolve_transcript
 from .validator import validate_final_project
 from .workspace import (
     SearchCache,
@@ -48,6 +48,7 @@ from .workspace import (
 
 __all__ = [
     "__version__",
+    "fold_text",
     "write_text_atomic",
     "register_mcp_package",
     "mcp_setup_cli",

@@ -112,9 +112,9 @@ def normalize_loudness_2pass(
             code="loudnorm_failed",
         )
     temporary = output.with_name(
-        f".{output.stem}.{uuid4().hex[:8]}.tmp{output.suffix}"
+        f".{output.stem}.{uuid4().hex}.tmp{output.suffix}"
     )
-    cleaned: list[Path] = []
+    cleaned: list[Path] = [temporary]
     try:
         ffmpeg = find_ffmpeg()
         graph = (
@@ -143,15 +143,15 @@ def normalize_loudness_2pass(
             timeout=180.0,
             stage="loudness_pass1",
         )
-        cleaned.append(temporary)
         measured, _ = measure_loudness(temporary)
         applied_gain = 0.0
         correction = target_lufs - measured
         if abs(correction) > 0.6:
             corrected = output.with_name(
-                f".{output.stem}.{uuid4().hex[:8]}.corrected"
+                f".{output.stem}.{uuid4().hex}.corrected"
                 f"{output.suffix}"
             )
+            cleaned.append(corrected)
             run_ffmpeg_safe(
                 [
                     ffmpeg,
@@ -170,7 +170,6 @@ def normalize_loudness_2pass(
                 timeout=180.0,
                 stage="loudness_correction",
             )
-            cleaned.append(corrected)
             temporary.unlink(missing_ok=True)
             temporary = corrected
             applied_gain = correction
@@ -194,6 +193,8 @@ def read_wav_mono_float32(
         sample_width = handle.getsampwidth()
         frame_rate = handle.getframerate()
         raw = handle.readframes(handle.getnframes())
+    if handle.getnframes() == 0:
+        return np.empty(0, dtype=np.float32), frame_rate
     if channels <= 0:
         return np.empty(0, dtype=np.float32), frame_rate
     if sample_width == 2:

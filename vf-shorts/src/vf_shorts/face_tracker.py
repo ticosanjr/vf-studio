@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -41,13 +42,33 @@ _CASCADE_FILES = {
 }
 
 
+@lru_cache(maxsize=8)
+def _load_cascade_cached(filename: str, classifier: Any) -> Any:
+    try:
+        cascade = classifier(
+            os.path.join(cv2.data.haarcascades, filename)
+        )
+    except Exception:  # noqa: BLE001 - missing XML caches as None
+        return None
+    try:
+        if cascade.empty():
+            return None
+    except Exception:  # noqa: BLE001 - fakes without empty()
+        return None
+    return cascade
+
+
+def _load_cascade(filename: str) -> Any | None:
+    """Cached Haar cascade (one instance per file/classifier)."""
+    return _load_cascade_cached(filename, cv2.CascadeClassifier)
+
+
+_load_cascade.cache_clear = _load_cascade_cached.cache_clear  # type: ignore[attr-defined]
+
+
 def _load_detector() -> tuple[Any, str] | None:
-    cascade_path = os.path.join(
-        cv2.data.haarcascades,
-        "haarcascade_frontalface_default.xml",
-    )
-    cascade = cv2.CascadeClassifier(cascade_path)
-    if cascade.empty():
+    cascade = _load_cascade("haarcascade_frontalface_default.xml")
+    if cascade is None:
         return None
     try:
         ffmpeg = find_ffmpeg()
@@ -61,12 +82,10 @@ def _load_detectors() -> tuple[dict[str, Any], str] | None:
         ffmpeg = find_ffmpeg()
     except CoreMediaError:
         return None
-    detectors: dict[str, Any] = {}
-    for stage, filename in _CASCADE_FILES.items():
-        cascade = cv2.CascadeClassifier(
-            os.path.join(cv2.data.haarcascades, filename)
-        )
-        detectors[stage] = None if cascade.empty() else cascade
+    detectors = {
+        stage: _load_cascade(filename)
+        for stage, filename in _CASCADE_FILES.items()
+    }
     return detectors, ffmpeg
 
 
@@ -246,53 +265,57 @@ def _extract_frames_fallback(
     sample_fps: float,
     expected_frames: int,
 ) -> list[tuple[int, Any]]:
-    """Per-timestamp raw BGR frames when batch extraction fails."""
+    """Extract a whole segment of raw BGR frames in one spawn."""
     frames: list[tuple[int, Any]] = []
     try:
         probe = probe_media(source)
     except CoreMediaError:
         return frames
     orig_w, orig_h = int(probe.width), int(probe.height)
-    if orig_w <= 0 or orig_h <= 0:
+    if orig_w <= 0 or orig_h <= 0 or sample_fps <= 0:
         return frames
+    if expected_frames < 1:
+        expected_frames = 1
     scaled_w = 960
     scaled_h = max(2, int(round(orig_h * scaled_w / orig_w / 2)) * 2)
-    expected_len = scaled_w * scaled_h * 3
-    for index in range(expected_frames):
-        moment = source_start_sec + index / sample_fps
-        try:
-            completed = subprocess.run(
-                [
-                    ffmpeg,
-                    "-y",
-                    "-ss",
-                    f"{max(0.0, moment):.6f}",
-                    "-i",
-                    str(source),
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    "scale=960:-2",
-                    "-f",
-                    "rawvideo",
-                    "-pix_fmt",
-                    "bgr24",
-                    "-",
-                ],
-                capture_output=True,
-                timeout=60,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if completed.returncode != 0:
-            continue
-        raw = completed.stdout or b""
-        if len(raw) < expected_len:
-            continue
+    frame_bytes = scaled_w * scaled_h * 3
+    duration_sec = expected_frames / float(sample_fps)
+    command = [
+        ffmpeg,
+        "-nostdin",
+        "-y",
+        "-ss",
+        f"{max(0.0, source_start_sec):.6f}",
+        "-t",
+        f"{duration_sec:.6f}",
+        "-i",
+        str(source),
+        "-vf",
+        f"fps={sample_fps},scale=960:-2",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgr24",
+        "-",
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            timeout=600,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return frames
+    if completed.returncode != 0:
+        return frames
+    raw = completed.stdout or b""
+    count = min(expected_frames, len(raw) // frame_bytes)
+    for index in range(count):
+        chunk = raw[index * frame_bytes : (index + 1) * frame_bytes]
         image = np.frombuffer(
-            raw[:expected_len], dtype=np.uint8
-        ).reshape(scaled_h, scaled_w, 3)
+            chunk, dtype=np.uint8
+        ).reshape(scaled_h, scaled_w, 3).copy()
         frames.append((index, image))
     return frames
 

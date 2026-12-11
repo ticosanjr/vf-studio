@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -49,8 +50,13 @@ class SearchCache:
         self.ttl_sec = float(ttl_sec)
         self._snapshot_key: tuple[int, int] | None = None
         self._snapshot: dict[str, Any] = {}
+        self._lock = threading.Lock()
 
     def _load(self) -> dict[str, Any]:
+        with self._lock:
+            return self._load_locked()
+
+    def _load_locked(self) -> dict[str, Any]:
         try:
             stat = self.cache_path.stat()
         except OSError:
@@ -77,7 +83,15 @@ class SearchCache:
         namespace: str,
         key: str,
     ) -> list[dict[str, Any]] | None:
-        entries = self._load().get("entries")
+        with self._lock:
+            return self._get_locked(namespace, key)
+
+    def _get_locked(
+        self,
+        namespace: str,
+        key: str,
+    ) -> list[dict[str, Any]] | None:
+        entries = self._load_locked().get("entries")
         if not isinstance(entries, dict):
             return None
         entry = entries.get(f"{namespace}:{key}")
@@ -100,7 +114,16 @@ class SearchCache:
         key: str,
         items: list[dict[str, Any]],
     ) -> None:
-        payload = self._load()
+        with self._lock:
+            self._set_locked(namespace, key, items)
+
+    def _set_locked(
+        self,
+        namespace: str,
+        key: str,
+        items: list[dict[str, Any]],
+    ) -> None:
+        payload = self._load_locked()
         entries = payload.get("entries")
         if not isinstance(entries, dict):
             entries = {}
@@ -297,10 +320,10 @@ def clean_project_cache(
             payload = json.loads(
                 manifest_path.read_text(encoding="utf-8-sig")
             )
-        except (OSError, ValueError, json.JSONDecodeError):
-            continue
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("invalid_manifest_json") from exc
         if not isinstance(payload, dict):
-            continue
+            raise ValueError("invalid_manifest_json")
 
         def add_reference(raw: object) -> None:
             if not isinstance(raw, str) or not raw:

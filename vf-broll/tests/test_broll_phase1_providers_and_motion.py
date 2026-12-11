@@ -1663,3 +1663,76 @@ def test_search_broll_batch_one_client_and_fullhd(
             f"full-{entry['query']}.png"
         )
         assert Path(candidate.local_path).is_file()
+
+
+def test_search_broll_batch_dedup_and_single_catalog_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vf_broll.providers as providers_module
+    from vf_broll.providers import search_broll_batch
+
+    monkeypatch.setenv("PIXABAY_API_KEY", "test-key")
+    image_bytes = _png_bytes(1280, 720)
+    api_queries: list[str] = []
+    persist_calls = {"count": 0}
+    original_persist = providers_module._persist_catalog
+
+    def counting_persist(output_dir, candidates):
+        persist_calls["count"] += 1
+        return original_persist(output_dir, candidates)
+
+    monkeypatch.setattr(
+        providers_module, "_persist_catalog", counting_persist
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://pixabay.com/api/"):
+            query = request.url.params.get("q", "")
+            api_queries.append(query)
+            return httpx.Response(
+                200,
+                json={
+                    "hits": [
+                        {
+                            "id": 9,
+                            "tags": f"{query} scene",
+                            "user": "Ada",
+                            "pageURL": "https://pixabay.test/p/9",
+                            "fullHDURL": "https://cdn.test/full.png",
+                            "imageWidth": 1280,
+                            "imageHeight": 720,
+                        }
+                    ]
+                },
+            )
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=image_bytes)
+        return httpx.Response(404)
+
+    results, _warnings = search_broll_batch(
+        ["alpha scene", "ALPHA  scene", "beta scene"],
+        tmp_path / "out",
+        kind="image",
+        limit=1,
+        providers=["pixabay"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+    )
+    assert len(results) == 3
+    assert [entry["query"] for entry in results] == [
+        "alpha scene",
+        "ALPHA  scene",
+        "beta scene",
+    ]
+    assert all(len(entry["items"]) == 1 for entry in results)
+    assert results[0]["items"] == results[1]["items"]
+    assert sorted(set(api_queries)) == ["alpha scene", "beta scene"]
+    assert persist_calls["count"] == 1
+    catalog = json.loads(
+        (tmp_path / "out" / "broll_catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert catalog

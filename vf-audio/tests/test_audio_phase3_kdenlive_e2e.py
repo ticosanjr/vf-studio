@@ -915,3 +915,42 @@ def test_apply_music_license_from_catalog_never_downgraded(
     assert by_id["bed_one"].source_url == "https://example.test/bed1"
     assert by_id["bed_two"].license == "CC-BY"
     assert by_id["bed_two"].license != "local_curated"
+
+
+def test_apply_sfx_dedup_prepares_reused_sound_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vf_audio.pipeline as audio_pipeline
+
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    tone = _make_tone_wav(tmp_path / "whoosh.wav", seconds=1.5, freq=880)
+    job_path, _ass = _job(tmp_path, video, with_layers=False)
+    original_prepare = audio_pipeline.prepare_audio_wav
+    prepare_calls = {"count": 0}
+
+    def counting_prepare(*args, **kwargs):
+        prepare_calls["count"] += 1
+        return original_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(
+        audio_pipeline, "prepare_audio_wav", counting_prepare
+    )
+    result = apply_audio_project(
+        output_dir=tmp_path / "sfx dedup out",
+        job_state_path=job_path,
+        sfx=[
+            {
+                "asset_id": f"s{index}",
+                "local_path": str(tone),
+                "at_sec": at_sec,
+            }
+            for index, at_sec in enumerate((0.5, 2.0, 3.5))
+        ],
+        normalize_dialogue=False,
+    )
+    assert prepare_calls["count"] == 1
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    paths = [asset.path for asset in manifest.assets if asset.kind == "sfx"]
+    assert len(paths) == 3
+    assert len(set(paths)) == 1

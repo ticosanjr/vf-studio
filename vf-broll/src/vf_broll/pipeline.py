@@ -518,6 +518,31 @@ def _background_asset_entry(
     )
 
 
+def _probe_cached(
+    path: Path,
+    cache: dict[str, Any] | None,
+    lock: threading.Lock | None,
+) -> Any:
+    """``probe_media`` memoized by resolved path for one apply call."""
+    if cache is None:
+        return probe_media(path)
+    key = str(Path(path).resolve())
+    if lock is not None:
+        with lock:
+            hit = cache.get(key)
+    else:
+        hit = cache.get(key)
+    if hit is not None:
+        return hit
+    probed = probe_media(path)
+    if lock is not None:
+        with lock:
+            cache[key] = probed
+    else:
+        cache[key] = probed
+    return probed
+
+
 def _asset_from_placement(
     placement: BrollPlacement,
     local: Path,
@@ -527,6 +552,8 @@ def _asset_from_placement(
     prepared_dir: Path,
     fit_mode: str,
     background_path: Path | None = None,
+    probe_cache: dict[str, Any] | None = None,
+    probe_lock: threading.Lock | None = None,
 ) -> tuple[AssetEntry, AssetEntry | None]:
     duration_frames = max(
         1,
@@ -612,7 +639,7 @@ def _asset_from_placement(
         asset_path = prepared
         kind: Literal["image", "video"] = "image"
     else:
-        probe = probe_media(local)
+        probe = _probe_cached(local, probe_cache, probe_lock)
         if not probe.has_video:
             raise ValueError("invalid_broll_video")
         if probe.duration_sec < 0.2:
@@ -665,7 +692,9 @@ def _asset_from_placement(
                 probe=probe,
                 profile=profile,
             )
-        prepared_probe = probe_media(prepared)
+        prepared_probe = _probe_cached(
+            prepared, probe_cache, probe_lock
+        )
         meta.update(
             {
                 "source_in_frame": 0,
@@ -731,6 +760,8 @@ def _prepare_single_placement(
     output: Path,
     cancel_event: threading.Event,
     progress: TaskProgress,
+    probe_cache: dict[str, Any] | None = None,
+    probe_lock: threading.Lock | None = None,
 ) -> tuple[AssetEntry, AssetEntry | None, str | None]:
     """Prepare one placement in isolation (safe for worker threads).
 
@@ -754,6 +785,8 @@ def _prepare_single_placement(
         default_fit_mode,
         local,
         profile,
+        probe_cache=probe_cache,
+        probe_lock=probe_lock,
     )
     bg_path = (
         _resolve_background_path(
@@ -772,6 +805,8 @@ def _prepare_single_placement(
         prepared_dir=prepared_dir,
         fit_mode=fit_mode,
         background_path=bg_path,
+        probe_cache=probe_cache,
+        probe_lock=probe_lock,
     )
     progress.update(
         index + 1,
@@ -968,6 +1003,8 @@ def _resolve_fit_mode(
     default_fit_mode: str,
     local: Path,
     profile: KdenliveProfile,
+    probe_cache: dict[str, Any] | None = None,
+    probe_lock: threading.Lock | None = None,
 ) -> str:
     mode = placement.fit_mode
     if mode == "auto" and default_fit_mode != "auto":
@@ -978,7 +1015,7 @@ def _resolve_fit_mode(
         if placement.kind == "image":
             src_w, src_h = _image_size(local)
         else:
-            probed = probe_media(local)
+            probed = _probe_cached(local, probe_cache, probe_lock)
             src_w, src_h = int(probed.width), int(probed.height)
     except (CoreMediaError, OSError, ValueError):
         return "cover"
@@ -1172,6 +1209,9 @@ def apply_broll_project(
         int, tuple[AssetEntry, AssetEntry | None, str | None]
     ] = {}
 
+    probe_cache: dict[str, Any] = {}
+    probe_lock = threading.Lock()
+
     def _run_one(
         task_index: int,
         placement: BrollPlacement,
@@ -1190,6 +1230,8 @@ def apply_broll_project(
             output=output,
             cancel_event=cancel_event,
             progress=progress,
+            probe_cache=probe_cache,
+            probe_lock=probe_lock,
         )
 
     if len(tasks) <= 1:

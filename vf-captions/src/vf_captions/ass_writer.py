@@ -62,6 +62,24 @@ def _line_groups(
     return [groups[index] for index in sorted(groups)]
 
 
+def _quantize_events(
+    events: list[tuple[float, float, str, str]],
+) -> list[tuple[float, float, str, str]]:
+    """Snap event edges to whole centiseconds, strictly monotonic.
+
+    Guarantees ``start_cs >= prev_end_cs`` and
+    ``end_cs >= start_cs + 1`` for every consecutive pair, so no
+    zero-length or overlapping Dialogue survives float rounding.
+    """
+    quantized: list[tuple[float, float, str, str]] = []
+    prev_end_cs = 0
+    for start, end, style, text in events:
+        start_cs = max(int(round(start * 100)), prev_end_cs)
+        end_cs = max(int(round(end * 100)), start_cs + 1)
+        quantized.append((start_cs / 100, end_cs / 100, style, text))
+        prev_end_cs = end_cs
+    return quantized
+
 def _active_word_events(
     chunks: Sequence[CaptionChunk],
     animate: bool = True,
@@ -127,7 +145,7 @@ def _active_word_events(
                 )
             )
             previous_end = end
-    return events
+    return _quantize_events(events)
 
 
 def _karaoke_events(
@@ -156,7 +174,7 @@ def _karaoke_events(
                 event_text,
             )
         )
-    return events
+    return _quantize_events(events)
 
 
 def dialogue_count(

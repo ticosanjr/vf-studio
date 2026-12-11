@@ -91,7 +91,10 @@ def _extract_frame_png(
     dest_png: Path,
     *,
     timeout_sec: float,
+    cancel_event: threading.Event | None = None,
 ) -> bool:
+    if cancel_event is not None and cancel_event.is_set():
+        return False
     command = [
         str(melt),
         str(project),
@@ -124,7 +127,10 @@ def _fallback_frame_via_mkv(
     *,
     timeout_sec: float,
     fps: float,
+    cancel_event: threading.Event | None = None,
 ) -> bool:
+    if cancel_event is not None and cancel_event.is_set():
+        return False
     with tempfile.TemporaryDirectory(prefix="vf_core_qa_mkv_") as raw:
         mkv_path = Path(raw) / "project.mkv"
         command = [
@@ -395,6 +401,7 @@ def generate_qa_contact_sheet(
                 frame,
                 dest_png,
                 timeout_sec=per_frame_timeout,
+                cancel_event=cancel_event,
             )
             if not ok:
                 ok = _fallback_frame_via_mkv(
@@ -404,6 +411,7 @@ def generate_qa_contact_sheet(
                     dest_png,
                     timeout_sec=per_frame_timeout,
                     fps=fps,
+                    cancel_event=cancel_event,
                 )
         except CoreMediaError as exc:
             cancel_event.set()

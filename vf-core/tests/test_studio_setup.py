@@ -286,7 +286,8 @@ def test_register_mcps_preserves_vf_cut_and_builds_guides(
     command_text = recipe_command.read_text(encoding="utf-8")
     assert command_text.startswith("---\ndescription: ")
     assert "teste completo de todos os MCPs instalados" in command_text
-    assert not (target / "opencode.json").read_bytes().startswith(
+    # v2.7: _write_config preserves an existing UTF-8 BOM.
+    assert (target / "opencode.json").read_bytes().startswith(
         b"\xef\xbb\xbf"
     )
     second = vf_studio_setup.register_mcps(
@@ -419,7 +420,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-audio-mcp.exe",
         "taskkill /f /im vf-shorts-mcp.exe",
         "taskkill /f /im vf-motion-mcp.exe",
-        "vf-studio v2.6.0",
+        "vf-studio v2.7.0",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -439,7 +440,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
     assert "pause" in prepared
     assert "--profile" in preparer
     assert "PROFILE" in preparer
-    assert "vf-studio v2.6.0" in preparer
+    assert "vf-studio v2.7.0" in preparer
 
     for package, version, root_bat, root_prepare in (
         ("vf-core", "v1.5.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
@@ -464,7 +465,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
-    assert "vf-studio v2.6.0" in preparer
+    assert "vf-studio v2.7.0" in preparer
 
 
 def test_register_recipes_preserve_custom_agents_and_commands(
@@ -786,3 +787,19 @@ def test_v24_root_organization_artifacts() -> None:
     assert recipe_text.index("clean-cache") > recipe_text.index(
         "shorts_create"
     )
+
+
+def test_studio_setup_write_config_preserves_bom_no_tmp(
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "opencode.json"
+    config_path.write_bytes(
+        b"\xef\xbb\xbf" + b'{"mcp": {}}'
+    )
+    vf_studio_setup._write_config(config_path, {"mcp": {"x": {}}})
+    raw = config_path.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    payload = json.loads(raw.decode("utf-8-sig"))
+    assert payload == {"mcp": {"x": {}}}
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert list(tmp_path.glob(".*.tmp")) == []

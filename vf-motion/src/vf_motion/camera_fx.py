@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import math
-import unicodedata
 from collections.abc import Sequence
 from typing import Any
 
 from vf_core.contracts import EditedSentence, EditedTranscript, StageManifest
+from vf_core.transcript import fold_text
 
 from .models import CameraFxKind, CameraFxSuggestion
 
@@ -239,13 +239,7 @@ def build_camera_fx_keyframes(
     raise ValueError("unknown_camera_fx_effect")
 
 
-def _fold(text: str) -> str:
-    folded = unicodedata.normalize("NFKD", text.casefold())
-    return "".join(
-        character
-        for character in folded
-        if not unicodedata.combining(character)
-    )
+_fold = fold_text
 
 
 def _sentence_text(sentence: EditedSentence) -> str:

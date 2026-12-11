@@ -7,9 +7,10 @@ import json
 import os
 import shutil
 import subprocess
-import sys
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any
+from uuid import uuid4
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -181,11 +182,21 @@ def _read_config(path: Path) -> dict[str, Any]:
 
 
 def _write_config(path: Path, payload: dict[str, Any]) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
+    had_bom = False
+    try:
+        had_bom = (
+            path.is_file()
+            and path.read_bytes()[:3] == b"\xef\xbb\xbf"
+        )
+    except OSError:
+        had_bom = False
+    temporary = path.with_name(
+        f".{path.name}.{uuid4().hex}.tmp"
+    )
     try:
         temporary.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
+            encoding="utf-8-sig" if had_bom else "utf-8",
         )
         os.replace(temporary, path)
     finally:

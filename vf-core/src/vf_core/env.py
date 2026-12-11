@@ -8,6 +8,8 @@ import sys
 import warnings
 from pathlib import Path
 
+from .workspace import write_text_atomic
+
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _THIRD_PARTY_WARNING_MODULE = r"^(?!vf_).*"
@@ -125,7 +127,6 @@ def upsert_env_key(env_path: Path, key: str, value: str) -> Path:
     Comments and the order of unrelated lines are preserved. An empty
     value writes a bare ``KEY=`` line (removal semantics).
     """
-    from uuid import uuid4
 
     name = str(key or "").strip()
     if not _KEY_RE.match(name):
@@ -155,15 +156,7 @@ def upsert_env_key(env_path: Path, key: str, value: str) -> Path:
     if not replaced:
         output_lines.append(f"{name}={text_value}")
     content = "\n".join(output_lines) + "\n"
-    temporary = target.with_name(
-        f".{target.name}.{uuid4().hex}.tmp"
-    )
-    try:
-        temporary.write_text(content, encoding="utf-8")
-        temporary.replace(target)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return target
+    return write_text_atomic(target, content)
 
 
 def load_workspace_env(search_from: Path | None = None) -> list[str]:

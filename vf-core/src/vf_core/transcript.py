@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+import unicodedata
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -125,6 +126,17 @@ def _build_transcript(
         sentences=sentences,
     )
 
+
+def fold_text(text: str) -> str:
+    """NFKD-fold text for accent/case-insensitive comparisons."""
+    normalized = unicodedata.normalize(
+        "NFKD", str(text or "").casefold()
+    )
+    return "".join(
+        character
+        for character in normalized
+        if not unicodedata.combining(character)
+    )
 
 def resolve_transcript(
     video_path: Path,

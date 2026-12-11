@@ -1403,7 +1403,7 @@ def test_apply_failure_persists_failed_snapshot(
 
     def failing_second(**kwargs):
         calls["count"] += 1
-        if calls["count"] == 2:
+        if "g_two" in str(kwargs.get("dest")):
             raise RuntimeError("boom_second_graphic")
         return original_render(**kwargs)
 

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 
 from vf_core.contracts import EditedSentence, EditedTranscript
+from vf_core.transcript import fold_text
 
 from .models import ShortHookCandidate
 
 _NUMBER_RE = re.compile(r"\d")
+
 _UPPER_RE = re.compile(r"\b[A-Z]{2,}\b")
 _EDITORIAL_TERMS = {
     "mas",
@@ -108,13 +109,7 @@ _CONTINUATION_STARTERS = frozenset(
 
 
 def _fold_token(token: str) -> str:
-    folded = unicodedata.normalize("NFKD", token.casefold())
-    folded = "".join(
-        character
-        for character in folded
-        if not unicodedata.combining(character)
-    )
-    return folded.strip('.,;:!?()[]{}"\'…')
+    return fold_text(token).strip('.,;:!?()[]{}"' + chr(0x2026))
 
 
 def _is_prepositional_fragment(text: str) -> bool:
@@ -136,13 +131,7 @@ def _ends_with_dangling_token(text: str) -> bool:
     tokens = text.split()
     if not tokens:
         return False
-    folded = unicodedata.normalize("NFKD", tokens[-1].casefold())
-    folded = "".join(
-        character
-        for character in folded
-        if not unicodedata.combining(character)
-    ).strip(".,;:!?()[]{}\"'…")
-    return folded in _DANGLING_END_TOKENS
+    return _fold_token(tokens[-1]) in _DANGLING_END_TOKENS
 
 
 def _sentence_text(sentence: EditedSentence) -> str:

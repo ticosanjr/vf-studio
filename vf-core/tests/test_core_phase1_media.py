@@ -449,3 +449,18 @@ def test_fonts_and_browser(tmp_path: Path) -> None:
 
     browser = find_windows_browser()
     assert browser is None or isinstance(browser, Path)
+
+
+def test_read_wav_zero_frames_returns_empty(tmp_path: Path) -> None:
+    import wave as wav_module
+
+    target = tmp_path / "empty.wav"
+    with wav_module.open(str(target), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(b"")
+    samples, rate = read_wav_mono_float32(target)
+    assert rate == 16000
+    assert samples.dtype == np.float32
+    assert samples.size == 0

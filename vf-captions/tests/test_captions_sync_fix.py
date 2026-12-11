@@ -1076,3 +1076,66 @@ def test_aligner_textual_reuse_with_temporal_shift(
     assert sentence.words[0].source_start_sec == pytest.approx(6.05)
     assert sentence.words[-1].source_end_sec == pytest.approx(6.45)
     assert sentence.words[-1].edited_end_sec == pytest.approx(6.45)
+
+
+def test_aligner_textual_reuse_picks_nearest_occurrence(
+    tmp_path: Path,
+) -> None:
+    source = _make_mp4(tmp_path / "source.mp4")
+    transcript = _transcript(
+        [
+            ("um", 198.0, 198.2),
+            ("dois", 198.2, 198.4),
+        ],
+        sentence_start=198.0,
+        sentence_end=198.6,
+        duration=210.0,
+    )
+    cut_file = _cut_words_file(
+        tmp_path / "aligned_words.json",
+        [
+            {
+                "index": 0,
+                "text": "um",
+                "start_sample": 480000,
+                "end_sample": 504000,
+            },
+            {
+                "index": 1,
+                "text": "dois",
+                "start_sample": 504000,
+                "end_sample": 528000,
+            },
+            {
+                "index": 2,
+                "text": "um",
+                "start_sample": 9600000,
+                "end_sample": 9609600,
+            },
+            {
+                "index": 3,
+                "text": "dois",
+                "start_sample": 9609600,
+                "end_sample": 9619200,
+            },
+        ],
+    )
+
+    def exploding_loader(model_id: str, *, device: str):
+        raise AssertionError("CTC model must not be loaded on reuse")
+
+    aligned, info = align_transcript_ranges(
+        transcript,
+        source,
+        [(0.0, 210.0)],
+        mode="ctc",
+        model_loader=exploding_loader,
+        cache_dir=tmp_path / "aligner-cache",
+        cut_aligned_words_path=cut_file,
+    )
+    assert info["reused_cut_alignments"] == 1
+    sentence = aligned.sentences[0]
+    # Nearest occurrence (t=200 s, 0.2 s words) wins over t=10 s (0.5 s).
+    assert sentence.words[0].source_start_sec == pytest.approx(198.0)
+    assert sentence.words[0].source_end_sec == pytest.approx(198.2)
+    assert sentence.words[1].source_end_sec == pytest.approx(198.4)

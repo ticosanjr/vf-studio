@@ -1254,3 +1254,39 @@ def test_isolated_render_timeout_kills_worker_fast(
             timeout_sec=0.05,
         )
     assert time.monotonic() - started < 3.0
+
+
+def test_render_template_rejects_nan_and_inf_values() -> None:
+    line_html = render_template(
+        "line_chart",
+        {
+            "title": "Serie",
+            "points": [
+                {"label": "jan", "value": float("nan")},
+                {"label": "fev", "value": float("inf")},
+                {"label": "mar", "value": 3},
+            ],
+        },
+        width=640,
+        height=360,
+        duration_sec=1.0,
+    )
+    assert "NaN" not in line_html
+    assert "Infinity" not in line_html
+    assert "nan" not in line_html.casefold().replace("finance", "")
+
+    donut_html = render_template(
+        "donut_chart",
+        {
+            "title": "Parte",
+            "slices": [
+                {"label": "a", "value": float("nan")},
+                {"label": "b", "value": 2},
+            ],
+        },
+        width=640,
+        height=360,
+        duration_sec=1.0,
+    )
+    assert "NaN" not in donut_html
+    assert "Infinity" not in donut_html

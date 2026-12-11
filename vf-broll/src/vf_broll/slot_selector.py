@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import math
 import re
-import unicodedata
 
 from vf_core.contracts import (
     EditedSentence,
     EditedTranscript,
     EditedWord,
 )
+from vf_core.transcript import fold_text
 
 from .models import BrollKind, BrollSlotSuggestion, KenBurnsMotion
 
@@ -267,13 +267,7 @@ def _score(
     return score, terms, signals
 
 
-def _fold(text: str) -> str:
-    normalized = unicodedata.normalize("NFKD", text.casefold())
-    return "".join(
-        character
-        for character in normalized
-        if not unicodedata.combining(character)
-    )
+_fold = fold_text
 
 
 _STOPWORDS_FOLDED = {_fold(term) for term in _STOPWORDS}

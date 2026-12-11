@@ -469,7 +469,7 @@ def _render_html_alpha_webm_sync(
                 progress.done("motion_render_done")
                 stderr_tail = b""
                 if return_code != 0 and stderr_path is not None:
-                    stderr_file.flush()
+                    stderr_file.close()
                     stderr_tail = stderr_path.read_bytes()[-500:]
                 if return_code != 0:
                     raise CoreMediaError(
@@ -672,7 +672,7 @@ def _capture_web_scroll_mp4_sync(
                 progress.done("motion_capture_done")
                 stderr_tail = b""
                 if return_code != 0 and stderr_path is not None:
-                    stderr_file.flush()
+                    stderr_file.close()
                     stderr_tail = stderr_path.read_bytes()[-500:]
                 if return_code != 0:
                     raise CoreMediaError(

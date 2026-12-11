@@ -401,3 +401,37 @@ def test_installed_font_keys_cached_frozenset(
         assert scans["count"] == 2
     finally:
         presets_module._installed_font_keys.cache_clear()
+
+
+def test_ass_events_centisecond_monotonic() -> None:
+    from vf_captions.models import CaptionChunk, CaptionWordTiming
+
+    preset = resolve_preset("editorial_gold", 1920, 1080)
+    chunk = CaptionChunk(
+        words=[
+            CaptionWordTiming(
+                text="aa", start_sec=1.004, end_sec=1.006, line_index=0
+            ),
+            CaptionWordTiming(
+                text="bb", start_sec=1.006, end_sec=1.009, line_index=0
+            ),
+        ],
+        start_sec=1.004,
+        end_sec=1.009,
+        preset=preset,
+    )
+    rows = [
+        line.split(",", 9)
+        for line in render_ass([chunk]).splitlines()
+        if line.startswith("Dialogue:")
+    ]
+    assert len(rows) == 2
+
+    def _cs(value: str) -> int:
+        hours, minutes, seconds = value.split(":")
+        return int(round((int(hours) * 3600 + int(minutes) * 60 + float(seconds)) * 100))
+
+    spans = [(_cs(row[1]), _cs(row[2])) for row in rows]
+    assert spans[0][1] - spans[0][0] >= 1
+    assert spans[1][0] >= spans[0][1]
+    assert spans[1][1] - spans[1][0] >= 1

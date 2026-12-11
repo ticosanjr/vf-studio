@@ -228,7 +228,7 @@ def suggest_audio_cues(
     if max_sfx <= 0:
         return [music]
 
-    anchors: list[tuple[float, float, str, str, list[str]]] = []
+    anchors: list[tuple[float, float, SfxCategory, str, list[str]]] = []
     sentences = sorted(
         transcript.sentences,
         key=lambda item: item.edited_start_sec,

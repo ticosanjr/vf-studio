@@ -44,6 +44,24 @@ vf-studio/
 └── releases/                       # uma pasta por versão, no máximo 3
 ```
 
+## Novidades v2.7.0
+
+- **Concorrência e handles seguros no Windows**: `SearchCache` com
+  lock, `clean-cache` fail-closed com manifesto corrompido, escrita
+  atômica com UUID em todo o core e no setup, `melt` com 1 parse
+  XML e `stderr` em arquivo, `qa_sheet` com cancelamento propagado.
+- **Motion paralelo limitado**: até 2 workers isolados no
+  `motion_apply` com ordem determinística, limpeza estrita de
+  perfis/logs e SVG blindado contra `NaN`/`inf`.
+- **Captions O(1) e monotônico**: índice por sequência no reuso de
+  `aligned_words.json`, eventos ASS quantizados em centissegundos
+  estritamente crescentes e extração de áudio só no intervalo usado.
+- **Fim dos gargalos N+1**: batch do broll deduplicado/paralelo com
+  catálogo gravado 1 vez, probes memoizados, loudness em lote e
+  preparo de SFX deduplicado/paralelo no audio.
+- **Shorts enxuto**: cascades Haar cacheadas e fallback FFmpeg de
+  1 spawn por segmento no face tracking.
+
 ## Novidades v2.6.0
 
 - **Motion sem travar**: cada gráfico HTML roda em subprocesso isolado
@@ -230,8 +248,8 @@ são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe o bundle único `vf-studio-v2.6.0-windows.zip` em
-   [`releases/v2.6.0/`](releases/v2.6.0/) e extraia.
+1. Baixe o bundle único `vf-studio-v2.7.0-windows.zip` em
+   [`releases/v2.7.0/`](releases/v2.7.0/) e extraia.
 2. Execute **`instalar_vf_studio.bat`** uma única vez.
    Ele instala `vf-core[asr]`, `vf-cut[align]`, `vf-captions[asr,align]`,
    `vf-broll`, `vf-audio`, `vf-shorts` e `vf-motion[matte]`, valida
@@ -291,15 +309,15 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v2.6.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.6.0):
-**vf-studio v2.6.0 — Produção sem travamentos: motion isolado,
-legendas com clamp acústico, B-roll na palavra-chave, SFX sutis e
-correções em shorts/cut**, com
+O release atual é [`v2.7.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.7.0):
+**vf-studio v2.7.0 — Otimização sem funcionalidades novas:
+thread-safety, paralelismo limitado e fim dos gargalos N+1**, com
 `vf-core` 1.5.0, `vf-cut` 4.4.1, `vf-captions` 1.6.0,
 `vf-broll` 1.6.0, `vf-audio` 1.6.0, `vf-shorts` 1.4.0 e
 `vf-motion` 1.5.0. Assets e checksums em
-[`releases/v2.6.0/`](releases/v2.6.0/); o histórico fica nas pastas
-por versão em [`releases/`](releases/). O `v2.5.0` foi a refatoração
+[`releases/v2.7.0/`](releases/v2.7.0/); o histórico fica nas pastas
+por versão em [`releases/`](releases/). O `v2.6.0` fechou a produção
+sem travamentos; o `v2.5.0` foi a refatoração
 técnica (Windows, paralelismo e setups unificados); o `v2.4.0` trouxe
 Coverr/Unsplash, 10 movimentos, 12 templates, 9 `camera_fx`,
 BrandTheme e configuração trivial de APIs; o `v2.3.0` eliminou os

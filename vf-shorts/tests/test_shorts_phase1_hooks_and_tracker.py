@@ -800,3 +800,78 @@ def test_face_tracker_ffmpeg_fallback_skin_diagnostics(
     assert entry["suggested_speaker_x_hint"] == pytest.approx(
         0.5, abs=0.15
     )
+
+
+def test_face_tracker_fallback_single_spawn_and_cascade_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    video = tmp_path / "skin_one_spawn.mp4"
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=640x360:d=3:r=10",
+            "-vf",
+            "drawbox=x=220:y=30:w=200:h=150:color=0xD9A066:t=fill",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(video),
+        ],
+        timeout=120.0,
+        stage="shorts_skin_one_spawn_video",
+    )
+    original_run = face_tracker.run_ffmpeg_safe
+
+    def failing_batch(argv, **kwargs):
+        if kwargs.get("stage") == "vf_shorts_face_frames":
+            raise face_tracker.CoreMediaError(
+                "batch extraction boom", code="ffmpeg_failed"
+            )
+        return original_run(argv, **kwargs)
+
+    monkeypatch.setattr(face_tracker, "run_ffmpeg_safe", failing_batch)
+    rawvideo_calls = {"count": 0}
+    original_subprocess_run = face_tracker.subprocess.run
+
+    def counting_subprocess_run(argv, **kwargs):
+        if "rawvideo" in [str(item) for item in argv]:
+            rawvideo_calls["count"] += 1
+        return original_subprocess_run(argv, **kwargs)
+
+    monkeypatch.setattr(
+        face_tracker.subprocess, "run", counting_subprocess_run
+    )
+    points, method, _tracking = track_speaker_from_segments_detailed(
+        video,
+        [
+            {
+                "source_start_sec": 0.0,
+                "source_end_sec": 3.0,
+                "edited_start_sec": 0.0,
+                "duration_sec": 3.0,
+            }
+        ],
+    )
+    assert method == "skin_region"
+    assert points
+    assert rawvideo_calls["count"] == 1
+
+    first = face_tracker._load_cascade(
+        "haarcascade_frontalface_default.xml"
+    )
+    second = face_tracker._load_cascade(
+        "haarcascade_frontalface_default.xml"
+    )
+    assert first is not None
+    assert first is second
+    face_tracker._load_cascade.cache_clear()
+    reloaded = face_tracker._load_cascade(
+        "haarcascade_frontalface_default.xml"
+    )
+    assert reloaded is not None

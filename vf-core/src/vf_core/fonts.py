@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path
 
 from .ffmpeg import CoreMediaError
@@ -42,19 +43,39 @@ def _font_dirs() -> list[Path]:
     return [root for root in roots if str(root)]
 
 
+@lru_cache(maxsize=1)
+def _discover_font_files() -> dict[str, Path]:
+    """Map casefolded .ttf filenames to paths (scanned once)."""
+    available: dict[str, Path] = {}
+    for root in _font_dirs():
+        if not root.is_dir():
+            continue
+        stack = [root]
+        while stack:
+            current = stack.pop()
+            try:
+                entries = sorted(
+                    os.scandir(current), key=lambda entry: entry.name
+                )
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(Path(entry.path))
+                elif entry.name.casefold().endswith(".ttf"):
+                    available.setdefault(
+                        entry.name.casefold(), Path(entry.path)
+                    )
+    return available
+
+
 def prepare_isolated_fonts_dir(
     work_dir: Path,
     font_names: Sequence[str] = _DEFAULT_FONT_NAMES,
 ) -> Path:
     target_dir = Path(work_dir) / "fonts"
     target_dir.mkdir(parents=True, exist_ok=True)
-    available: dict[str, Path] = {}
-    for root in _font_dirs():
-        if not root.is_dir():
-            continue
-        for path in sorted(root.rglob("*")):
-            if path.is_file() and path.suffix.lower() == ".ttf":
-                available.setdefault(path.name.casefold(), path)
+    available = _discover_font_files()
     copied = 0
     seen: set[str] = set()
     for name in font_names:

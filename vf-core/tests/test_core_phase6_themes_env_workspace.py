@@ -406,3 +406,48 @@ def test_task_progress_concurrent_updates(tmp_path: Path) -> None:
     assert 0 <= int(payload["current"]) <= 200
     progress.done("ok")
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_search_cache_concurrent_threads_no_corruption(
+    tmp_path: Path,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    cache = SearchCache(tmp_path / "cache", ttl_sec=3600.0)
+
+    def work(index: int) -> list[dict[str, object]] | None:
+        cache.set("ns", f"key-{index}", [{"candidate_id": f"c{index}"}])
+        return cache.get("ns", f"key-{index}")
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        results = list(executor.map(work, range(32)))
+    for index, items in enumerate(results):
+        assert items == [{"candidate_id": f"c{index}"}]
+    payload = json.loads(cache.cache_path.read_text(encoding="utf-8"))
+    assert len(payload["entries"]) == 32
+    cache.cache_path.unlink()
+    assert cache.get("ns", "key-0") is None
+
+
+def test_clean_project_cache_fails_closed_on_corrupt_manifest(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "out"
+    manifests = out / "manifests"
+    manifests.mkdir(parents=True)
+    pool = out / "broll_pool"
+    pool.mkdir()
+    unused = pool / "unused.mp4"
+    unused.write_bytes(b"unused")
+    (manifests / "broll.json").write_text("{broken", encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid_manifest_json"):
+        clean_project_cache(out)
+    assert unused.is_file()
+
+
+def test_fold_text_strips_accents_and_case() -> None:
+    import vf_core
+
+    assert vf_core.fold_text("Ação Épica") == "acao epica"
+    assert vf_core.fold_text("") == ""
+    assert vf_core.fold_text(None) == ""  # type: ignore[arg-type]

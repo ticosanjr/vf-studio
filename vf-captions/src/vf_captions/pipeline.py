@@ -274,6 +274,8 @@ def _load_edited_audio_16k(
     job: JobState,
     job_path: Path,
     output: Path,
+    *,
+    needed_until_sec: float | None = None,
 ) -> tuple[Any, int] | None:
     """Edited-timeline mono 16 kHz audio, best-effort (or ``None``).
 
@@ -310,6 +312,14 @@ def _load_edited_audio_16k(
             clip.timeline_in_frame + clip.duration_frames
             for clip in clips
         )
+        if needed_until_sec is not None:
+            cap_frames = int(needed_until_sec * fps) + 1
+            total_frames = min(total_frames, cap_frames)
+            clips = [
+                clip
+                for clip in clips
+                if clip.timeline_in_frame / fps < needed_until_sec
+            ]
         buffer = np.zeros(
             int(total_frames / fps * 16000) + 16000, dtype=np.float64
         )
@@ -517,7 +527,16 @@ def generate_captions_project(
         tail_linger_note_out=tail_linger_notes,
         theme=brand_theme,
     )
-    edited_audio = _load_edited_audio_16k(job, job_path, output)
+    edited_audio = _load_edited_audio_16k(
+        job,
+        job_path,
+        output,
+        needed_until_sec=(
+            max(chunk.end_sec for chunk in chunks) + 0.5
+            if chunks
+            else None
+        ),
+    )
     if edited_audio is not None:
         audio_16k, audio_sample_rate = edited_audio
         clamp_chunks_to_edited_audio(

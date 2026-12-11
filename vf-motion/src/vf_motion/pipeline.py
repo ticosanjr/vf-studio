@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -258,6 +260,52 @@ def _render_graphic(
         )
 
 
+def _html_render_jobs(
+    resolved: Sequence[tuple[MotionPlacement, Path | None]],
+    uids: Sequence[str],
+    assets_dir: Path,
+) -> list[dict[str, Any]]:
+    """Independent HTML renders (graphic + text_behind signs)."""
+    jobs: list[dict[str, Any]] = []
+    for index, ((placement, _local), uid) in enumerate(
+        zip(resolved, uids, strict=True)
+    ):
+        window = float(placement.end_sec - placement.start_sec)
+        if placement.kind == "graphic":
+            assert placement.template is not None
+            jobs.append(
+                {
+                    "index": index,
+                    "template": placement.template,
+                    "params": dict(placement.params),
+                    "duration_sec": (
+                        float(placement.duration_sec)
+                        if placement.duration_sec > 0
+                        else window
+                    ),
+                    "dest": assets_dir / f"{uid}.webm",
+                    "theme": placement.theme,
+                    "theme_path": placement.theme_path,
+                }
+            )
+        elif placement.kind == "text_behind":
+            jobs.append(
+                {
+                    "index": index,
+                    "template": "kinetic_title",
+                    "params": {
+                        "title": placement.text,
+                        "subtitle": placement.subtitle,
+                        "accent_color": placement.accent_color,
+                    },
+                    "duration_sec": window,
+                    "dest": assets_dir / f"{uid}_sign.webm",
+                    "theme": placement.theme,
+                    "theme_path": placement.theme_path,
+                }
+            )
+    return jobs
+
 def _video_entry_meta(
     probe: Any,
     profile: KdenliveProfile,
@@ -505,10 +553,20 @@ def apply_motion_project(
         warnings.append("catalog_lookup_skipped")
     progress = TaskProgress(output, "motion_apply", len(parsed))
     progress.update(0, "motion_apply_start")
+    uids = [
+        _unique_id(placement.asset_id, used_ids)
+        for placement, _local in resolved
+    ]
     result_path = output / "motion_apply_result.json"
     items_status: list[dict[str, Any]] = []
 
+    snapshot_lock = threading.Lock()
+
     def _write_result_snapshot(status: str) -> None:
+        with snapshot_lock:
+            _write_result_snapshot_locked(status)
+
+    def _write_result_snapshot_locked(status: str) -> None:
         write_json_atomic(
             result_path,
             {
@@ -535,18 +593,61 @@ def apply_motion_project(
     shared_browser = None
     current_uid = ""
     current_kind = ""
+    cancel_event = threading.Event()
+    rendered_probes: dict[int, Any] = {}
+    render_errors: dict[int, BaseException] = {}
     try:
         if html_item_count >= 2:
             browser_session = MotionBrowserSession()
             browser_session.__enter__()
             shared_browser = browser_session.browser
+        html_jobs = _html_render_jobs(resolved, uids, assets_dir)
+        if len(html_jobs) >= 2:
+
+            def _run_html_job(job: dict[str, Any]) -> Any:
+                if cancel_event.is_set():
+                    raise RuntimeError("motion_prepare_cancelled")
+                return _render_graphic(
+                    template=job["template"],
+                    params=job["params"],
+                    duration_sec=job["duration_sec"],
+                    dest=job["dest"],
+                    profile=profile,
+                    theme=job["theme"],
+                    theme_path=job["theme_path"],
+                    browser=None,
+                )
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                futures = {
+                    executor.submit(_run_html_job, job): job["index"]
+                    for job in html_jobs
+                }
+                for fut in as_completed(futures):
+                    job_index = futures[fut]
+                    if fut.cancelled():
+                        continue
+                    try:
+                        rendered_probes[job_index] = fut.result()
+                    except RuntimeError as exc:
+                        if str(exc) == "motion_prepare_cancelled":
+                            continue
+                        render_errors[job_index] = exc
+                        cancel_event.set()
+                        for pending in futures:
+                            pending.cancel()
+                    except BaseException as exc:  # noqa: BLE001
+                        render_errors[job_index] = exc
+                        cancel_event.set()
+                        for pending in futures:
+                            pending.cancel()
         for item_index, (placement, local) in enumerate(resolved):
             progress.update(
                 item_index,
                 f"{placement.kind}: {placement.asset_id}",
             )
             current_kind = placement.kind
-            uid = _unique_id(placement.asset_id, used_ids)
+            uid = uids[item_index]
             current_uid = uid
             duration = float(placement.end_sec - placement.start_sec)
             if placement.kind == "graphic":
@@ -557,16 +658,21 @@ def apply_motion_project(
                     else duration
                 )
                 dest = assets_dir / f"{uid}.webm"
-                probe = _render_graphic(
-                    template=placement.template,
-                    params=placement.params,
-                    duration_sec=render_duration,
-                    dest=dest,
-                    profile=profile,
-                    theme=placement.theme,
-                    theme_path=placement.theme_path,
-                    browser=shared_browser,
-                )
+                if item_index in render_errors:
+                    raise render_errors[item_index]
+                if item_index in rendered_probes:
+                    probe = rendered_probes[item_index]
+                else:
+                    probe = _render_graphic(
+                        template=placement.template,
+                        params=placement.params,
+                        duration_sec=render_duration,
+                        dest=dest,
+                        profile=profile,
+                        theme=placement.theme,
+                        theme_path=placement.theme_path,
+                        browser=shared_browser,
+                    )
                 entries.append(
                     AssetEntry(
                         asset_id=uid,
@@ -826,20 +932,25 @@ def apply_motion_project(
                     )
             else:  # text_behind
                 sign_dest = assets_dir / f"{uid}_sign.webm"
-                sign_probe = _render_graphic(
-                    template="kinetic_title",
-                    params={
-                        "title": placement.text,
-                        "subtitle": placement.subtitle,
-                        "accent_color": placement.accent_color,
-                    },
-                    duration_sec=duration,
-                    dest=sign_dest,
-                    profile=profile,
-                    theme=placement.theme,
-                    theme_path=placement.theme_path,
-                    browser=shared_browser,
-                )
+                if item_index in render_errors:
+                    raise render_errors[item_index]
+                if item_index in rendered_probes:
+                    sign_probe = rendered_probes[item_index]
+                else:
+                    sign_probe = _render_graphic(
+                        template="kinetic_title",
+                        params={
+                            "title": placement.text,
+                            "subtitle": placement.subtitle,
+                            "accent_color": placement.accent_color,
+                        },
+                        duration_sec=duration,
+                        dest=sign_dest,
+                        profile=profile,
+                        theme=placement.theme,
+                        theme_path=placement.theme_path,
+                        browser=shared_browser,
+                    )
                 presenter_dest = assets_dir / f"{uid}_presenter.webm"
                 source_segments = map_edited_window_to_source(
                     base,

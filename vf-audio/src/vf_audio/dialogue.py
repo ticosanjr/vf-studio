@@ -171,6 +171,51 @@ def _extract_batch(
     return dest
 
 
+def _extract_segments_batch(
+    ffmpeg: str,
+    source: Path,
+    segments: list[tuple[float, float]],
+    dest: Path,
+    work_dir: Path,
+) -> Path:
+    """Extract up to 16 (start, duration) slices in one ffmpeg spawn."""
+    graph_parts: list[str] = []
+    for index, (start_sec, duration_sec) in enumerate(segments):
+        graph_parts.append(
+            f"[0:a]atrim=start={max(0.0, start_sec):.6f}:"
+            f"end={max(0.0, start_sec) + max(0.0, duration_sec):.6f},"
+            f"asetpts=PTS-STARTPTS[a{index}]"
+        )
+    graph_parts.append(
+        "".join(f"[a{i}]" for i in range(len(segments)))
+        + f"concat=n={len(segments)}:v=0:a=1[out]"
+    )
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-i",
+            str(source),
+            *build_filter_complex_args(
+                ";".join(graph_parts),
+                work_dir,
+                f"filter_{dest.stem}.txt",
+            ),
+            "-map",
+            "[out]",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-c:a",
+            "pcm_s16le",
+            str(dest),
+        ],
+        timeout=600.0,
+        stage="vf_audio_dialogue_batch_extract",
+    )
+    return dest
+
 def measure_dialogue_gain_db(
     base_timeline: BaseTimeline,
     *,
@@ -228,14 +273,11 @@ def measure_dialogue_gain_db(
         ) as raw_dir:
             work_dir = Path(raw_dir)
             parts: list[Path] = []
-            for index, (start_sec, duration_sec) in enumerate(segments):
-                part = work_dir / f"part{index}.wav"
-                _extract_segment(
-                    ffmpeg,
-                    source,
-                    part,
-                    start_sec=start_sec,
-                    duration_sec=duration_sec,
+            for group_start in range(0, len(segments), 16):
+                group = segments[group_start : group_start + 16]
+                part = work_dir / f"group{group_start // 16}.wav"
+                _extract_segments_batch(
+                    ffmpeg, source, group, part, work_dir
                 )
                 parts.append(part)
             combined = _concat_segments(

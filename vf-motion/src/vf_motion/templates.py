@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import re
 from typing import Any
 
@@ -162,9 +163,10 @@ def _number(value: Any, default: float = 0.0) -> float:
     if isinstance(value, bool):
         return default
     try:
-        return float(value)
+        parsed = float(value)
     except (TypeError, ValueError):
         return default
+    return parsed if math.isfinite(parsed) else default
 
 
 _PORTRAIT_CSS = """
@@ -473,7 +475,7 @@ def _donut_chart(
     for item in slices:
         if not isinstance(item, dict):
             raise ValueError("invalid_template_param:donut_chart:slices")
-        value = _number(item.get("value"))
+        value = max(0.0, _number(item.get("value")))
         total += value
         cleaned.append(
             {

@@ -723,6 +723,7 @@ def _cut_reuse_spans(
     pool: Sequence[tuple[str, float, float]],
     used: set[int],
     window_start: float,
+    index_cache: dict[int, dict[tuple[str, ...], list[int]]] | None = None,
 ) -> list[tuple[float, float]] | None:
     """Spans (relative to ``window_start``) when every word matches."""
     spans: list[tuple[float, float]] = []
@@ -750,7 +751,7 @@ def _cut_reuse_spans(
                 best_index = pool_index
         if best_index is None:
             return _textual_reuse_spans(
-                sentence, pool, used, window_start
+                sentence, pool, used, window_start, index_cache
             )
         taken.add(best_index)
         chosen.append(best_index)
@@ -765,6 +766,7 @@ def _textual_reuse_spans(
     pool: Sequence[tuple[str, float, float]],
     used: set[int],
     window_start: float,
+    index_cache: dict[int, dict[tuple[str, ...], list[int]]] | None = None,
 ) -> list[tuple[float, float]] | None:
     """Sentence-level reuse by normalized token sequence.
 
@@ -785,11 +787,26 @@ def _textual_reuse_spans(
     def is_free(start: int) -> bool:
         return all(start + offset not in used for offset in range(count))
 
-    exact_runs = [
-        start
-        for start in range(len(pool) - count + 1)
-        if pool_keys[start : start + count] == keys and is_free(start)
-    ]
+    if index_cache is not None:
+        by_window = index_cache.get(count)
+        if by_window is None:
+            by_window = {}
+            for start in range(len(pool) - count + 1):
+                window = tuple(pool_keys[start : start + count])
+                by_window.setdefault(window, []).append(start)
+            index_cache[count] = by_window
+        exact_runs = [
+            start
+            for start in by_window.get(tuple(keys), [])
+            if is_free(start)
+        ]
+    else:
+        exact_runs = [
+            start
+            for start in range(len(pool) - count + 1)
+            if pool_keys[start : start + count] == keys
+            and is_free(start)
+        ]
     chosen: int | None = None
     if exact_runs:
         chosen = min(
@@ -1041,6 +1058,7 @@ def align_transcript_ranges(
         else "cut_aligned_words_not_found"
     )
     reused_spans: dict[int, list[tuple[float, float]]] = {}
+    pool_index_cache: dict[int, dict[tuple[str, ...], list[int]]] = {}
     used_pool: set[int] = set()
     intersecting: list[int] = []
     for index, sentence in enumerate(transcript.sentences):
@@ -1051,7 +1069,9 @@ def align_transcript_ranges(
             0.0,
             sentence.source_start_sec - ALIGNER_PAD_SEC,
         )
-        spans = _cut_reuse_spans(sentence, pool, used_pool, window_start)
+        spans = _cut_reuse_spans(
+            sentence, pool, used_pool, window_start, pool_index_cache
+        )
         if spans is not None:
             reused_spans[index] = spans
 

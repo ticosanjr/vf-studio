@@ -1209,6 +1209,7 @@ def search_broll(
     allow_ai_generated: bool = False,
     use_cache: bool = True,
     client: httpx.Client | None = None,
+    persist_catalog: bool = True,
 ) -> tuple[list[BrollCandidate], list[str]]:
     """Cascade free providers, download valid media and return warnings."""
     load_workspace_env()
@@ -1471,7 +1472,8 @@ def search_broll(
                 for candidate in results
             ],
         )
-    _persist_catalog(output, results)
+    if persist_catalog:
+        _persist_catalog(output, results)
     return results, warnings
 
 
@@ -1489,64 +1491,110 @@ def search_broll_batch(
     use_cache: bool = True,
     client: httpx.Client | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Run N searches sharing one HTTP client and one catalog.
+    """Run N searches sharing one HTTP client and one catalog write.
 
-    Each query returns its own ``items``/``warnings`` entry; a query
-    with zero results (or an empty query) never aborts the batch.
-    Per-query dicts may override ``kind``/``limit``/``orientation``.
+    Identical queries (normalized query/kind/orientation/limit) are
+    deduplicated to a single execution within the batch; unique
+    queries run with at most 2 concurrent workers. The catalog is
+    persisted exactly once at the end. Output order and count match
+    the input list exactly, duplicates included.
     """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     from contextlib import nullcontext
 
     output = Path(output_dir)
-    results_by_query: list[dict[str, Any]] = []
-    all_warnings: list[str] = []
-    client_ctx = (
-        nullcontext(client) if client is not None else _build_client(transport)
-    )
-    with client_ctx as shared_client:
-        for entry in queries:
-            if isinstance(entry, dict):
-                query = str(entry.get("query") or "")
-                entry_kind = entry.get("kind") or kind
-                entry_limit = int(entry.get("limit") or limit)
-                entry_orientation = entry.get("orientation") or orientation
-            else:
-                query = str(entry)
-                entry_kind = kind
-                entry_limit = limit
-                entry_orientation = orientation
-            if not query.strip():
-                results_by_query.append(
-                    {
-                        "query": query,
-                        "items": [],
-                        "warnings": ["missing_broll_query"],
-                    }
-                )
-                all_warnings.append("missing_broll_query")
-                continue
-            try:
-                items, warnings = search_broll(
-                    query,
-                    output,
-                    kind=entry_kind,  # type: ignore[arg-type]
-                    orientation=entry_orientation,  # type: ignore[arg-type]
-                    limit=entry_limit,
-                    local_media_dir=local_media_dir,
-                    providers=providers,
-                    allow_ai_generated=allow_ai_generated,
-                    use_cache=use_cache,
-                    client=shared_client,
-                )
-            except ValueError as exc:
-                items, warnings = [], [str(exc)]
-            results_by_query.append(
+    parsed: list[dict[str, Any]] = []
+    for entry in queries:
+        if isinstance(entry, dict):
+            parsed.append(
                 {
-                    "query": query,
-                    "kind": entry_kind,
-                    "items": items,
-                    "warnings": warnings,
+                    "query": str(entry.get("query") or ""),
+                    "kind": entry.get("kind") or kind,
+                    "limit": int(entry.get("limit") or limit),
+                    "orientation": entry.get("orientation") or orientation,
                 }
             )
-            all_warnings.extend(warnings)
+        else:
+            parsed.append(
+                {
+                    "query": str(entry),
+                    "kind": kind,
+                    "limit": limit,
+                    "orientation": orientation,
+                }
+            )
+
+    def dedup_key(item: dict[str, Any]) -> tuple[str, str, str, int]:
+        normalized_query = " ".join(item["query"].casefold().split())
+        return (
+            normalized_query,
+            str(item["kind"]),
+            str(item["orientation"]),
+            int(item["limit"]),
+        )
+
+    unique: dict[tuple[str, str, str, int], dict[str, Any]] = {}
+    for item in parsed:
+        unique.setdefault(dedup_key(item), item)
+
+    def run_one(item: dict[str, Any]) -> tuple[list[BrollCandidate], list[str]]:
+        if not item["query"].strip():
+            return [], ["missing_broll_query"]
+        try:
+            return search_broll(
+                item["query"],
+                output,
+                kind=item["kind"],
+                orientation=item["orientation"],
+                limit=item["limit"],
+                local_media_dir=local_media_dir,
+                providers=providers,
+                allow_ai_generated=allow_ai_generated,
+                use_cache=use_cache,
+                client=shared_client,
+                persist_catalog=False,
+            )
+        except ValueError as exc:
+            return [], [str(exc)]
+
+    results_by_key: dict[tuple[str, str, str, int], tuple[list[BrollCandidate], list[str]]] = {}
+    client_ctx = (
+        nullcontext(client)
+        if client is not None
+        else _build_client(transport)
+    )
+    with client_ctx as shared_client:
+        if len(unique) <= 1:
+            for key, item in unique.items():
+                results_by_key[key] = run_one(item)
+        else:
+            with ThreadPoolExecutor(
+                max_workers=min(2, len(unique))
+            ) as executor:
+                futures = {
+                    executor.submit(run_one, item): key
+                    for key, item in unique.items()
+                }
+                for fut in as_completed(futures):
+                    results_by_key[futures[fut]] = fut.result()
+    all_candidates = [
+        candidate
+        for item in unique.values()
+        for candidate in results_by_key[dedup_key(item)][0]
+    ]
+    if all_candidates:
+        _persist_catalog(output, all_candidates)
+    results_by_query: list[dict[str, Any]] = []
+    all_warnings: list[str] = []
+    for item in parsed:
+        items, warnings = results_by_key[dedup_key(item)]
+        results_by_query.append(
+            {
+                "query": item["query"],
+                "kind": item["kind"],
+                "items": items,
+                "warnings": warnings,
+            }
+        )
+        all_warnings.extend(warnings)
     return results_by_query, all_warnings

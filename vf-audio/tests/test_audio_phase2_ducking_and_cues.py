@@ -636,3 +636,86 @@ def test_loop_segments_minus_one_frame_margin() -> None:
     for seg_start, seg_end, _fi, _fo in segments:
         assert round((seg_end - seg_start) * 60) <= usable_frames + 1
     assert segments[0][1] == pytest.approx(201 / 60, abs=0.01)
+
+
+def test_measure_dialogue_gain_db_batched_extraction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_core.envelope import BaseTimeline
+    from vf_core.kdenlive import (
+        KdenliveAsset,
+        KdenliveClipItem,
+        KdenliveProfile,
+        KdenliveTrackSpec,
+    )
+
+    import vf_audio.dialogue as dialogue_module
+
+    source = tmp_path / "tone.wav"
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=20",
+            "-c:a",
+            "pcm_s16le",
+            str(source),
+        ],
+        timeout=120.0,
+        stage="audio_batch_measure_src",
+    )
+    clips = [
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=index * 30,
+            source_in_frame=index * 60,
+            duration_frames=30,
+            av_group_key=f"c{index}",
+        )
+        for index in range(5)
+    ]
+    timeline = BaseTimeline(
+        source_video=str(source),
+        edited_duration_sec=5.0,
+        profile=KdenliveProfile(
+            width=1280, height=720, fps_num=30, fps_den=1
+        ),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(source),
+                kind="video",
+                duration_frames=600,
+                width=1280,
+                height=720,
+                fps_num=30,
+                fps_den=1,
+                audio_index=0,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=clips)
+        ],
+    )
+    baseline = dialogue_module.measure_dialogue_gain_db(timeline)
+
+    original_run = dialogue_module.run_ffmpeg_safe
+    extract_calls = {"count": 0}
+
+    def counting_run(argv, **kwargs):
+        if kwargs.get("stage") == "vf_audio_dialogue_batch_extract":
+            extract_calls["count"] += 1
+        return original_run(argv, **kwargs)
+
+    monkeypatch.setattr(
+        dialogue_module, "run_ffmpeg_safe", counting_run
+    )
+    measured = dialogue_module.measure_dialogue_gain_db(timeline)
+    assert extract_calls["count"] == 1
+    assert measured["skipped"] is False
+    assert measured["dialogue_gain_db"] == baseline["dialogue_gain_db"]
+    assert measured["measured_lufs"] == baseline["measured_lufs"]

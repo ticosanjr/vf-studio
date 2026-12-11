@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import threading
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -606,13 +609,70 @@ def apply_audio_project(
             )
         )
 
-    for placement, local in resolved_sfx:
-        uid = _unique_id(placement.asset_id, used_ids)
-        prepared, probe = prepare_audio_wav(
-            local,
-            assets_dir / f"{uid}.wav",
-            kind="sfx",
+    sfx_uids = [
+        _unique_id(placement.asset_id, used_ids)
+        for placement, _local in resolved_sfx
+    ]
+    sfx_jobs: dict[tuple[str, float], tuple[Path, Path]] = {}
+    sfx_keys: list[tuple[str, float]] = []
+    for (placement, local), uid in zip(
+        resolved_sfx, sfx_uids, strict=True
+    ):
+        key = (
+            os.path.normcase(str(local.resolve())),
+            round(float(placement.max_duration_sec), 3),
         )
+        sfx_keys.append(key)
+        if key not in sfx_jobs:
+            sfx_jobs[key] = (local, assets_dir / f"{uid}.wav")
+    sfx_cancel = threading.Event()
+
+    def _prepare_sfx_job(
+        item: tuple[tuple[str, float], tuple[Path, Path]],
+    ) -> tuple[Path, Any]:
+        if sfx_cancel.is_set():
+            raise RuntimeError("sfx_prepare_cancelled")
+        _key, (src_path, dest_path) = item
+        return prepare_audio_wav(src_path, dest_path, kind="sfx")
+
+    sfx_prepared: dict[tuple[str, float], tuple[Path, Any]] = {}
+    if len(sfx_jobs) <= 1:
+        for item in sfx_jobs.items():
+            sfx_prepared[item[0]] = _prepare_sfx_job(item)
+    else:
+        sfx_errors: dict[tuple[str, float], BaseException] = {}
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            futures = {
+                executor.submit(_prepare_sfx_job, item): item[0]
+                for item in sfx_jobs.items()
+            }
+            for fut in as_completed(futures):
+                job_key = futures[fut]
+                if fut.cancelled():
+                    continue
+                try:
+                    sfx_prepared[job_key] = fut.result()
+                except RuntimeError as exc:
+                    if str(exc) == "sfx_prepare_cancelled":
+                        continue
+                    sfx_errors[job_key] = exc
+                    sfx_cancel.set()
+                    for pending in futures:
+                        pending.cancel()
+                except BaseException as exc:  # noqa: BLE001
+                    sfx_errors[job_key] = exc
+                    sfx_cancel.set()
+                    for pending in futures:
+                        pending.cancel()
+        if sfx_errors:
+            first_key = next(
+                key for key in sfx_jobs if key in sfx_errors
+            )
+            raise sfx_errors[first_key]
+    for (placement, _local), uid, sfx_key in zip(
+        resolved_sfx, sfx_uids, sfx_keys, strict=True
+    ):
+        prepared, probe = sfx_prepared[sfx_key]
         room = edited_duration - placement.at_sec
         duration_sec = max(
             0.05,

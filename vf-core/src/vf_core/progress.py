@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import uuid4
+
+from .workspace import write_text_atomic
 
 
 def compute_task_timeout(
@@ -76,18 +76,13 @@ class TaskProgress:
                 re.sub(r"[^A-Za-z0-9_-]+", "_", self.stage).strip("_")
                 or "stage"
             )
-            targets.append(
+            stage_target = (
                 self.work_dir / f"progress_{safe_stage}.json"
             )
+            if stage_target != targets[0]:
+                targets.append(stage_target)
         for target in targets:
-            temporary = target.with_name(
-                f".{target.name}.{uuid4().hex}.tmp"
-            )
-            try:
-                temporary.write_text(payload_text, encoding="utf-8")
-                os.replace(temporary, target)
-            finally:
-                temporary.unlink(missing_ok=True)
+            write_text_atomic(target, payload_text)
 
     def update(self, current: int, message: str = "") -> None:
         self._write(current, message)
