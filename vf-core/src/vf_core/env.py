@@ -97,6 +97,75 @@ def _parse_env_file(path: Path) -> dict[str, str]:
     return values
 
 
+def mask_secret(value: str) -> str:
+    """Mask a secret for display: empty, ``****`` or ``abcd...wxyz``."""
+    text = str(value or "")
+    if not text:
+        return ""
+    if len(text) <= 8:
+        return "****"
+    return f"{text[:4]}...{text[-4:]}"
+
+
+def resolve_workspace_env_path(
+    search_from: Path | None = None,
+) -> Path:
+    """First existing ``.env`` in the workspace search dirs (or cwd target)."""
+    dirs = _candidate_dirs(search_from)
+    for directory in dirs:
+        candidate = directory / ".env"
+        if candidate.is_file():
+            return candidate
+    return dirs[0] / ".env" if dirs else Path.cwd() / ".env"
+
+
+def upsert_env_key(env_path: Path, key: str, value: str) -> Path:
+    """Atomically set ``key=value`` in an env file, preserving other lines.
+
+    Comments and the order of unrelated lines are preserved. An empty
+    value writes a bare ``KEY=`` line (removal semantics).
+    """
+    from uuid import uuid4
+
+    name = str(key or "").strip()
+    if not _KEY_RE.match(name):
+        raise ValueError("invalid_env_key")
+    text_value = str(value or "")
+    if "\n" in text_value or "\r" in text_value:
+        raise ValueError("invalid_env_value")
+    target = Path(env_path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lines = (
+        target.read_text(encoding="utf-8").splitlines()
+        if target.is_file()
+        else []
+    )
+    key_line_re = re.compile(
+        r"^\s*(?:export\s+)?" + re.escape(name) + r"\s*="
+    )
+    replaced = False
+    output_lines: list[str] = []
+    for line in lines:
+        if key_line_re.match(line):
+            if not replaced:
+                output_lines.append(f"{name}={text_value}")
+                replaced = True
+            continue
+        output_lines.append(line)
+    if not replaced:
+        output_lines.append(f"{name}={text_value}")
+    content = "\n".join(output_lines) + "\n"
+    temporary = target.with_name(
+        f".{target.name}.{uuid4().hex}.tmp"
+    )
+    try:
+        temporary.write_text(content, encoding="utf-8")
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
 def load_workspace_env(search_from: Path | None = None) -> list[str]:
     """Load the first ``.env`` found, filling only absent/empty values.
 

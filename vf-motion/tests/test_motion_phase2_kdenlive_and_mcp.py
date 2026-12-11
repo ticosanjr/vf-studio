@@ -488,7 +488,7 @@ def test_mcp_tools_templates_render_and_errors(tmp_path: Path) -> None:
 
     templates, unknown, health, _extra = asyncio.run(_run())
     assert templates["ok"] is True
-    assert templates["count"] == 6
+    assert templates["count"] == 12
     assert {item["name"] for item in templates["templates"]} == {
         "kpi_counter",
         "bar_chart",
@@ -496,6 +496,12 @@ def test_mcp_tools_templates_render_and_errors(tmp_path: Path) -> None:
         "news_card",
         "kinetic_title",
         "callout_box",
+        "line_chart",
+        "donut_chart",
+        "comparison_table",
+        "timeline_steps",
+        "quote_card",
+        "bullet_checklist",
     }
     assert unknown["ok"] is False
     assert unknown["error_code"] == "unknown_motion_template"
@@ -589,7 +595,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.3.0"
+    assert health_payload["version"] == "1.4.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -602,7 +608,7 @@ def test_cli_health_templates_subprocess() -> None:
     )
     assert templates.returncode == 0, templates.stderr
     templates_payload = json.loads(templates.stdout)
-    assert templates_payload["count"] == 6
+    assert templates_payload["count"] == 12
 
 
 def test_setup_local_preserves_vf_cut_and_agents(
@@ -675,7 +681,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.3.0" in wrapper
+        assert "v1.4.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -1272,3 +1278,57 @@ def test_text_behind_preflight_not_cached_fallback_and_persistence(
     persisted = json.loads(result_path.read_text(encoding="utf-8"))
     assert persisted["warnings"] == result.warnings
     assert persisted["placement_count"] == 1
+
+
+@pytest.mark.integration
+def test_camera_fx_new_effects_melt(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+
+    result = apply_motion_project(
+        output_dir=tmp_path / "newfx out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "fx_snap",
+                "kind": "camera_fx",
+                "effect": "snap_zoom_in",
+                "start_sec": 0.5,
+                "end_sec": 2.5,
+            },
+            {
+                "asset_id": "fx_micro",
+                "kind": "camera_fx",
+                "effect": "micro_drift",
+                "start_sec": 3.0,
+                "end_sec": 5.5,
+            },
+        ],
+    )
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    fx_items = manifest.meta["v1_camera_fx"]
+    assert [item["effect"] for item in fx_items] == [
+        "snap_zoom_in",
+        "micro_drift",
+    ]
+    micro_frames = fx_items[1]["keyframes"]
+    assert any(
+        abs(float(frame["rotation"])) > 0.05 for frame in micro_frames
+    )
+    assert all(
+        abs(float(frame["rotation"])) <= 0.3 for frame in micro_frames
+    )
+
+    if find_melt() is None:
+        return
+    rendered = render_motion_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "newfx.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_rgb(
+        Path(rendered.output_path), 4.0, tmp_path=tmp_path
+    )
+    center = frame[HEIGHT // 2, WIDTH // 2].astype(int)
+    assert center[2] > center[0] + 20

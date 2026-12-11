@@ -74,6 +74,10 @@ def main(argv: list[str] | None = None) -> int:
     search_parser.add_argument("--limit", type=int, default=5)
     search_parser.add_argument("--local-media-dir", default="")
     search_parser.add_argument("--providers", default="")
+    search_parser.add_argument(
+        "--allow-ai-generated", action="store_true"
+    )
+    search_parser.add_argument("--no-cache", action="store_true")
 
     apply_parser = subparsers.add_parser("apply")
     apply_parser.add_argument("--output-dir", required=True)
@@ -152,6 +156,8 @@ def main(argv: list[str] | None = None) -> int:
                 limit=args.limit,
                 local_media_dir=args.local_media_dir,
                 providers=providers or None,
+                allow_ai_generated=args.allow_ai_generated,
+                use_cache=not args.no_cache,
             )
         )
     if args.command == "apply":

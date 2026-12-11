@@ -296,6 +296,8 @@ def broll_search_impl(
     limit: int = 5,
     local_media_dir: str = "",
     providers: list[str] | None = None,
+    allow_ai_generated: bool = False,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid media."""
     candidates, warnings = search_broll(
@@ -306,6 +308,8 @@ def broll_search_impl(
         limit=limit,
         local_media_dir=local_media_dir or None,
         providers=providers,
+        allow_ai_generated=allow_ai_generated,
+        use_cache=use_cache,
     )
     return {
         "ok": True,
@@ -334,6 +338,8 @@ def broll_search(
     limit: int = 5,
     local_media_dir: str = "",
     providers: list[str] | None = None,
+    allow_ai_generated: bool = False,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid media."""
     return broll_search_impl(
@@ -344,6 +350,8 @@ def broll_search(
         limit=limit,
         local_media_dir=local_media_dir,
         providers=providers,
+        allow_ai_generated=allow_ai_generated,
+        use_cache=use_cache,
     )
 
 

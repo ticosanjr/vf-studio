@@ -1169,3 +1169,152 @@ def test_cleanup_unused_audio_pool(tmp_path: Path) -> None:
         FileNotFoundError, match="audio_manifest_missing"
     ):
         cleanup_unused_audio_pool(tmp_path / "missing manifest out")
+
+
+def _coverr_handler(
+    music_bytes: bytes, calls: dict[str, int]
+) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "coverr.co/api/music" in url:
+            calls["api"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "tracks": [
+                        {
+                            "id": 1,
+                            "title": "Happy song with vocals",
+                            "tags": ["vocals", "pop"],
+                            "description": "Upbeat vocal track",
+                            "duration": 30,
+                            "license": "CC0",
+                            "download_url": (
+                                "https://cdn.test/vocal.mp3"
+                            ),
+                        },
+                        {
+                            "id": 2,
+                            "title": (
+                                "Corporate uplifting instrumental"
+                            ),
+                            "tags": ["corporate", "bright"],
+                            "description": "Instrumental bed",
+                            "duration": 32,
+                            "license": "CC0",
+                            "download_url": (
+                                "https://cdn.test/bed.mp3"
+                            ),
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, content=music_bytes)
+
+    return httpx.MockTransport(handler)
+
+
+def test_coverr_music_filters_vocals(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COVERR_API_KEY", "test-key")
+    music_bytes = _tone_bytes(
+        tmp_path, "bed.mp3", seconds=11.0, freq=330
+    )
+    calls = {"api": 0}
+    transport = _coverr_handler(music_bytes, calls)
+
+    candidates, _warnings = search_audio(
+        "corporate",
+        tmp_path / "coverr out",
+        kind="music",
+        limit=5,
+        providers=["coverr"],
+        transport=transport,
+    )
+    assert [c.candidate_id for c in candidates] == ["coverr-2"]
+    assert candidates[0].provider == "coverr"
+    assert candidates[0].license == "Coverr"
+    assert candidates[0].attribution_required is True
+    assert Path(candidates[0].local_path).parent.name == "audio_pool"
+
+    with_vocals, _w = search_audio(
+        "corporate",
+        tmp_path / "coverr vocals out",
+        kind="music",
+        limit=5,
+        providers=["coverr"],
+        allow_vocals=True,
+        transport=transport,
+    )
+    assert {c.candidate_id for c in with_vocals} == {
+        "coverr-1",
+        "coverr-2",
+    }
+
+
+def test_coverr_sfx_only_warning(tmp_path: Path) -> None:
+    candidates, warnings = search_audio(
+        "whoosh",
+        tmp_path / "sfx coverr out",
+        kind="sfx",
+        limit=1,
+        providers=["coverr"],
+    )
+    assert candidates == []
+    assert "coverr_supports_music_only" in warnings
+
+
+def test_search_cache_hit_skips_second_http_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    tone_bytes = _tone_bytes(tmp_path, "whoosh.mp3", seconds=1.0)
+    calls = {"api": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            calls["api"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-cache",
+                            "title": "Whoosh transition",
+                            "duration": 1,
+                            "license": "cc0",
+                            "url": "https://cdn.test/whoosh.mp3",
+                            "foreign_landing_url": (
+                                "https://ov.test/cache"
+                            ),
+                            "creator": "Ada Lovelace",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=tone_bytes)
+
+    transport = httpx.MockTransport(handler)
+    first, _w1 = search_audio(
+        "whoosh",
+        tmp_path / "cache out",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+    )
+    assert calls["api"] == 1
+    second, _w2 = search_audio(
+        "whoosh",
+        tmp_path / "cache out",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+    )
+    assert second[0].candidate_id == first[0].candidate_id
+    assert calls["api"] == 1

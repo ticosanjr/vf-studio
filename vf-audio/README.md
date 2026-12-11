@@ -1,4 +1,4 @@
-# vf-audio v1.4.0
+# vf-audio v1.5.0
 
 Música e SFX free, ganho de diálogo `-16 LUFS`, ducking e compilação
 Kdenlive-first (`2b`, sem MP4 intermediário) para o VF Studio.
@@ -18,6 +18,8 @@ O fluxo oficial é o instalador unificado da raiz
 ## Chaves opcionais
 
 - `FREESOUND_API_KEY` habilita o Freesound (usa `preview-hq-mp3`).
+- `COVERR_API_KEY` habilita a música do Coverr (instrumental filtrado
+  por `allow_vocals=False` por padrão).
 - `JAMENDO_CLIENT_ID` habilita o Jamendo para música.
 - Sem chaves, a cascata usa `openverse` e `wikimedia` (keyless) e depois a
   pasta local curada (`local_audio_dir`, com licença `local_curated`).
@@ -49,13 +51,14 @@ vf-audio render ./audio/projeto_audio.kdenlive ./audio/preview.mp4 --mode previe
 
 `apply` **não** gera MP4. `render` é sempre opt-in e usa `melt`.
 
-## MCP (5 tools)
+## MCP (6 tools)
 
 - `audio_health` — FFmpeg, melt, NVENC, provedores e versões.
 - `audio_suggest_cues` — cama musical + SFX a partir do timeline.
 - `audio_search` — cascata free/keyless/local + download validado.
 - `audio_apply` — ganho A1, ducking A2, SFX A3, manifesto e `.kdenlive`.
 - `audio_render` — render opt-in via `melt`.
+- `audio_cleanup_unused` — remove downloads não referenciados de `audio_pool/`.
 
 ## Áudio
 

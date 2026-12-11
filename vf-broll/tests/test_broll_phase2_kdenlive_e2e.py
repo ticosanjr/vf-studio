@@ -1449,3 +1449,62 @@ def test_cleanup_unused_broll_pool(tmp_path: Path) -> None:
 
     with pytest.raises(FileNotFoundError, match="broll_manifest_missing"):
         cleanup_unused_broll_pool(tmp_path / "no manifest out")
+
+
+@pytest.mark.integration
+def test_new_motions_diagonal_and_slide_melt(tmp_path: Path) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    green = _make_small_png(tmp_path / "green.png", (30, 220, 30))
+    job_path = _job_fixture(tmp_path, video, duration_sec=6.0)
+
+    result = apply_broll_project(
+        output_dir=tmp_path / "motions out",
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="diag1",
+                local_path=str(green),
+                kind="image",
+                start_sec=0.5,
+                end_sec=2.5,
+                motion="diagonal_kb",
+            ),
+            BrollPlacement(
+                asset_id="slide1",
+                local_path=str(green),
+                kind="image",
+                start_sec=3.0,
+                end_sec=5.0,
+                motion="slide_in_right",
+            ),
+        ],
+    )
+    manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    slide_frames = manifest.assets[1].meta["transform_keyframes"]
+    assert slide_frames[0]["opacity"] == 0.0
+    assert slide_frames[1]["x"] == 0
+
+    if find_melt() is None:
+        return
+    rendered = render_broll_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "motions.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    diag_frame = _extract_rgb(
+        Path(rendered.output_path), 1.5, tmp_path=tmp_path
+    )
+    center = diag_frame[HEIGHT // 2, WIDTH // 2].astype(int)
+    assert center[1] > center[0] + 40
+    slide_frame = _extract_rgb(
+        Path(rendered.output_path), 4.5, tmp_path=tmp_path
+    )
+    center = slide_frame[HEIGHT // 2, WIDTH // 2].astype(int)
+    assert center[1] > center[0] + 40

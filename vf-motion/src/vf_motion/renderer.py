@@ -7,6 +7,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from vf_core.browser import find_windows_browser
@@ -110,6 +111,46 @@ def _launch_browser(playwright: object, executable: Path) -> object:
     )
 
 
+class MotionBrowserSession:
+    """One Playwright browser reused across multiple graphic renders."""
+
+    def __init__(self, *, browser_path: Path | None = None) -> None:
+        self._browser_path = browser_path
+        self._playwright_cm: Any = None
+        self.browser: Any = None
+
+    def __enter__(self) -> MotionBrowserSession:
+        from playwright.sync_api import sync_playwright
+
+        executable = self._browser_path or find_windows_browser()
+        if executable is None:
+            raise CoreMediaError(
+                "local Edge/Chrome browser not found",
+                code="browser_not_found",
+            )
+        self._playwright_cm = sync_playwright()
+        playwright = self._playwright_cm.__enter__()
+        self.browser = _launch_browser(playwright, executable)
+        return self
+
+    def __exit__(self, *_exc: Any) -> bool:
+        try:
+            if self.browser is not None:
+                try:
+                    self.browser.close()
+                except Exception:
+                    pass
+                self.browser = None
+        finally:
+            if self._playwright_cm is not None:
+                try:
+                    self._playwright_cm.__exit__(None, None, None)
+                except Exception:
+                    pass
+                self._playwright_cm = None
+        return False
+
+
 def render_html_alpha_webm(
     html_content: str,
     output_webm: Path,
@@ -120,8 +161,22 @@ def render_html_alpha_webm(
     duration_sec: float = 3.0,
     timeout_sec: float | None = None,
     progress_dir: Path | None = None,
+    browser: Any = None,
 ) -> MediaProbe:
     """Render via worker thread when called inside an event loop."""
+    if browser is not None:
+        # A shared session browser must stay on its creating thread.
+        return _render_html_alpha_webm_sync(
+            html_content,
+            output_webm,
+            width=width,
+            height=height,
+            fps=fps,
+            duration_sec=duration_sec,
+            timeout_sec=timeout_sec,
+            progress_dir=progress_dir,
+            browser=browser,
+        )
     import asyncio
 
     try:
@@ -163,14 +218,17 @@ def _render_html_alpha_webm_sync(
     duration_sec: float = 3.0,
     timeout_sec: float | None = None,
     progress_dir: Path | None = None,
+    browser: Any = None,
 ) -> MediaProbe:
     """Render HTML frames to an atomic VP9 yuva420p WebM with real alpha."""
-    browser_path = find_windows_browser()
-    if browser_path is None:
-        raise CoreMediaError(
-            "local Edge/Chrome browser not found",
-            code="browser_not_found",
-        )
+    browser_path: Path | None = None
+    if browser is None:
+        browser_path = find_windows_browser()
+        if browser_path is None:
+            raise CoreMediaError(
+                "local Edge/Chrome browser not found",
+                code="browser_not_found",
+            )
     if width <= 0 or height <= 0 or fps <= 0 or duration_sec <= 0:
         raise ValueError("invalid_render_size")
     effective_fps = min(int(fps), 30)
@@ -198,10 +256,18 @@ def _render_html_alpha_webm_sync(
     ffmpeg = find_ffmpeg()
     process: subprocess.Popen[bytes] | None = None
     try:
+        from contextlib import nullcontext
+
         from playwright.sync_api import sync_playwright
 
-        with sync_playwright() as playwright:
-            browser = _launch_browser(playwright, browser_path)
+        owns_browser = browser is None
+        playwright_cm = (
+            sync_playwright() if owns_browser else nullcontext()
+        )
+        with playwright_cm as playwright:
+            if owns_browser:
+                assert browser_path is not None
+                browser = _launch_browser(playwright, browser_path)
             try:
                 _check_deadline()
                 page = browser.new_page(
@@ -284,10 +350,11 @@ def _render_html_alpha_webm_sync(
                         code="ffmpeg_failed",
                     )
             finally:
-                try:
-                    browser.close()
-                except Exception:
-                    pass
+                if owns_browser:
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
         probe = probe_media(temporary)
         if not probe.has_video or not probe_webm_has_alpha(temporary):
             raise ValueError("invalid_alpha_webm")

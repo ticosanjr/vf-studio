@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from vf_core.themes import BrandTheme, hex_to_ass_color
 
 ASS_COLOR_PATTERN = r"^&H[0-9A-Fa-f]{8}$"
 
@@ -461,6 +462,26 @@ ELEGANT_PRESETS: dict[
         ),
     },
 }
+
+
+def apply_theme_to_preset(
+    preset: CaptionStylePreset,
+    theme: BrandTheme,
+) -> CaptionStylePreset:
+    """Recolor the active word and prefer the theme caption font."""
+    fallbacks = [theme.caption_font] + [
+        font
+        for font in preset.font_fallbacks
+        if font != theme.caption_font
+    ]
+    return preset.model_copy(
+        update={
+            "active_ass_color": hex_to_ass_color(
+                theme.caption_active_hex
+            ),
+            "font_fallbacks": tuple(fallbacks),
+        }
+    )
 
 
 def resolve_preset(

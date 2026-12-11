@@ -61,7 +61,9 @@ mantém o preset do hook), `preset="editorial_gold"` (base),
 `highlight_mode="active_word"`, `tail_linger_sec=0.22`,
 `min_last_word_sec=0.22`, `align_words="auto"`
 (reusa `aligned_words.json` do `vf-cut` quando presente) e
-`text_corrections` se necessário (ex.: `{"team minis": "Gemini"}`).
+`text_corrections` se necessário (ex.: `{"team minis": "Gemini"}`) e,
+opcionalmente, `theme="bernardes_ai"` (ou `"canal_principal"`) para
+herdar cor ativa e fonte do `BrandTheme` em todos os estilos.
 
 Confira `selected_moments` (gancho `is_hook` nos primeiros 30 s, nenhum
 terminando em conector suspenso), `range_presets`, o status do
@@ -75,8 +77,10 @@ alinhamento (`alignment_applied`/`alignment_reason`/
 `broll_health` → `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True)`
 → `broll_search` buscando em cascata pelo menos o suficiente para aplicar
 **pelo menos 1 vídeo e 1 imagem para cada 45 segundos** do vídeo editado
-(queries em inglês, relevância por título e variedade de `zoom_in`,
-`zoom_out`, `pan_left`, `pan_right` com cover-crop full-frame; mídia que
+(variedade de `zoom_in`,
+`zoom_out`, `pan_left`, `pan_right`, `tilt_up`, `tilt_down`,
+`diagonal_kb`, `slide_in_right`, `slide_in_bottom` com cover-crop
+full-frame; mídia que
 não preenche 16:9 usa `fit_mode="blur_bg"` no item — ou
 `default_fit_mode` no apply — em vez de distorcer) → `broll_apply` com o
 `job_state_path` atualizado e `generate_review_html=True`, enviando cada
@@ -124,11 +128,14 @@ normalized_wav com `dialogue_a1_norm.wav`), `true_peak_dbtp`/
 só com `allow_matte_download=True` explícito se quiser `text_behind`
 real) →
 `motion_suggest_camera_fx` (sugestões de câmera sincronizadas à fala,
-desviando de B-roll) → `motion_render_graphic` (pelo menos 1 gráfico
-`kpi_counter` ou `bar_chart` + 1 `lower_third`) → `motion_apply` sem
+desviando de B-roll) → `motion_render_graphic` (pelo menos 2 gráficos entre os 12 templates —
+ex.: `kpi_counter`, `line_chart`, `comparison_table`,
+`timeline_steps`, `bullet_checklist` — opcionalmente com
+`theme="bernardes_ai"`) → `motion_apply` sem
 `project_name` (default) e `generate_review_html=True`, incluindo
 `camera_fx` na V1 (efeitos `zoom_in`, `zoom_out`, `punch_in`,
-`punch_out`, `drift_pan` combinados a partir das sugestões),
+`punch_out`, `drift_pan`, `jump_punch_in`, `snap_zoom_in`,
+`snap_zoom_out`, `micro_drift` combinados a partir das sugestões),
 `>= 1` gráfico Web Animation em `V3`, `1` efeito `perspective_25d` e
 (se `[matte]` disponível) `1` efeito `text_behind` sincronizado pelos
 segmentos-fonte da decupagem, com `fallback_on_matte_error=True` para
@@ -177,6 +184,8 @@ Via CLI do `vf-core`, sem depender do binário no `PATH`:
 ```bash
 uv run --project <raiz>/vf-core vf-core validate-project teste_completo_out/<stem>_final.kdenlive --job-state <job_state_path>
 uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/<stem>_final.kdenlive --output-dir teste_completo_out --job-state <job_state_path> --timeout 0
+uv run --project <raiz>/vf-core vf-core dashboard teste_completo_out --job-state <job_state_path>
+uv run --project <raiz>/vf-core vf-core clean-cache teste_completo_out
 ```
 
 Confira `ok == true` no relatório de validação, a geração de

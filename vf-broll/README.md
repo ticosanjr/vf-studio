@@ -1,4 +1,4 @@
-# vf-broll v1.4.0
+# vf-broll v1.5.0
 
 Busca de B-roll free, revisão e compilação Kdenlive-first (`2b`, sem MP4
 intermediário), com Ken Burns via `qtblend`.
@@ -17,7 +17,11 @@ O fluxo oficial é o instalador unificado da raiz
 
 ## Chaves opcionais
 
-- `PEXELS_API_KEY` e `PIXABAY_API_KEY` habilitam os provedores com chave.
+- `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `UNSPLASH_ACCESS_KEY` e
+  `COVERR_API_KEY` habilitam os provedores com chave (Unsplash:
+  fotos com tracking `download_location`; Coverr: vídeos, com
+  `allow_ai_generated=False` por padrão). Configure pelo
+  `configurar_apis.bat` da raiz.
 - Sem chaves, a cascata usa `openverse` e `wikimedia` (keyless) e depois
   `local_media_dir`. Nenhuma chave é gravada em `opencode.json` nem logada.
 - Use `providers_status()` ou `broll_health` para ver o que está disponível.
@@ -36,7 +40,7 @@ vf-broll render ./broll/projeto_broll.kdenlive ./broll/preview.mp4 --mode previe
 
 `apply` **não** gera MP4. `render` é sempre opt-in e usa `melt`.
 
-## MCP (5 tools)
+## MCP (6 tools)
 
 - `broll_health` — FFmpeg, melt, NVENC, provedores e versões.
 - `broll_suggest_slots` — janelas de B-roll a partir do transcript.

@@ -1,4 +1,4 @@
-# vf-motion v1.3.0
+# vf-motion v1.4.0
 
 Gráficos Web Animation com alfa real, perspectiva 2.5D e Texto Atrás do
 Apresentador, compilados cumulativamente no `.kdenlive` em modo
@@ -38,19 +38,23 @@ vf-motion render ./motion/projeto_motion.kdenlive ./motion/preview.mp4 --mode pr
 ## MCP (5 tools)
 
 - `motion_health` — FFmpeg, melt, NVENC, browser, Playwright e matte.
-- `motion_templates` — os 6 templates com parâmetros e exemplos.
+- `motion_templates` — os 12 templates com parâmetros e exemplos.
 - `motion_render_graphic` — gera um WebM VP9 transparente isolado.
 - `motion_apply` — gráficos V3, 2.5D e texto atrás (V3+V4) no envelope.
-- `motion_suggest_camera_fx` — sugere `camera_fx` na V1 (`zoom_in`,
-  `zoom_out`, `punch_in`, `punch_out`, `drift_pan`) a partir da fala,
+- `motion_suggest_camera_fx` — sugere `camera_fx` na V1 (9 efeitos:
+  `zoom_in`, `zoom_out`, `punch_in`, `punch_out`, `drift_pan`,
+  `jump_punch_in`, `snap_zoom_in`, `snap_zoom_out`, `micro_drift`) a partir da fala,
   desviando de B-roll; aplicado via `kind="camera_fx"` no `motion_apply`.
 - `motion_render` — render opt-in via `melt`.
 
 ## Efeitos
 
-- Gráficos (`kpi_counter`, `bar_chart`, `lower_third`, `news_card`,
-  `kinetic_title`, `callout_box`): WebM VP9 `yuva420p` com alfa real,
-  renderizado frame a frame pelo relógio determinístico `__vfSetTime`.
+- Gráficos (12 templates: os 6 clássicos + `line_chart`, `donut_chart`,
+  `comparison_table`, `timeline_steps`, `quote_card`,
+  `bullet_checklist`): WebM VP9 `yuva420p` com alfa real, renderizado
+  frame a frame pelo relógio determinístico `__vfSetTime`, com tema de
+  marca (`theme`/`theme_path` de `BrandTheme`) e sessão de browser
+  reutilizada em applies com vários gráficos.
 - 2.5D: presets `tilt_left`/`tilt_right` via `frei0r.c0rners`.
 - Texto Atrás do Apresentador: letreiro atrás do apresentador recortado
   (janela ≤ 8 s) com máscara suavizada.

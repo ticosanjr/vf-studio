@@ -18,6 +18,7 @@ import httpx
 from PIL import Image, UnidentifiedImageError
 from vf_core.env import load_workspace_env
 from vf_core.ffmpeg import CoreMediaError, probe_media
+from vf_core.workspace import SearchCache
 
 from .models import BrollCandidate
 
@@ -86,6 +87,14 @@ def providers_status() -> dict[str, Any]:
         "nasa": {
             "configured": True,
             "requires_key": False,
+        },
+        "unsplash": {
+            "configured": bool(os.environ.get("UNSPLASH_ACCESS_KEY")),
+            "requires_key": True,
+        },
+        "coverr": {
+            "configured": bool(os.environ.get("COVERR_API_KEY")),
+            "requires_key": True,
         },
     }
 
@@ -959,6 +968,152 @@ def _is_space_query(query: str) -> bool:
     )
 
 
+def _unsplash_candidates(
+    client: httpx.Client,
+    query: str,
+    limit: int,
+) -> list[BrollCandidate]:
+    key = os.environ.get("UNSPLASH_ACCESS_KEY", "")
+    if not key:
+        return []
+    payload = _get_json(
+        client,
+        "https://api.unsplash.com/search/photos",
+        params={"query": query, "per_page": max(1, limit)},
+        headers={
+            "Authorization": f"Client-ID {key}",
+            "Accept-Version": "v1",
+        },
+    )
+    candidates: list[BrollCandidate] = []
+    for item in (payload.get("results") or [])[:limit]:
+        if not isinstance(item, dict):
+            continue
+        urls = item.get("urls") or {}
+        download_url = (
+            urls.get("raw") or urls.get("full") or urls.get("regular")
+        )
+        if not download_url:
+            continue
+        links = item.get("links") or {}
+        user = item.get("user") or {}
+        candidates.append(
+            BrollCandidate(
+                candidate_id=f"unsplash-{item.get('id')}",
+                kind="image",
+                provider="unsplash",
+                title=str(
+                    item.get("alt_description")
+                    or item.get("description")
+                    or f"Unsplash photo {item.get('id')}"
+                ),
+                creator=_clean_creator(
+                    user.get("name") if isinstance(user, dict) else ""
+                ),
+                license="Unsplash",
+                attribution_required=True,
+                source_url=_clean_source_url(links.get("html")),
+                download_url=str(download_url),
+                download_location=str(
+                    links.get("download_location") or ""
+                ),
+                width=int(item.get("width") or 0),
+                height=int(item.get("height") or 0),
+                query=query,
+            )
+        )
+    return candidates
+
+
+def _coverr_candidates(
+    client: httpx.Client,
+    query: str,
+    limit: int,
+    *,
+    allow_ai_generated: bool = False,
+) -> tuple[list[BrollCandidate], int]:
+    key = os.environ.get("COVERR_API_KEY", "")
+    if not key:
+        return [], 0
+    payload = _get_json(
+        client,
+        "https://coverr.co/api/videos",
+        params={"query": query, "page_size": max(1, limit)},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    if isinstance(payload, list):
+        items = payload
+    elif isinstance(payload, dict):
+        items = (
+            payload.get("videos")
+            or payload.get("results")
+            or payload.get("hits")
+            or []
+        )
+    else:
+        items = []
+    candidates: list[BrollCandidate] = []
+    filtered_ai = 0
+    for item in list(items)[: max(1, limit) + 50]:
+        if not isinstance(item, dict):
+            continue
+        is_ai = item.get("is_ai") is True or (
+            item.get("ai_generated") is True
+        )
+        if is_ai and not allow_ai_generated:
+            filtered_ai += 1
+            continue
+        download_url = ""
+        for field in (
+            "download_url",
+            "video_url",
+            "mp4_url",
+            "file_url",
+            "url",
+        ):
+            value = item.get(field)
+            if isinstance(value, str) and value.startswith(
+                ("http://", "https://")
+            ):
+                download_url = value
+                break
+        if not download_url:
+            continue
+        creator_raw = (
+            item.get("creator")
+            or item.get("author")
+            or (item.get("user") or {}).get("name")
+            if isinstance(item.get("user"), dict)
+            else item.get("creator") or item.get("author")
+        )
+        candidates.append(
+            BrollCandidate(
+                candidate_id=f"coverr-{item.get('id')}",
+                kind="video",
+                provider="coverr",
+                title=str(
+                    item.get("title")
+                    or item.get("name")
+                    or f"Coverr video {item.get('id')}"
+                ),
+                creator=_clean_creator(creator_raw or "Coverr"),
+                license="Coverr",
+                attribution_required=True,
+                source_url=_clean_source_url(
+                    item.get("page_url") or item.get("url")
+                ),
+                download_url=download_url,
+                width=int(item.get("width") or 0),
+                height=int(item.get("height") or 0),
+                duration_sec=_parse_ia_duration(item.get("duration")),
+                query=query,
+            )
+        )
+        if len(candidates) >= limit:
+            break
+    return candidates, filtered_ai
+
+
 def _provider_order(
     kind: Literal["video", "image"],
     providers: Sequence[str] | None,
@@ -966,9 +1121,13 @@ def _provider_order(
 ) -> list[str]:
     default = ["pexels", "pixabay"]
     if kind == "image":
-        default.extend(["openverse", "wikimedia", "local"])
+        default.extend(
+            ["unsplash", "openverse", "wikimedia", "local"]
+        )
     else:
-        default.extend(["archive", "nasa", "wikimedia", "local"])
+        default.extend(
+            ["coverr", "wikimedia", "archive", "nasa", "local"]
+        )
     if providers is None:
         # Explicit allowlist always wins; without one, NASA only
         # serves space-themed queries.
@@ -1008,8 +1167,12 @@ def _persist_catalog(
             "source_url": candidate.source_url,
             "width": candidate.width,
             "height": candidate.height,
-            "duration_sec": candidate.duration_sec,
-        }
+                "duration_sec": candidate.duration_sec,
+                "attribution_required": (
+                    candidate.attribution_required
+                ),
+                "download_location": candidate.download_location,
+            }
     if not catalog:
         return
     catalog_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1037,6 +1200,8 @@ def search_broll(
     providers: Sequence[str] | None = None,
     transport: httpx.BaseTransport | None = None,
     min_long_side: int = MIN_LONG_SIDE,
+    allow_ai_generated: bool = False,
+    use_cache: bool = True,
 ) -> tuple[list[BrollCandidate], list[str]]:
     """Cascade free providers, download valid media and return warnings."""
     load_workspace_env()
@@ -1055,6 +1220,44 @@ def search_broll(
     output = Path(output_dir)
     results: list[BrollCandidate] = []
     warnings: list[str] = []
+    cache = (
+        SearchCache(output / "cache", ttl_sec=86400.0)
+        if use_cache
+        else None
+    )
+    cache_namespace = "broll"
+    cache_key = "|".join(
+        [
+            kind,
+            orientation,
+            ",".join(providers or []),
+            f"ai={allow_ai_generated}",
+            f"min={min_long_side}",
+            f"limit={limit}",
+            query,
+        ]
+    )
+    if cache is not None:
+        cached_items = cache.get(cache_namespace, cache_key)
+        if cached_items is not None:
+            restored: list[BrollCandidate] = []
+            cache_valid = True
+            for raw_item in cached_items:
+                try:
+                    restored_candidate = BrollCandidate.model_validate(
+                        raw_item
+                    )
+                except Exception:  # noqa: BLE001 - stale cache refetches
+                    cache_valid = False
+                    break
+                if not restored_candidate.local_path or not Path(
+                    restored_candidate.local_path
+                ).is_file():
+                    cache_valid = False
+                    break
+                restored.append(restored_candidate)
+            if cache_valid and restored:
+                return restored[:limit], []
 
     def collect(
         effective_query: str,
@@ -1108,6 +1311,24 @@ def search_broll(
                         effective_query,
                         fetch_limit,
                     )
+                elif provider == "unsplash":
+                    candidates = _unsplash_candidates(
+                        client,
+                        effective_query,
+                        fetch_limit,
+                    )
+                elif provider == "coverr":
+                    (
+                        candidates,
+                        filtered_ai,
+                    ) = _coverr_candidates(
+                        client,
+                        effective_query,
+                        fetch_limit,
+                        allow_ai_generated=allow_ai_generated,
+                    )
+                    if filtered_ai:
+                        warnings.append("coverr_filtered_ai_videos")
                 elif provider == "nasa":
                     candidates = _nasa_video_candidates(
                         client,
@@ -1199,6 +1420,19 @@ def search_broll(
                     )
                     continue
                 results.append(validated)
+                if (
+                    validated.provider == "unsplash"
+                    and validated.download_location
+                ):
+                    try:
+                        client.get(
+                            validated.download_location,
+                            timeout=5.0,
+                        )
+                    except httpx.HTTPError:
+                        warnings.append(
+                            "unsplash: download_location_ping_failed"
+                        )
 
     with _build_client(transport) as client:
         for current_kind in kinds:
@@ -1216,5 +1450,14 @@ def search_broll(
                     results[index] = results[index].model_copy(
                         update={"query": query}
                     )
+    if cache is not None and results:
+        cache.set(
+            cache_namespace,
+            cache_key,
+            [
+                candidate.model_dump(mode="json")
+                for candidate in results
+            ],
+        )
     _persist_catalog(output, results)
     return results, warnings

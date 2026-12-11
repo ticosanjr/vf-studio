@@ -1354,3 +1354,241 @@ def test_local_video_below_960_rejected(tmp_path: Path) -> None:
     assert any(
         "asset_below_min_resolution" in warning for warning in warnings
     )
+
+
+def test_unsplash_search_with_download_location_ping(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("UNSPLASH_ACCESS_KEY", "test-key")
+    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+    image_bytes = _png_bytes(1280, 720)
+    pings = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.unsplash.com/search/photos" in url:
+            assert request.headers.get("Authorization") == (
+                "Client-ID test-key"
+            )
+            assert request.headers.get("Accept-Version") == "v1"
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "photo1",
+                            "alt_description": "Ocean waves",
+                            "width": 1280,
+                            "height": 720,
+                            "user": {"name": "Ada Lovelace"},
+                            "urls": {
+                                "raw": "https://cdn.test/photo.png"
+                            },
+                            "links": {
+                                "html": "https://unsplash.test/p1",
+                                "download_location": (
+                                    "https://unsplash.test/dl"
+                                ),
+                            },
+                        }
+                    ]
+                },
+            )
+        if "unsplash.test/dl" in url:
+            pings["count"] += 1
+            return httpx.Response(200)
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=image_bytes)
+        return httpx.Response(404)
+
+    candidates, _warnings = search_broll(
+        "ocean",
+        tmp_path / "unsplash out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["unsplash"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert len(candidates) == 1
+    candidate = candidates[0]
+    assert candidate.provider == "unsplash"
+    assert candidate.license == "Unsplash"
+    assert candidate.attribution_required is True
+    assert candidate.creator == "Ada Lovelace"
+    assert candidate.source_url == "https://unsplash.test/p1"
+    assert pings["count"] == 1
+    assert Path(candidate.local_path).is_file()
+
+
+def _coverr_handler(
+    video_bytes: bytes, calls: dict[str, int]
+) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "coverr.co/api/videos" in url:
+            calls["api"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "videos": [
+                        {
+                            "id": 1,
+                            "title": "Ocean waves",
+                            "duration": 12,
+                            "download_url": (
+                                "https://cdn.test/coverr1.mp4"
+                            ),
+                            "is_ai": False,
+                        },
+                        {
+                            "id": 2,
+                            "title": "Ocean storm",
+                            "duration": 9,
+                            "download_url": (
+                                "https://cdn.test/coverr2.mp4"
+                            ),
+                            "is_ai": True,
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, content=video_bytes)
+
+    return httpx.MockTransport(handler)
+
+
+def test_coverr_filters_ai_by_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COVERR_API_KEY", "test-key")
+    video_bytes = _write_mp4(tmp_path / "src.mp4").read_bytes()
+    calls = {"api": 0}
+    transport = _coverr_handler(video_bytes, calls)
+
+    candidates, warnings = search_broll(
+        "ocean",
+        tmp_path / "coverr out",
+        kind="video",
+        orientation="landscape",
+        limit=5,
+        providers=["coverr"],
+        transport=transport,
+    )
+    assert [c.candidate_id for c in candidates] == ["coverr-1"]
+    assert candidates[0].license == "Coverr"
+    assert candidates[0].attribution_required is True
+    assert "coverr_filtered_ai_videos" in warnings
+
+    allowed, _warnings = search_broll(
+        "ocean",
+        tmp_path / "coverr ai out",
+        kind="video",
+        orientation="landscape",
+        limit=5,
+        providers=["coverr"],
+        allow_ai_generated=True,
+        transport=transport,
+    )
+    assert {c.candidate_id for c in allowed} == {
+        "coverr-1",
+        "coverr-2",
+    }
+
+
+def test_search_cache_hit_skips_second_http_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("PEXELS_API_KEY", raising=False)
+    monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+    image_bytes = _png_bytes(1280, 720)
+    calls = {"api": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            calls["api"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-cache",
+                            "title": "Cidade",
+                            "creator": "Ada Lovelace",
+                            "license": "cc0",
+                            "url": "https://cdn.test/cache.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/cache"
+                            ),
+                            "width": 1280,
+                            "height": 720,
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=image_bytes)
+
+    transport = httpx.MockTransport(handler)
+    first, _w1 = search_broll(
+        "cidade",
+        tmp_path / "cache out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+    )
+    assert calls["api"] == 1
+    second, _w2 = search_broll(
+        "cidade",
+        tmp_path / "cache out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+    )
+    assert second[0].candidate_id == first[0].candidate_id
+    assert calls["api"] == 1
+
+
+def test_all_ten_motion_presets_cover_canvas() -> None:
+    motions = [
+        "zoom_in",
+        "zoom_out",
+        "pan_left",
+        "pan_right",
+        "tilt_up",
+        "tilt_down",
+        "diagonal_kb",
+        "slide_in_right",
+        "slide_in_bottom",
+        "static",
+    ]
+    for motion in motions:
+        keyframes = build_ken_burns_keyframes(
+            motion,  # type: ignore[arg-type]
+            canvas_width=1280,
+            canvas_height=720,
+            duration_frames=90,
+        )
+        assert keyframes
+        offsets = [int(item["frame_offset"]) for item in keyframes]
+        assert offsets == sorted(set(offsets))
+        assert offsets[0] == 0
+        last = keyframes[-1]
+        if motion.startswith("slide_in"):
+            assert keyframes[0]["opacity"] == 0.0
+            assert keyframes[1]["frame_offset"] == 9
+            assert keyframes[1]["opacity"] == 1.0
+            continue
+        assert int(last["x"]) <= 0
+        assert int(last["y"]) <= 0
+        assert int(last["x"]) + int(last["width"]) >= 1280
+        assert int(last["y"]) + int(last["height"]) >= 720

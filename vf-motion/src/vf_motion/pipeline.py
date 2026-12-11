@@ -52,6 +52,7 @@ from .models import (
     MotionPlacement,
 )
 from .renderer import (
+    MotionBrowserSession,
     capture_web_scroll_mp4,
     perspective_preset_corners,
     render_html_alpha_webm,
@@ -214,6 +215,9 @@ def _render_graphic(
     duration_sec: float,
     dest: Path,
     profile: KdenliveProfile,
+    theme: str = "default",
+    theme_path: str = "",
+    browser: Any = None,
 ) -> tuple[Path, Any]:
     spec = MotionGraphicSpec(
         template=template,  # type: ignore[arg-type]
@@ -229,6 +233,8 @@ def _render_graphic(
         width=spec.width,
         height=spec.height,
         duration_sec=spec.duration_sec,
+        theme=theme,
+        theme_path=theme_path,
     )
     return render_html_alpha_webm(
         html_content,
@@ -237,6 +243,7 @@ def _render_graphic(
         height=spec.height,
         fps=spec.fps,
         duration_sec=spec.duration_sec,
+        browser=browser,
     )
 
 
@@ -488,389 +495,52 @@ def apply_motion_project(
     progress = TaskProgress(output, "motion_apply", len(parsed))
     progress.update(0, "motion_apply_start")
 
-    for item_index, (placement, local) in enumerate(resolved):
-        progress.update(
-            item_index,
-            f"{placement.kind}: {placement.asset_id}",
-        )
-        uid = _unique_id(placement.asset_id, used_ids)
-        duration = float(placement.end_sec - placement.start_sec)
-        if placement.kind == "graphic":
-            assert placement.template is not None
-            render_duration = (
-                float(placement.duration_sec)
-                if placement.duration_sec > 0
-                else duration
+    html_item_count = sum(
+        1 for item in parsed if item.kind in {"graphic", "text_behind"}
+    )
+    browser_session: MotionBrowserSession | None = None
+    if html_item_count >= 2:
+        browser_session = MotionBrowserSession()
+        browser_session.__enter__()
+    shared_browser = (
+        browser_session.browser if browser_session is not None else None
+    )
+    try:
+        for item_index, (placement, local) in enumerate(resolved):
+            progress.update(
+                item_index,
+                f"{placement.kind}: {placement.asset_id}",
             )
-            dest = assets_dir / f"{uid}.webm"
-            probe = _render_graphic(
-                template=placement.template,
-                params=placement.params,
-                duration_sec=render_duration,
-                dest=dest,
-                profile=profile,
-            )
-            entries.append(
-                AssetEntry(
-                    asset_id=uid,
-                    stage="motion",
-                    kind="video",
-                    path=str(dest.resolve()),
-                    start_sec=float(placement.start_sec),
-                    end_sec=float(placement.end_sec),
-                    duration_sec=duration,
-                    z_hint=20,
-                    provider=placement.provider,
-                    creator=placement.creator,
-                    license=placement.license,
-                    license_version=placement.license_version,
-                    source_url=_clean_source_url(placement.source_url),
-                    approved=placement.approved,
-                    meta={
-                        **_video_entry_meta(probe, profile),
-                        "has_alpha": probe_webm_has_alpha(dest),
-                        "template": placement.template,
-                    },
+            uid = _unique_id(placement.asset_id, used_ids)
+            duration = float(placement.end_sec - placement.start_sec)
+            if placement.kind == "graphic":
+                assert placement.template is not None
+                render_duration = (
+                    float(placement.duration_sec)
+                    if placement.duration_sec > 0
+                    else duration
                 )
-            )
-            review_items.append(
-                ReviewItem(
-                    asset_id=uid,
-                    kind="video",
-                    local_path=str(dest.resolve()),
-                    start_sec=float(placement.start_sec),
-                    end_sec=float(placement.end_sec),
-                    spoken_context="",
-                    title=placement.title
-                    or f"{placement.template}:{uid}",
-                    note=f"graphic template={placement.template}",
-                    creator=placement.creator,
-                    license=placement.license,
-                    license_version=placement.license_version,
-                    provider=placement.provider,
-                    source_url=_clean_source_url(placement.source_url),
+                dest = assets_dir / f"{uid}.webm"
+                probe = _render_graphic(
+                    template=placement.template,
+                    params=placement.params,
+                    duration_sec=render_duration,
+                    dest=dest,
+                    profile=profile,
+                    theme=placement.theme,
+                    theme_path=placement.theme_path,
+                    browser=shared_browser,
                 )
-            )
-        elif placement.kind == "perspective_25d":
-            assert local is not None
-            corners = (
-                placement.corners
-                if placement.corners is not None
-                else perspective_preset_corners(
-                    placement.preset or "tilt_left"
-                )
-            )
-            catalog_entry = catalog_by_path.get(str(local.resolve()))
-            eff_creator = placement.creator
-            eff_license = placement.license
-            eff_license_version = placement.license_version
-            eff_provider = placement.provider
-            eff_source_url = placement.source_url
-            if catalog_entry is not None:
-                eff_creator = eff_creator or str(
-                    catalog_entry.get("creator") or ""
-                )
-                if eff_license in {"", "local_curated", "unknown"}:
-                    eff_license = str(
-                        catalog_entry.get("license") or eff_license
-                    )
-                eff_license_version = eff_license_version or str(
-                    catalog_entry.get("license_version") or ""
-                )
-                if eff_provider == "local":
-                    eff_provider = str(
-                        catalog_entry.get("provider") or eff_provider
-                    )
-                eff_source_url = eff_source_url or str(
-                    catalog_entry.get("source_url") or ""
-                )
-            suffix = local.suffix.lower()
-            asset_path = local
-            blur_bg = False
-            if suffix in _IMAGE_EXTENSIONS:
-                width, height = _image_size(local)
-                if _aspect_diverges(width, height, profile):
-                    asset_path = _prepare_blur_bg_image(
-                        local,
-                        assets_dir / f"{uid}_blur.png",
-                        profile,
-                    )
-                    width, height = _image_size(asset_path)
-                    blur_bg = True
-                kind: Literal["image", "video"] = "image"
-                meta: dict[str, Any] = {
-                    "width": width,
-                    "height": height,
-                    "asset_duration_frames": _frame_at(
-                        duration, profile
-                    ),
-                    "corners": corners.model_dump(mode="json"),
-                    "blur_bg": blur_bg,
-                }
-                review_kind: Literal["video", "image"] = "image"
-            elif suffix in _VIDEO_EXTENSIONS:
-                kind = "video"
-                review_kind = "video"
-                try:
-                    probe = probe_media(local)
-                except CoreMediaError as exc:
-                    raise ValueError("invalid_motion_video") from exc
-                if not probe.has_video:
-                    raise ValueError("invalid_motion_video")
-                source_in_frame = _frame_at(
-                    max(0.0, float(placement.source_start_sec)),
-                    profile,
-                )
-                if _aspect_diverges(
-                    int(probe.width), int(probe.height), profile
-                ):
-                    asset_path = _prepare_blur_bg_video(
-                        local,
-                        assets_dir / f"{uid}_blur.mkv",
-                        profile=profile,
-                        probe=probe,
-                        start_sec=float(placement.source_start_sec),
-                        duration_sec=duration,
-                    )
-                    probe = probe_media(asset_path)
-                    source_in_frame = 0
-                    blur_bg = True
-                meta = {
-                    **_video_entry_meta(probe, profile),
-                    "corners": corners.model_dump(mode="json"),
-                    "blur_bg": blur_bg,
-                    "source_in_frame": source_in_frame,
-                }
-            else:
-                raise ValueError("invalid_motion_media")
-            entries.append(
-                AssetEntry(
-                    asset_id=uid,
-                    stage="motion",
-                    kind=kind,
-                    path=str(asset_path),
-                    start_sec=float(placement.start_sec),
-                    end_sec=float(placement.end_sec),
-                    duration_sec=duration,
-                    z_hint=15,
-                    provider=eff_provider,
-                    creator=eff_creator,
-                    license=eff_license,
-                    license_version=eff_license_version,
-                    source_url=_clean_source_url(eff_source_url),
-                    approved=placement.approved,
-                    meta=meta,
-                )
-            )
-            review_items.append(
-                ReviewItem(
-                    asset_id=uid,
-                    kind=review_kind,
-                    local_path=str(local),
-                    start_sec=float(placement.start_sec),
-                    end_sec=float(placement.end_sec),
-                    spoken_context="",
-                    title=placement.title or local.stem,
-                    note="perspective_25d",
-                    creator=eff_creator,
-                    license=eff_license,
-                    license_version=eff_license_version,
-                    provider=eff_provider,
-                    source_url=_clean_source_url(eff_source_url),
-                )
-            )
-        elif placement.kind == "web_scroll":
-            scroll_dest = assets_dir / f"{uid}.mp4"
-            scroll_probe = capture_web_scroll_mp4(
-                placement.url,
-                scroll_dest,
-                width=profile.width,
-                height=profile.height,
-                fps=profile.fps_num,
-                duration_sec=duration,
-                scroll_speed_px_s=float(placement.scroll_speed_px_s),
-            )
-            entries.append(
-                AssetEntry(
-                    asset_id=uid,
-                    stage="motion",
-                    kind="video",
-                    path=str(scroll_dest.resolve()),
-                    start_sec=float(placement.start_sec),
-                    end_sec=float(placement.end_sec),
-                    duration_sec=duration,
-                    z_hint=20,
-                    provider=placement.provider,
-                    creator=placement.creator,
-                    license=placement.license,
-                    license_version=placement.license_version,
-                    source_url=_clean_source_url(placement.url),
-                    approved=placement.approved,
-                    meta={
-                        **_video_entry_meta(scroll_probe, profile),
-                        "has_alpha": probe_webm_has_alpha(scroll_dest),
-                        "web_scroll": True,
-                        "url": placement.url,
-                        "scroll_speed_px_s": float(
-                            placement.scroll_speed_px_s
-                        ),
-                    },
-                )
-            )
-            review_items.append(
-                ReviewItem(
-                    asset_id=uid,
-                    kind="video",
-                    local_path=str(scroll_dest.resolve()),
-                    start_sec=float(placement.start_sec),
-                    end_sec=float(placement.end_sec),
-                    spoken_context=placement.url,
-                    title=placement.title or placement.url,
-                    note="web_scroll",
-                    creator=placement.creator,
-                    license=placement.license,
-                    license_version=placement.license_version,
-                    provider=placement.provider,
-                    source_url=_clean_source_url(placement.url),
-                )
-            )
-        elif placement.kind == "camera_fx":
-            effect = placement.effect or "zoom_in"
-            if duration < 0.5:
-                warnings.append(f"camera_fx_clip_too_short:{uid}")
-            else:
-                duration_frames = max(
-                    1,
-                    _frame_at(float(placement.end_sec), profile)
-                    - _frame_at(float(placement.start_sec), profile),
-                )
-                camera_fx_items.append(
-                    {
-                        "asset_id": uid,
-                        "start_sec": float(placement.start_sec),
-                        "end_sec": float(placement.end_sec),
-                        "effect": effect,
-                        "keyframes": build_camera_fx_keyframes(
-                            effect,
-                            duration_frames=duration_frames,
-                            width=int(profile.width),
-                            height=int(profile.height),
-                        ),
-                    }
-                )
-        else:  # text_behind
-            sign_dest = assets_dir / f"{uid}_sign.webm"
-            sign_probe = _render_graphic(
-                template="kinetic_title",
-                params={
-                    "title": placement.text,
-                    "subtitle": placement.subtitle,
-                    "accent_color": placement.accent_color,
-                },
-                duration_sec=duration,
-                dest=sign_dest,
-                profile=profile,
-            )
-            presenter_dest = assets_dir / f"{uid}_presenter.webm"
-            source_segments = map_edited_window_to_source(
-                base,
-                float(placement.start_sec),
-                float(placement.end_sec),
-            )
-            if not source_segments:
-                raise ValueError("motion_out_of_bounds")
-            presenter_probe = None
-            matte_error: Exception | None = None
-            matte_code = ""
-            effective_allow_download = bool(
-                allow_matte_download
-                or placement.allow_matte_download
-            )
-            if (
-                matte_segment_fn is None
-                and not effective_allow_download
-                and not matte_model_cached()
-            ):
-                matte_error = FileNotFoundError(
-                    "matte_model_not_cached"
-                )
-                matte_code = "matte_model_not_cached"
-            try:
-                if matte_error is None:
-                    presenter_probe = (
-                        render_foreground_alpha_webm_from_segments(
-                            source_video,
-                            source_segments,
-                            presenter_dest,
-                            fps=profile.fps_num,
-                            segment_frame_fn=matte_segment_fn,
-                            timeout_sec=matte_timeout_sec,
-                            allow_matte_download=(
-                                effective_allow_download
-                            ),
-                        )
-                    )
-            except FileNotFoundError as exc:
-                if "matte_model_not_cached" not in str(exc):
-                    raise
-                matte_error = exc
-                matte_code = "matte_model_not_cached"
-            except TimeoutError as exc:
-                if "matte_timeout" not in str(exc):
-                    raise
-                matte_error = exc
-                matte_code = "matte_timeout"
-            except RuntimeError as exc:
-                if "matte_dependency_missing" not in str(exc):
-                    raise
-                matte_error = exc
-                matte_code = "matte_dependency_missing"
-            if matte_error is not None:
-                if (
-                    fallback_on_matte_error
-                    or placement.fallback_on_matte_error
-                ):
-                    warnings.append(
-                        f"text_behind_matte_fallback:{uid}:{matte_code}"
-                    )
-                    presenter_probe = None
-                else:
-                    raise matte_error
-            entries.append(
-                AssetEntry(
-                    asset_id=uid,
-                    stage="motion",
-                    kind="video",
-                    path=str(sign_dest.resolve()),
-                    start_sec=float(placement.start_sec),
-                    end_sec=float(placement.end_sec),
-                    duration_sec=duration,
-                    z_hint=20,
-                    provider=placement.provider,
-                    creator=placement.creator,
-                    license=placement.license,
-                    license_version=placement.license_version,
-                    source_url=_clean_source_url(placement.source_url),
-                    approved=placement.approved,
-                    meta={
-                        **_video_entry_meta(sign_probe, profile),
-                        "has_alpha": probe_webm_has_alpha(sign_dest),
-                        "template": "kinetic_title",
-                        "text_behind": True,
-                    },
-                )
-            )
-            if presenter_probe is not None:
                 entries.append(
                     AssetEntry(
-                        asset_id=f"{uid}_fg"[:64],
+                        asset_id=uid,
                         stage="motion",
                         kind="video",
-                        path=str(presenter_dest.resolve()),
+                        path=str(dest.resolve()),
                         start_sec=float(placement.start_sec),
                         end_sec=float(placement.end_sec),
                         duration_sec=duration,
-                        z_hint=30,
+                        z_hint=20,
                         provider=placement.provider,
                         creator=placement.creator,
                         license=placement.license,
@@ -878,36 +548,402 @@ def apply_motion_project(
                         source_url=_clean_source_url(placement.source_url),
                         approved=placement.approved,
                         meta={
-                            **_video_entry_meta(presenter_probe, profile),
-                            "has_alpha": probe_webm_has_alpha(
-                                presenter_dest
-                            ),
-                            "text_behind_presenter": True,
+                            **_video_entry_meta(probe, profile),
+                            "has_alpha": probe_webm_has_alpha(dest),
+                            "template": placement.template,
                         },
                     )
                 )
-            review_items.append(
-                ReviewItem(
-                    asset_id=uid,
-                    kind="video",
-                    local_path=str(sign_dest.resolve()),
-                    start_sec=float(placement.start_sec),
-                    end_sec=float(placement.end_sec),
-                    spoken_context=placement.text,
-                    title=placement.title or placement.text,
-                    note=(
-                        "text_behind sign only (matte fallback)"
-                        if presenter_probe is None
-                        else "text_behind sign+presenter"
-                    ),
-                    creator=placement.creator,
-                    license=placement.license,
-                    license_version=placement.license_version,
-                    provider=placement.provider,
-                    source_url=_clean_source_url(placement.source_url),
+                review_items.append(
+                    ReviewItem(
+                        asset_id=uid,
+                        kind="video",
+                        local_path=str(dest.resolve()),
+                        start_sec=float(placement.start_sec),
+                        end_sec=float(placement.end_sec),
+                        spoken_context="",
+                        title=placement.title
+                        or f"{placement.template}:{uid}",
+                        note=f"graphic template={placement.template}",
+                        creator=placement.creator,
+                        license=placement.license,
+                        license_version=placement.license_version,
+                        provider=placement.provider,
+                        source_url=_clean_source_url(placement.source_url),
+                    )
                 )
-            )
+            elif placement.kind == "perspective_25d":
+                assert local is not None
+                corners = (
+                    placement.corners
+                    if placement.corners is not None
+                    else perspective_preset_corners(
+                        placement.preset or "tilt_left"
+                    )
+                )
+                catalog_entry = catalog_by_path.get(str(local.resolve()))
+                eff_creator = placement.creator
+                eff_license = placement.license
+                eff_license_version = placement.license_version
+                eff_provider = placement.provider
+                eff_source_url = placement.source_url
+                if catalog_entry is not None:
+                    eff_creator = eff_creator or str(
+                        catalog_entry.get("creator") or ""
+                    )
+                    if eff_license in {"", "local_curated", "unknown"}:
+                        eff_license = str(
+                            catalog_entry.get("license") or eff_license
+                        )
+                    eff_license_version = eff_license_version or str(
+                        catalog_entry.get("license_version") or ""
+                    )
+                    if eff_provider == "local":
+                        eff_provider = str(
+                            catalog_entry.get("provider") or eff_provider
+                        )
+                    eff_source_url = eff_source_url or str(
+                        catalog_entry.get("source_url") or ""
+                    )
+                suffix = local.suffix.lower()
+                asset_path = local
+                blur_bg = False
+                if suffix in _IMAGE_EXTENSIONS:
+                    width, height = _image_size(local)
+                    if _aspect_diverges(width, height, profile):
+                        asset_path = _prepare_blur_bg_image(
+                            local,
+                            assets_dir / f"{uid}_blur.png",
+                            profile,
+                        )
+                        width, height = _image_size(asset_path)
+                        blur_bg = True
+                    kind: Literal["image", "video"] = "image"
+                    meta: dict[str, Any] = {
+                        "width": width,
+                        "height": height,
+                        "asset_duration_frames": _frame_at(
+                            duration, profile
+                        ),
+                        "corners": corners.model_dump(mode="json"),
+                        "blur_bg": blur_bg,
+                    }
+                    review_kind: Literal["video", "image"] = "image"
+                elif suffix in _VIDEO_EXTENSIONS:
+                    kind = "video"
+                    review_kind = "video"
+                    try:
+                        probe = probe_media(local)
+                    except CoreMediaError as exc:
+                        raise ValueError("invalid_motion_video") from exc
+                    if not probe.has_video:
+                        raise ValueError("invalid_motion_video")
+                    source_in_frame = _frame_at(
+                        max(0.0, float(placement.source_start_sec)),
+                        profile,
+                    )
+                    if _aspect_diverges(
+                        int(probe.width), int(probe.height), profile
+                    ):
+                        asset_path = _prepare_blur_bg_video(
+                            local,
+                            assets_dir / f"{uid}_blur.mkv",
+                            profile=profile,
+                            probe=probe,
+                            start_sec=float(placement.source_start_sec),
+                            duration_sec=duration,
+                        )
+                        probe = probe_media(asset_path)
+                        source_in_frame = 0
+                        blur_bg = True
+                    meta = {
+                        **_video_entry_meta(probe, profile),
+                        "corners": corners.model_dump(mode="json"),
+                        "blur_bg": blur_bg,
+                        "source_in_frame": source_in_frame,
+                    }
+                else:
+                    raise ValueError("invalid_motion_media")
+                entries.append(
+                    AssetEntry(
+                        asset_id=uid,
+                        stage="motion",
+                        kind=kind,
+                        path=str(asset_path),
+                        start_sec=float(placement.start_sec),
+                        end_sec=float(placement.end_sec),
+                        duration_sec=duration,
+                        z_hint=15,
+                        provider=eff_provider,
+                        creator=eff_creator,
+                        license=eff_license,
+                        license_version=eff_license_version,
+                        source_url=_clean_source_url(eff_source_url),
+                        approved=placement.approved,
+                        meta=meta,
+                    )
+                )
+                review_items.append(
+                    ReviewItem(
+                        asset_id=uid,
+                        kind=review_kind,
+                        local_path=str(local),
+                        start_sec=float(placement.start_sec),
+                        end_sec=float(placement.end_sec),
+                        spoken_context="",
+                        title=placement.title or local.stem,
+                        note="perspective_25d",
+                        creator=eff_creator,
+                        license=eff_license,
+                        license_version=eff_license_version,
+                        provider=eff_provider,
+                        source_url=_clean_source_url(eff_source_url),
+                    )
+                )
+            elif placement.kind == "web_scroll":
+                scroll_dest = assets_dir / f"{uid}.mp4"
+                scroll_probe = capture_web_scroll_mp4(
+                    placement.url,
+                    scroll_dest,
+                    width=profile.width,
+                    height=profile.height,
+                    fps=profile.fps_num,
+                    duration_sec=duration,
+                    scroll_speed_px_s=float(placement.scroll_speed_px_s),
+                )
+                entries.append(
+                    AssetEntry(
+                        asset_id=uid,
+                        stage="motion",
+                        kind="video",
+                        path=str(scroll_dest.resolve()),
+                        start_sec=float(placement.start_sec),
+                        end_sec=float(placement.end_sec),
+                        duration_sec=duration,
+                        z_hint=20,
+                        provider=placement.provider,
+                        creator=placement.creator,
+                        license=placement.license,
+                        license_version=placement.license_version,
+                        source_url=_clean_source_url(placement.url),
+                        approved=placement.approved,
+                        meta={
+                            **_video_entry_meta(scroll_probe, profile),
+                            "has_alpha": probe_webm_has_alpha(scroll_dest),
+                            "web_scroll": True,
+                            "url": placement.url,
+                            "scroll_speed_px_s": float(
+                                placement.scroll_speed_px_s
+                            ),
+                        },
+                    )
+                )
+                review_items.append(
+                    ReviewItem(
+                        asset_id=uid,
+                        kind="video",
+                        local_path=str(scroll_dest.resolve()),
+                        start_sec=float(placement.start_sec),
+                        end_sec=float(placement.end_sec),
+                        spoken_context=placement.url,
+                        title=placement.title or placement.url,
+                        note="web_scroll",
+                        creator=placement.creator,
+                        license=placement.license,
+                        license_version=placement.license_version,
+                        provider=placement.provider,
+                        source_url=_clean_source_url(placement.url),
+                    )
+                )
+            elif placement.kind == "camera_fx":
+                effect = placement.effect or "zoom_in"
+                if duration < 0.5:
+                    warnings.append(f"camera_fx_clip_too_short:{uid}")
+                else:
+                    duration_frames = max(
+                        1,
+                        _frame_at(float(placement.end_sec), profile)
+                        - _frame_at(float(placement.start_sec), profile),
+                    )
+                    camera_fx_items.append(
+                        {
+                            "asset_id": uid,
+                            "start_sec": float(placement.start_sec),
+                            "end_sec": float(placement.end_sec),
+                            "effect": effect,
+                            "keyframes": build_camera_fx_keyframes(
+                                effect,
+                                duration_frames=duration_frames,
+                                width=int(profile.width),
+                                height=int(profile.height),
+                                fps=max(
+                                    1,
+                                    int(
+                                        round(
+                                            profile.fps_num
+                                            / max(1, profile.fps_den)
+                                        )
+                                    ),
+                                ),
+                            ),
+                        }
+                    )
+            else:  # text_behind
+                sign_dest = assets_dir / f"{uid}_sign.webm"
+                sign_probe = _render_graphic(
+                    template="kinetic_title",
+                    params={
+                        "title": placement.text,
+                        "subtitle": placement.subtitle,
+                        "accent_color": placement.accent_color,
+                    },
+                    duration_sec=duration,
+                    dest=sign_dest,
+                    profile=profile,
+                    theme=placement.theme,
+                    theme_path=placement.theme_path,
+                    browser=shared_browser,
+                )
+                presenter_dest = assets_dir / f"{uid}_presenter.webm"
+                source_segments = map_edited_window_to_source(
+                    base,
+                    float(placement.start_sec),
+                    float(placement.end_sec),
+                )
+                if not source_segments:
+                    raise ValueError("motion_out_of_bounds")
+                presenter_probe = None
+                matte_error: Exception | None = None
+                matte_code = ""
+                effective_allow_download = bool(
+                    allow_matte_download
+                    or placement.allow_matte_download
+                )
+                if (
+                    matte_segment_fn is None
+                    and not effective_allow_download
+                    and not matte_model_cached()
+                ):
+                    matte_error = FileNotFoundError(
+                        "matte_model_not_cached"
+                    )
+                    matte_code = "matte_model_not_cached"
+                try:
+                    if matte_error is None:
+                        presenter_probe = (
+                            render_foreground_alpha_webm_from_segments(
+                                source_video,
+                                source_segments,
+                                presenter_dest,
+                                fps=profile.fps_num,
+                                segment_frame_fn=matte_segment_fn,
+                                timeout_sec=matte_timeout_sec,
+                                allow_matte_download=(
+                                    effective_allow_download
+                                ),
+                            )
+                        )
+                except FileNotFoundError as exc:
+                    if "matte_model_not_cached" not in str(exc):
+                        raise
+                    matte_error = exc
+                    matte_code = "matte_model_not_cached"
+                except TimeoutError as exc:
+                    if "matte_timeout" not in str(exc):
+                        raise
+                    matte_error = exc
+                    matte_code = "matte_timeout"
+                except RuntimeError as exc:
+                    if "matte_dependency_missing" not in str(exc):
+                        raise
+                    matte_error = exc
+                    matte_code = "matte_dependency_missing"
+                if matte_error is not None:
+                    if (
+                        fallback_on_matte_error
+                        or placement.fallback_on_matte_error
+                    ):
+                        warnings.append(
+                            f"text_behind_matte_fallback:{uid}:{matte_code}"
+                        )
+                        presenter_probe = None
+                    else:
+                        raise matte_error
+                entries.append(
+                    AssetEntry(
+                        asset_id=uid,
+                        stage="motion",
+                        kind="video",
+                        path=str(sign_dest.resolve()),
+                        start_sec=float(placement.start_sec),
+                        end_sec=float(placement.end_sec),
+                        duration_sec=duration,
+                        z_hint=20,
+                        provider=placement.provider,
+                        creator=placement.creator,
+                        license=placement.license,
+                        license_version=placement.license_version,
+                        source_url=_clean_source_url(placement.source_url),
+                        approved=placement.approved,
+                        meta={
+                            **_video_entry_meta(sign_probe, profile),
+                            "has_alpha": probe_webm_has_alpha(sign_dest),
+                            "template": "kinetic_title",
+                            "text_behind": True,
+                        },
+                    )
+                )
+                if presenter_probe is not None:
+                    entries.append(
+                        AssetEntry(
+                            asset_id=f"{uid}_fg"[:64],
+                            stage="motion",
+                            kind="video",
+                            path=str(presenter_dest.resolve()),
+                            start_sec=float(placement.start_sec),
+                            end_sec=float(placement.end_sec),
+                            duration_sec=duration,
+                            z_hint=30,
+                            provider=placement.provider,
+                            creator=placement.creator,
+                            license=placement.license,
+                            license_version=placement.license_version,
+                            source_url=_clean_source_url(placement.source_url),
+                            approved=placement.approved,
+                            meta={
+                                **_video_entry_meta(presenter_probe, profile),
+                                "has_alpha": probe_webm_has_alpha(
+                                    presenter_dest
+                                ),
+                                "text_behind_presenter": True,
+                            },
+                        )
+                    )
+                review_items.append(
+                    ReviewItem(
+                        asset_id=uid,
+                        kind="video",
+                        local_path=str(sign_dest.resolve()),
+                        start_sec=float(placement.start_sec),
+                        end_sec=float(placement.end_sec),
+                        spoken_context=placement.text,
+                        title=placement.title or placement.text,
+                        note=(
+                            "text_behind sign only (matte fallback)"
+                            if presenter_probe is None
+                            else "text_behind sign+presenter"
+                        ),
+                        creator=placement.creator,
+                        license=placement.license,
+                        license_version=placement.license_version,
+                        provider=placement.provider,
+                        source_url=_clean_source_url(placement.source_url),
+                    )
+                )
 
+    finally:
+        if browser_session is not None:
+            browser_session.__exit__(None, None, None)
     source_stem = Path(job.source_video).stem
     stage_path: Path | None = None
     if project_name:

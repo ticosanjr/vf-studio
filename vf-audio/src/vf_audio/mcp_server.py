@@ -355,6 +355,7 @@ def audio_search_impl(
     allow_attribution: bool = False,
     providers: list[str] | None = None,
     allow_vocals: bool = False,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid audio."""
     candidates, warnings = search_audio(
@@ -367,6 +368,7 @@ def audio_search_impl(
         allow_attribution=allow_attribution,
         providers=providers,
         allow_vocals=allow_vocals,
+        use_cache=use_cache,
     )
     return {
         "ok": True,
@@ -392,6 +394,7 @@ def audio_search(
     allow_attribution: bool = False,
     providers: list[str] | None = None,
     allow_vocals: bool = False,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid audio."""
     return audio_search_impl(
@@ -404,6 +407,7 @@ def audio_search(
         allow_attribution=allow_attribution,
         providers=providers,
         allow_vocals=allow_vocals,
+        use_cache=use_cache,
     )
 
 

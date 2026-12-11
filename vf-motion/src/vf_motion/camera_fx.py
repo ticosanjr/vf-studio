@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import unicodedata
 from collections.abc import Sequence
 from typing import Any
@@ -44,17 +45,19 @@ def _rect_keyframe(
     height: int,
     scale: float,
     x_shift: float = 0.0,
+    y_shift: float = 0.0,
+    rotation: float = 0.0,
 ) -> dict[str, Any]:
     rect_w = max(2, int(round(width * scale)))
     rect_h = max(2, int(round(height * scale)))
     return {
         "frame_offset": int(frame_offset),
         "x": int(round((width - rect_w) / 2.0 + x_shift)),
-        "y": int(round((height - rect_h) / 2.0)),
+        "y": int(round((height - rect_h) / 2.0 + y_shift)),
         "width": rect_w,
         "height": rect_h,
         "opacity": 1.0,
-        "rotation": 0.0,
+        "rotation": round(float(rotation), 3),
     }
 
 
@@ -72,6 +75,7 @@ def build_camera_fx_keyframes(
     width: int,
     height: int,
     intensity: float = PUNCH_IN_INTENSITY,
+    fps: int = 30,
 ) -> list[dict[str, Any]]:
     """Build scale keyframes (offsets relative to the fx window start)."""
     duration = max(1, int(duration_frames))
@@ -148,6 +152,87 @@ def build_camera_fx_keyframes(
                     height=height,
                     scale=DRIFT_PAN_SCALE,
                     x_shift=-slack * frac + slack / 2.0,
+                )
+            )
+        return _dedupe_sorted(points)
+    if effect == "jump_punch_in":
+        return _dedupe_sorted(
+            [
+                _rect_keyframe(
+                    0, width=width, height=height, scale=1.15
+                ),
+                _rect_keyframe(
+                    last, width=width, height=height, scale=1.15
+                ),
+            ]
+        )
+    if effect == "snap_zoom_in":
+        ramp = max(
+            1,
+            min(
+                duration // 3,
+                int(round(0.20 * max(1, int(fps)))),
+            ),
+        )
+        return _dedupe_sorted(
+            [
+                _rect_keyframe(0, width=width, height=height, scale=1.0),
+                _rect_keyframe(
+                    min(ramp, last),
+                    width=width,
+                    height=height,
+                    scale=1.14,
+                ),
+                _rect_keyframe(
+                    max(0, last - ramp),
+                    width=width,
+                    height=height,
+                    scale=1.14,
+                ),
+                _rect_keyframe(last, width=width, height=height, scale=1.0),
+            ]
+        )
+    if effect == "snap_zoom_out":
+        ramp = max(
+            1,
+            min(
+                duration // 3,
+                int(round(0.25 * max(1, int(fps)))),
+            ),
+        )
+        return _dedupe_sorted(
+            [
+                _rect_keyframe(
+                    0, width=width, height=height, scale=1.18
+                ),
+                _rect_keyframe(
+                    min(ramp, last),
+                    width=width,
+                    height=height,
+                    scale=1.0,
+                ),
+                _rect_keyframe(last, width=width, height=height, scale=1.0),
+            ]
+        )
+    if effect == "micro_drift":
+        steps = max(2, min(7, duration))
+        points = []
+        for step in range(steps):
+            offset = (
+                last
+                if step == steps - 1
+                else int(round(step * last / (steps - 1)))
+            )
+            frac = offset / last if last > 0 else 1.0
+            points.append(
+                _rect_keyframe(
+                    offset,
+                    width=width,
+                    height=height,
+                    scale=1.04,
+                    x_shift=12.0 * math.sin(2 * math.pi * frac),
+                    y_shift=8.0 * math.sin(4 * math.pi * frac),
+                    rotation=0.3 * math.sin(2 * math.pi * frac + math.pi / 2),
                 )
             )
         return _dedupe_sorted(points)
@@ -273,22 +358,33 @@ def suggest_camera_fx(
             consider(start, end, "zoom_out", "closing", 3.0, ["closing"])
         elif is_turn:
             consider(
-                start, end, "zoom_in", "editorial_turn", 4.0, ["turn"]
+                start,
+                end,
+                "snap_zoom_out",
+                "editorial_turn",
+                4.0,
+                ["turn"],
             )
         elif is_question:
-            consider(start, end, "punch_in", "question", 5.0, ["question"])
+            consider(
+                start, end, "jump_punch_in", "question", 5.0, ["question"]
+            )
         elif is_metric:
-            consider(start, end, "punch_in", "metric", 5.0, ["metric"])
+            consider(
+                start, end, "jump_punch_in", "metric", 5.0, ["metric"]
+            )
         elif is_hook:
-            consider(start, end, "punch_in", "hook", 5.0, ["hook"])
+            consider(
+                start, end, "snap_zoom_in", "hook", 5.0, ["hook"]
+            )
 
     for run_start, run_end in _continuous_runs(sentences):
-        if run_end - run_start <= 25.0:
+        if run_end - run_start <= 20.0:
             continue
         consider(
             run_start,
             min(run_end, run_start + 40.0),
-            "drift_pan",
+            "micro_drift",
             "continuous_speech",
             2.0,
             ["continuous"],

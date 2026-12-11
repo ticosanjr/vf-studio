@@ -17,12 +17,19 @@ KenBurnsMotion = Literal[
     "zoom_out",
     "pan_left",
     "pan_right",
+    "tilt_up",
+    "tilt_down",
+    "diagonal_kb",
+    "slide_in_right",
+    "slide_in_bottom",
     "static",
 ]
 BrollKind = Literal["video", "image"]
 BrollProvider = Literal[
     "pexels",
     "pixabay",
+    "unsplash",
+    "coverr",
     "openverse",
     "wikimedia",
     "archive",
@@ -42,6 +49,8 @@ class BrollCandidate(BaseModel):
     license: str = "unknown"
     license_version: str = ""
     relevance_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    attribution_required: bool = False
+    download_location: str = ""
     source_url: str = ""
     download_url: str = ""
     local_path: str = ""

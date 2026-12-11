@@ -7,6 +7,8 @@ import json
 import re
 from typing import Any
 
+from vf_core.themes import BrandTheme, load_brand_theme
+
 from .models import MotionTemplateKind
 
 _COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -61,6 +63,36 @@ html, body {
 .callout-badge { display: inline-block; font-size: 16px; font-weight: 800;
   letter-spacing: 2px; padding: 7px 12px; border-radius: 8px; color: #111111; }
 .callout-text { font-size: 30px; font-weight: 700; line-height: 1.25; margin-top: 12px; }
+.wide-card { position: absolute; left: 64px; top: 64px; width: 62%; }
+.kicker { font-size: 20px; letter-spacing: 3px; text-transform: uppercase;
+  color: var(--vf-muted, #94A3B8); margin-bottom: 10px; }
+.compare-table { width: 100%; border-collapse: collapse; font-size: 26px; margin-top: 18px; }
+.compare-table th, .compare-table td { padding: 14px 16px;
+  border-bottom: 1px solid var(--vf-border, rgba(148,163,184,0.25)); text-align: left; }
+.compare-table td.win { background: var(--vf-accent, #38BDF8); color: #111111;
+  font-weight: 800; border-radius: 10px; }
+.steps { display: flex; gap: 28px; margin-top: 36px; }
+.step { flex: 1; text-align: center; }
+.step-dot { width: 54px; height: 54px; border-radius: 50%; margin: 0 auto 14px;
+  background: var(--vf-accent, #38BDF8); }
+.step.alt .step-dot { background: var(--vf-accent-2, #22D3EE); }
+.step-title { font-size: 26px; font-weight: 800; }
+.step-sub { font-size: 20px; opacity: 0.85; margin-top: 6px; }
+.quote-wrap { position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; text-align: center; padding: 0 10%; }
+.quote-text { font-size: 54px; font-weight: 800; line-height: 1.25; }
+.quote-author { font-size: 28px; font-weight: 800; margin-top: 24px; }
+.quote-role { font-size: 22px; opacity: 0.85; margin-top: 6px; }
+.checklist { position: absolute; top: 64px; max-width: 560px; }
+.checklist.right { right: 64px; }
+.checklist.left { left: 64px; }
+.check-item { display: flex; gap: 14px; font-size: 30px; font-weight: 700; margin: 18px 0; }
+.check-mark { color: var(--vf-accent, #38BDF8); font-weight: 900; }
+.legend { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 18px; font-size: 20px; }
+.legend-dot { width: 16px; height: 16px; border-radius: 4px;
+  display: inline-block; margin-right: 8px; }
+.donut-val { font-size: 52px; font-weight: 900; text-anchor: middle; }
+.donut-lab { font-size: 22px; opacity: 0.85; text-anchor: middle; }
 """
 
 _COMMON_JS = """
@@ -82,6 +114,48 @@ def _esc(value: Any) -> str:
 def _safe_color(value: Any) -> str:
     text = str(value or "")
     return text if _COLOR_RE.match(text) else "#FFD60A"
+
+
+_RGBA_RE = re.compile(
+    r"^rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,"
+    r"\s*(?:0|1|0?\.\d+)\s*\)$"
+)
+_FONT_RE = re.compile(r"^[A-Za-z0-9 ,\-']+$")
+
+
+def _accent_for(params: dict[str, Any], theme: BrandTheme | None) -> str:
+    raw = params.get("accent_color")
+    if isinstance(raw, str) and _COLOR_RE.match(raw):
+        return raw
+    if theme is not None:
+        return theme.accent_color
+    return "#FFD60A"
+
+
+def _theme_css(theme: BrandTheme) -> str:
+    bg = theme.bg_rgba if _RGBA_RE.match(theme.bg_rgba) else "rgba(15, 23, 42, 0.90)"
+    border = (
+        theme.border_rgba
+        if _RGBA_RE.match(theme.border_rgba)
+        else "rgba(148, 163, 184, 0.25)"
+    )
+    font = (
+        theme.font_family
+        if _FONT_RE.match(theme.font_family)
+        else "Segoe UI, Arial, sans-serif"
+    )
+    return (
+        ":root{"
+        f"--vf-accent:{theme.accent_color};"
+        f"--vf-accent-2:{theme.secondary_color};"
+        f"--vf-bg:{bg};"
+        f"--vf-border:{border};"
+        f"--vf-text:{theme.text_color};"
+        f"--vf-muted:{theme.muted_color};"
+        f"--vf-font:{font};"
+        "}"
+        "body{font-family:var(--vf-font);color:var(--vf-text);}"
+    )
 
 
 def _number(value: Any, default: float = 0.0) -> float:
@@ -110,6 +184,12 @@ _PORTRAIT_CSS = """
 .stage.portrait .callout.top_right { top: 4%; right: 4%; }
 .stage.portrait .callout.top_left { top: 4%; left: 4%; }
 .stage.portrait .callout.bottom_center { bottom: 6%; left: 50%; }
+.stage.portrait .wide-card { left: 4%; right: 4%; top: 5%; width: auto; }
+.stage.portrait .compare-table { font-size: 20px; }
+.stage.portrait .steps { flex-direction: column; gap: 18px; }
+.stage.portrait .checklist { left: 4%; right: 4%; max-width: none; }
+.stage.portrait .quote-text { font-size: 40px; }
+.stage.portrait .chart-title { font-size: 34px; }
 """
 
 
@@ -119,23 +199,24 @@ def _document(
     *,
     width: int = 1920,
     height: int = 1080,
+    theme_css: str = "",
 ) -> str:
     portrait = height > width
     stage_class = "stage portrait" if portrait else "stage"
     extra_css = _PORTRAIT_CSS if portrait else ""
     return (
         "<!doctype html>\n<html><head><meta charset=\"utf-8\">"
-        "<style>" + _BASE_CSS + extra_css + "</style></head><body>"
+        "<style>" + _BASE_CSS + theme_css + extra_css + "</style></head><body>"
         f"<div class=\"{stage_class}\">" + body + "</div>"
         "<script>" + _COMMON_JS + script + "</script>"
         "</body></html>"
     )
 
 
-def _kpi_counter(params: dict[str, Any]) -> tuple[str, str]:
+def _kpi_counter(params: dict[str, Any], theme: BrandTheme | None = None) -> tuple[str, str]:
     value_from = _number(params.get("value_from"), 0.0)
     value_to = _number(params.get("value_to"), 0.0)
-    accent = _safe_color(params.get("accent_color"))
+    accent = _accent_for(params, theme)
     decimals = 0 if float(value_to).is_integer() else 2
     body = (
         '<div class="card bottom-left" id="kpiCard">'
@@ -163,7 +244,7 @@ def _kpi_counter(params: dict[str, Any]) -> tuple[str, str]:
     return body, script
 
 
-def _bar_chart(params: dict[str, Any]) -> tuple[str, str]:
+def _bar_chart(params: dict[str, Any], theme: BrandTheme | None = None) -> tuple[str, str]:
     bars = params.get("bars")
     if not isinstance(bars, list) or not bars:
         raise ValueError("invalid_template_param:bar_chart:bars")
@@ -178,7 +259,12 @@ def _bar_chart(params: dict[str, Any]) -> tuple[str, str]:
             {
                 "label": _esc(bar.get("label", "")),
                 "value": value,
-                "color": _safe_color(bar.get("color")),
+                "color": (
+                    bar.get("color")
+                    if isinstance(bar.get("color"), str)
+                    and _COLOR_RE.match(str(bar.get("color")))
+                    else (theme.accent_color if theme else "#FFD60A")
+                ),
             }
         )
     rows = ""
@@ -213,8 +299,10 @@ def _bar_chart(params: dict[str, Any]) -> tuple[str, str]:
     return body, script
 
 
-def _lower_third(params: dict[str, Any], duration: float) -> tuple[str, str]:
-    accent = _safe_color(params.get("accent_color"))
+def _lower_third(
+    params: dict[str, Any], duration: float, theme: BrandTheme | None = None
+) -> tuple[str, str]:
+    accent = _accent_for(params, theme)
     body = (
         '<div class="lower-third" id="lt">'
         '<div class="lt-bar" style="background:' + accent + '"></div>'
@@ -236,8 +324,8 @@ def _lower_third(params: dict[str, Any], duration: float) -> tuple[str, str]:
     return body, script
 
 
-def _news_card(params: dict[str, Any]) -> tuple[str, str]:
-    accent = _safe_color(params.get("accent_color"))
+def _news_card(params: dict[str, Any], theme: BrandTheme | None = None) -> tuple[str, str]:
+    accent = _accent_for(params, theme)
     body = (
         '<div class="card news-card" id="news">'
         '<span class="news-source" style="background:' + accent + '">'
@@ -259,8 +347,8 @@ def _news_card(params: dict[str, Any]) -> tuple[str, str]:
     return body, script
 
 
-def _kinetic_title(params: dict[str, Any]) -> tuple[str, str]:
-    accent = _safe_color(params.get("accent_color"))
+def _kinetic_title(params: dict[str, Any], theme: BrandTheme | None = None) -> tuple[str, str]:
+    accent = _accent_for(params, theme)
     body = (
         '<div class="kinetic" id="kinetic">'
         '<div class="kinetic-title" style="color:' + accent + '">'
@@ -280,8 +368,8 @@ def _kinetic_title(params: dict[str, Any]) -> tuple[str, str]:
     return body, script
 
 
-def _callout_box(params: dict[str, Any]) -> tuple[str, str]:
-    accent = _safe_color(params.get("accent_color"))
+def _callout_box(params: dict[str, Any], theme: BrandTheme | None = None) -> tuple[str, str]:
+    accent = _accent_for(params, theme)
     position = str(params.get("position") or "top_right")
     if position not in {"top_right", "top_left", "bottom_center"}:
         position = "top_right"
@@ -305,6 +393,302 @@ def _callout_box(params: dict[str, Any]) -> tuple[str, str]:
     return body, script
 
 
+
+
+def _line_chart(
+    params: dict[str, Any], theme: BrandTheme | None = None
+) -> tuple[str, str]:
+    points = params.get("points")
+    if not isinstance(points, list) or len(points) < 2:
+        raise ValueError("line_chart_requires_two_points")
+    accent = _accent_for(params, theme)
+    secondary = theme.secondary_color if theme else "#22D3EE"
+    cleaned: list[tuple[str, float]] = []
+    for point in points:
+        if not isinstance(point, dict):
+            raise ValueError("line_chart_requires_two_points")
+        cleaned.append(
+            (_esc(point.get("label", "")), _number(point.get("value")))
+        )
+    values = [value for _label, value in cleaned]
+    low, high = min(values), max(values)
+    span = (high - low) or 1.0
+    width_vb, height_vb, pad = 800, 340, 40
+    coords: list[tuple[float, float]] = []
+    for index, (_label, value) in enumerate(cleaned):
+        x = pad + index * (width_vb - 2 * pad) / (len(cleaned) - 1)
+        y = height_vb - pad - ((value - low) / span) * (height_vb - 2 * pad)
+        coords.append((x, y))
+    polyline_points = " ".join(f"{x:.1f},{y:.1f}" for x, y in coords)
+    elements = ""
+    for index, ((label, value), (x, y)) in enumerate(
+        zip(cleaned, coords, strict=True)
+    ):
+        elements += (
+            f'<circle id="pt{index}" cx="{x:.1f}" cy="{y:.1f}" r="7" '
+            f'fill="{secondary}"/>'
+            f'<text x="{x:.1f}" y="{y - 16:.1f}" text-anchor="middle" '
+            f'font-size="20" fill="#FFFFFF">{_esc(value)}</text>'
+            f'<text x="{x:.1f}" y="{height_vb - 8}" text-anchor="middle" '
+            f'font-size="18" fill="#94A3B8">{label}</text>'
+        )
+    body = (
+        '<div class="card wide-card" id="lineCard">'
+        '<div class="kicker">' + _esc(params.get("kicker", "")) + "</div>"
+        '<div class="chart-title">' + _esc(params.get("title", "")) + "</div>"
+        f'<svg viewBox="0 0 {width_vb} {height_vb}" width="100%">'
+        f'<polyline id="linePath" points="{polyline_points}" fill="none" '
+        f'stroke="{accent}" stroke-width="5" pathLength="100" '
+        'stroke-dasharray="100" stroke-dashoffset="100"/>'
+        + elements
+        + "</svg>"
+        '<div class="kpi-label">' + _esc(params.get("unit", "")) + "</div>"
+        "</div>"
+    )
+    script = (
+        "const N=" + json.dumps(len(cleaned)) + ";\n"
+        + "window.__vfSetTime = function(t) {"
+        + "var p = __vfEaseOut(t / 1.1);"
+        + "var line = document.getElementById('linePath');"
+        + "if (line) { line.style.strokeDashoffset = String(100 * (1 - p)); }"
+        + "for (var i = 0; i < N; i++) {"
+        + "var el = document.getElementById('pt' + i);"
+        + "if (el) { el.style.opacity = String(__vfEaseOut((t - i * 0.12) / 0.4)); }"
+        + "}"
+        + "var card = document.getElementById('lineCard');"
+        + "if (card) { card.style.opacity = String(__vfEaseOut(t / 0.5)); }"
+        + "};"
+    )
+    return body, script
+
+
+def _donut_chart(
+    params: dict[str, Any], theme: BrandTheme | None = None
+) -> tuple[str, str]:
+    slices = params.get("slices")
+    if not isinstance(slices, list) or len(slices) < 2:
+        raise ValueError("invalid_template_param:donut_chart:slices")
+    cleaned: list[dict[str, Any]] = []
+    total = 0.0
+    for item in slices:
+        if not isinstance(item, dict):
+            raise ValueError("invalid_template_param:donut_chart:slices")
+        value = _number(item.get("value"))
+        total += value
+        cleaned.append(
+            {
+                "label": _esc(item.get("label", "")),
+                "value": value,
+                "color": item.get("color"),
+            }
+        )
+    if total <= 0:
+        raise ValueError("donut_chart_positive_values_required")
+    accent = _accent_for(params, theme)
+    secondary = theme.secondary_color if theme else "#22D3EE"
+    palette = [accent, secondary, "#FACC15", "#EC4899", "#A3E635"]
+    import math as _math
+
+    circumference = 2 * _math.pi * 130
+    arcs = ""
+    legend = ""
+    start_frac = 0.0
+    for index, item in enumerate(cleaned):
+        frac = item["value"] / total if total else 0.0
+        raw_color = item["color"]
+        color = (
+            raw_color
+            if isinstance(raw_color, str) and _COLOR_RE.match(raw_color)
+            else palette[index % len(palette)]
+        )
+        dash = max(0.0, frac * circumference - 6)
+        offset = circumference * 0.25 - start_frac * circumference
+        arcs += (
+            f'<circle cx="180" cy="180" r="130" fill="none" '
+            f'stroke="{color}" stroke-width="52" '
+            f'stroke-dasharray="{dash:.1f} {circumference - dash:.1f}" '
+            f'stroke-dashoffset="{offset:.1f}"/>'
+        )
+        legend += (
+            '<span><span class="legend-dot" style="background:'
+            + color
+            + '"></span>'
+            + item["label"]
+            + f' ({frac * 100:.0f}%)</span>'
+        )
+        start_frac += frac
+    body = (
+        '<div class="card wide-card" id="donutCard">'
+        '<div class="chart-title">' + _esc(params.get("title", "")) + "</div>"
+        '<svg id="donutSvg" viewBox="0 0 360 360" width="360">'
+        + arcs
+        + '<text class="donut-val" x="180" y="178" fill="#FFFFFF">'
+        + _esc(params.get("center_value", ""))
+        + '</text><text class="donut-lab" x="180" y="212" fill="#94A3B8">'
+        + _esc(params.get("center_label", ""))
+        + "</text></svg>"
+        + '<div class="legend">' + legend + "</div>"
+        "</div>"
+    )
+    script = (
+        "window.__vfSetTime = function(t) {"
+        + "var p = __vfEaseOut(t / 0.9);"
+        + "var el = document.getElementById('donutSvg');"
+        + "if (el) { el.style.opacity = String(p);"
+        + "el.style.transform = 'scale(' + (0.92 + 0.08 * p) + ')';"
+        + "el.style.transformOrigin = 'center'; }"
+        + "var card = document.getElementById('donutCard');"
+        + "if (card) { card.style.opacity = String(p); }"
+        + "};"
+    )
+    return body, script
+
+
+def _comparison_table(
+    params: dict[str, Any], theme: BrandTheme | None = None
+) -> tuple[str, str]:
+    winner = str(params.get("winner") or "right")
+    if winner not in {"left", "right", "none"}:
+        winner = "none"
+    rows_data = params.get("rows")
+    rows = ""
+    if isinstance(rows_data, list):
+        for row in rows_data:
+            if not isinstance(row, dict):
+                continue
+            left_cls = ' class="win"' if winner == "left" else ""
+            right_cls = ' class="win"' if winner == "right" else ""
+            rows += (
+                "<tr><td>" + _esc(row.get("criterion", "")) + "</td>"
+                + f"<td{left_cls}>" + _esc(row.get("left", "")) + "</td>"
+                + f"<td{right_cls}>" + _esc(row.get("right", "")) + "</td></tr>"
+            )
+    body = (
+        '<div class="card wide-card" id="compareCard">'
+        '<div class="chart-title">' + _esc(params.get("title", "")) + "</div>"
+        '<table class="compare-table"><thead><tr><th></th><th>'
+        + _esc(params.get("left_header", ""))
+        + "</th><th>"
+        + _esc(params.get("right_header", ""))
+        + "</th></tr></thead><tbody>"
+        + rows
+        + "</tbody></table></div>"
+    )
+    script = (
+        "window.__vfSetTime = function(t) {"
+        + "var p = __vfEaseOut(t / 0.6);"
+        + "var el = document.getElementById('compareCard');"
+        + "if (el) { el.style.opacity = String(p);"
+        + "el.style.transform = 'translateY(' + ((1-p)*24) + 'px)'; }"
+        + "};"
+    )
+    return body, script
+
+
+def _timeline_steps(
+    params: dict[str, Any], theme: BrandTheme | None = None
+) -> tuple[str, str]:
+    steps = params.get("steps")
+    if not isinstance(steps, list) or not (2 <= len(steps) <= 5):
+        raise ValueError("invalid_template_param:timeline_steps:steps")
+    blocks = ""
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            raise ValueError("invalid_template_param:timeline_steps:steps")
+        alt = " alt" if index % 2 else ""
+        blocks += (
+            f'<div class="step{alt}" id="step{index}">'
+            '<div class="step-dot"></div>'
+            '<div class="step-title">' + _esc(step.get("title", "")) + "</div>"
+            '<div class="step-sub">' + _esc(step.get("subtitle", "")) + "</div>"
+            "</div>"
+        )
+    body = (
+        '<div class="card wide-card" id="stepsCard">'
+        '<div class="chart-title">' + _esc(params.get("heading", "")) + "</div>"
+        '<div class="steps">' + blocks + "</div></div>"
+    )
+    script = (
+        "const N=" + json.dumps(len(steps)) + ";\n"
+        + "window.__vfSetTime = function(t) {"
+        + "for (var i = 0; i < N; i++) {"
+        + "var p = __vfEaseOut((t - i * 0.25) / 0.4);"
+        + "var el = document.getElementById('step' + i);"
+        + "if (el) { el.style.opacity = String(p);"
+        + "el.style.transform = 'translateY(' + ((1-p)*20) + 'px)'; }"
+        + "}"
+        + "var card = document.getElementById('stepsCard');"
+        + "if (card) { card.style.opacity = String(__vfEaseOut(t / 0.5)); }"
+        + "};"
+    )
+    return body, script
+
+
+def _quote_card(
+    params: dict[str, Any], theme: BrandTheme | None = None
+) -> tuple[str, str]:
+    accent = _accent_for(params, theme)
+    body = (
+        '<div class="quote-wrap" id="quoteCard">'
+        '<div class="quote-text">&ldquo;'
+        + _esc(params.get("quote", ""))
+        + "&rdquo;</div>"
+        '<div class="quote-author" style="color:' + accent + '">'
+        + _esc(params.get("author", ""))
+        + '</div><div class="quote-role">'
+        + _esc(params.get("role", ""))
+        + "</div></div>"
+    )
+    script = (
+        "window.__vfSetTime = function(t) {"
+        + "var p = __vfEaseOut(t / 0.7);"
+        + "var el = document.getElementById('quoteCard');"
+        + "if (el) { el.style.opacity = String(p);"
+        + "el.style.transform = 'scale(' + (0.94 + 0.06 * p) + ')'; }"
+        + "};"
+    )
+    return body, script
+
+
+def _bullet_checklist(
+    params: dict[str, Any], theme: BrandTheme | None = None
+) -> tuple[str, str]:
+    items = params.get("items")
+    if not isinstance(items, list) or not items:
+        raise ValueError("invalid_template_param:bullet_checklist:items")
+    position = str(params.get("position") or "right")
+    if position not in {"left", "right"}:
+        position = "right"
+    rows = ""
+    for index, item in enumerate(items):
+        rows += (
+            f'<div class="check-item" id="chk{index}">'
+            '<span class="check-mark">&#10003;</span><span>'
+            + _esc(item)
+            + "</span></div>"
+        )
+    body = (
+        f'<div class="card checklist {position}" id="checkCard">'
+        '<div class="chart-title">' + _esc(params.get("title", "")) + "</div>"
+        + rows
+        + "</div>"
+    )
+    script = (
+        "const N=" + json.dumps(len(items)) + ";\n"
+        + "window.__vfSetTime = function(t) {"
+        + "for (var i = 0; i < N; i++) {"
+        + "var p = __vfEaseOut((t - i * 0.18) / 0.4);"
+        + "var el = document.getElementById('chk' + i);"
+        + "if (el) { el.style.opacity = String(p);"
+        + "el.style.transform = 'translateX(' + ((1-p)*24) + 'px)'; }"
+        + "}"
+        + "var card = document.getElementById('checkCard');"
+        + "if (card) { card.style.opacity = String(__vfEaseOut(t / 0.5)); }"
+        + "};"
+    )
+    return body, script
+
+
 def render_template(
     template: MotionTemplateKind,
     params: dict[str, Any] | None = None,
@@ -312,21 +696,182 @@ def render_template(
     width: int = 1920,
     height: int = 1080,
     duration_sec: float = 3.5,
+    theme: str = "default",
+    theme_path: str = "",
 ) -> str:
     """Render one deterministic offline HTML template document."""
     values: dict[str, Any] = dict(params or {})
+    brand_theme = load_brand_theme(
+        theme or "default",
+        theme_path=theme_path or None,
+    )
     if template == "kpi_counter":
-        body, script = _kpi_counter(values)
+        body, script = _kpi_counter(values, brand_theme)
     elif template == "bar_chart":
-        body, script = _bar_chart(values)
+        body, script = _bar_chart(values, brand_theme)
     elif template == "lower_third":
-        body, script = _lower_third(values, duration_sec)
+        body, script = _lower_third(values, duration_sec, brand_theme)
     elif template == "news_card":
-        body, script = _news_card(values)
+        body, script = _news_card(values, brand_theme)
     elif template == "kinetic_title":
-        body, script = _kinetic_title(values)
+        body, script = _kinetic_title(values, brand_theme)
     elif template == "callout_box":
-        body, script = _callout_box(values)
+        body, script = _callout_box(values, brand_theme)
+    elif template == "line_chart":
+        body, script = _line_chart(values, brand_theme)
+    elif template == "donut_chart":
+        body, script = _donut_chart(values, brand_theme)
+    elif template == "comparison_table":
+        body, script = _comparison_table(values, brand_theme)
+    elif template == "timeline_steps":
+        body, script = _timeline_steps(values, brand_theme)
+    elif template == "quote_card":
+        body, script = _quote_card(values, brand_theme)
+    elif template == "bullet_checklist":
+        body, script = _bullet_checklist(values, brand_theme)
     else:
         raise ValueError("unknown_motion_template")
-    return _document(body, script, width=width, height=height)
+    return _document(
+        body,
+        script,
+        width=width,
+        height=height,
+        theme_css=_theme_css(brand_theme),
+    )
+
+
+render_template_html = render_template
+
+
+def list_templates() -> list[dict[str, Any]]:
+    """List the 12 templates with required params and examples."""
+    return [
+        {
+            "name": "kpi_counter",
+            "required": ["value_to"],
+            "example_params": {
+                "value_from": 0,
+                "value_to": 42,
+                "prefix": "R$ ",
+                "label": "receita",
+                "accent_color": "#FFD60A",
+            },
+        },
+        {
+            "name": "bar_chart",
+            "required": ["bars"],
+            "example_params": {
+                "title": "Vendas",
+                "bars": [{"label": "Jan", "value": 10}],
+            },
+        },
+        {
+            "name": "lower_third",
+            "required": ["name"],
+            "example_params": {
+                "name": "Ana Silva",
+                "role": "Especialista",
+                "accent_color": "#FFD60A",
+            },
+        },
+        {
+            "name": "news_card",
+            "required": ["headline"],
+            "example_params": {
+                "source": "VF NEWS",
+                "headline": "Mercado em alta",
+                "highlight": "hoje",
+                "accent_color": "#FFD60A",
+            },
+        },
+        {
+            "name": "kinetic_title",
+            "required": ["title"],
+            "example_params": {
+                "title": "Título Grande",
+                "subtitle": "subtítulo",
+                "accent_color": "#FFD60A",
+            },
+        },
+        {
+            "name": "callout_box",
+            "required": ["text"],
+            "example_params": {
+                "badge": "NOVO",
+                "text": "Veja este detalhe",
+                "position": "top_right",
+                "accent_color": "#FFD60A",
+            },
+        },
+        {
+            "name": "line_chart",
+            "required": ["title", "points"],
+            "example_params": {
+                "title": "Receita anual",
+                "unit": "R$ mil",
+                "points": [
+                    {"label": "Jan", "value": 10},
+                    {"label": "Fev", "value": 18},
+                ],
+            },
+        },
+        {
+            "name": "donut_chart",
+            "required": ["title", "slices"],
+            "example_params": {
+                "title": "Participação",
+                "center_value": "100%",
+                "center_label": "total",
+                "slices": [
+                    {"label": "Desktop", "value": 60},
+                    {"label": "Mobile", "value": 40},
+                ],
+            },
+        },
+        {
+            "name": "comparison_table",
+            "required": ["title", "left_header", "right_header", "rows"],
+            "example_params": {
+                "title": "Antes x depois",
+                "left_header": "Antes",
+                "right_header": "Depois",
+                "winner": "right",
+                "rows": [
+                    {
+                        "criterion": "Tempo",
+                        "left": "2h",
+                        "right": "20min",
+                    }
+                ],
+            },
+        },
+        {
+            "name": "timeline_steps",
+            "required": ["heading", "steps"],
+            "example_params": {
+                "heading": "Roteiro",
+                "steps": [
+                    {"title": "Roteiro", "subtitle": "escreva"},
+                    {"title": "Grave", "subtitle": "filme"},
+                ],
+            },
+        },
+        {
+            "name": "quote_card",
+            "required": ["quote", "author"],
+            "example_params": {
+                "quote": "Menos, mas melhor.",
+                "author": "Dieter Rams",
+                "role": "Designer",
+            },
+        },
+        {
+            "name": "bullet_checklist",
+            "required": ["title", "items"],
+            "example_params": {
+                "title": "Checklist",
+                "position": "right",
+                "items": ["Item um", "Item dois"],
+            },
+        },
+    ]

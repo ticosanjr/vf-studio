@@ -288,6 +288,8 @@ def captions_generate_impl(
     project_name: str = "",
     text_corrections: dict[str, str] | None = None,
     exclude_terms: list[str] | None = None,
+    theme: str = "",
+    theme_path: str = "",
 ) -> dict[str, Any]:
     """Generate a Kdenlive-first caption project without intermediate MP4."""
     result = generate_captions_project(
@@ -321,6 +323,8 @@ def captions_generate_impl(
         project_name=project_name,
         text_corrections=text_corrections,
         exclude_terms=exclude_terms,
+        theme=theme,
+        theme_path=theme_path,
         style_rotation=style_rotation or (),
     )
     return {"ok": True, **result.model_dump()}
@@ -361,6 +365,8 @@ def captions_generate(
     project_name: str = "",
     text_corrections: dict[str, str] | None = None,
     exclude_terms: list[str] | None = None,
+    theme: str = "",
+    theme_path: str = "",
 ) -> dict[str, Any]:
     """Generate a Kdenlive-first caption project without intermediate MP4."""
     return captions_generate_impl(
@@ -391,6 +397,8 @@ def captions_generate(
         text_corrections=text_corrections,
         style_rotation=style_rotation,
         exclude_terms=exclude_terms,
+        theme=theme,
+        theme_path=theme_path,
     )
 
 

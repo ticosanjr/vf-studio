@@ -6,9 +6,14 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from vf_core.contracts import EditedSentence, EditedTranscript
+from vf_core.themes import BrandTheme
 
 from .models import CaptionChunk, CaptionRange, CaptionWordTiming
-from .presets import CaptionStylePreset, resolve_preset
+from .presets import (
+    CaptionStylePreset,
+    apply_theme_to_preset,
+    resolve_preset,
+)
 
 MIN_WORD_SEC = 0.06
 MIN_WORD_CS_SEC = 0.01
@@ -282,6 +287,7 @@ def _selected_words(
     max_sentence_tail_expand_sec: float = MAX_LAST_WORD_EXTENSION_SEC,
     text_corrections: Mapping[str, str] | None = None,
     alignment_applied: bool = False,
+    theme: BrandTheme | None = None,
 ) -> list[tuple[str, float, float, CaptionStylePreset]]:
     selected: list[tuple[str, float, float, CaptionStylePreset]] = []
     for index, sentence in enumerate(transcript.sentences):
@@ -310,19 +316,15 @@ def _selected_words(
                 width,
                 height,
             )
-            selected.append(
-                (
-                    text,
-                    start,
-                    end,
-                    _apply_overrides(
-                        style,
-                        max_words_per_line=max_words_per_line,
-                        max_lines=max_lines,
-                        uppercase=uppercase,
-                    ),
-                )
+            overridden = _apply_overrides(
+                style,
+                max_words_per_line=max_words_per_line,
+                max_lines=max_lines,
+                uppercase=uppercase,
             )
+            if theme is not None:
+                overridden = apply_theme_to_preset(overridden, theme)
+            selected.append((text, start, end, overridden))
     selected.sort(key=lambda item: item[1])
     return selected
 
@@ -433,6 +435,7 @@ def build_caption_chunks(
     alignment_applied: bool = False,
     warnings_out: list[str] | None = None,
     tail_linger_note_out: list[str] | None = None,
+    theme: BrandTheme | None = None,
 ) -> list[CaptionChunk]:
     """Filter transcript words by ranges and group them into caption chunks."""
     project_width = width or transcript.width
@@ -460,6 +463,7 @@ def build_caption_chunks(
         max_sentence_tail_expand_sec=max_sentence_tail_expand_sec,
         text_corrections=text_corrections,
         alignment_applied=alignment_applied,
+        theme=theme,
     )
     requested_tail_linger_sec = float(tail_linger_sec)
     effective_tail_linger_sec = min(

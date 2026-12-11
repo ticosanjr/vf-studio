@@ -599,6 +599,10 @@ def _asset_from_placement(
             canvas_height=profile.height,
             duration_frames=duration_frames,
             zoom_factor=placement.zoom_factor,
+            fps=max(
+                1,
+                int(round(profile.fps_num / max(1, profile.fps_den))),
+            ),
         )
         asset_path = prepared
         kind: Literal["image", "video"] = "image"
@@ -682,6 +686,10 @@ def _asset_from_placement(
                 canvas_height=profile.height,
                 duration_frames=duration_frames,
                 zoom_factor=placement.zoom_factor,
+                fps=max(
+                    1,
+                    int(round(profile.fps_num / max(1, profile.fps_den))),
+                ),
             )
         asset_path = prepared
         kind = "video"

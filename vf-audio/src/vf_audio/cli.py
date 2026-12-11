@@ -77,6 +77,9 @@ def main(argv: list[str] | None = None) -> int:
         action=argparse.BooleanOptionalAction,
         default=False,
     )
+    search_parser.add_argument(
+        "--no-cache", action="store_true"
+    )
 
     apply_parser = subparsers.add_parser("apply")
     apply_parser.add_argument("--output-dir", required=True)
@@ -168,6 +171,7 @@ def main(argv: list[str] | None = None) -> int:
                 allow_attribution=args.allow_attribution,
                 providers=providers or None,
                 allow_vocals=args.allow_vocals,
+                use_cache=not args.no_cache,
             )
         )
     if args.command == "apply":

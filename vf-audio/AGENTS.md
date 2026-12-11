@@ -1,4 +1,4 @@
-# vf-audio v1.4.0 — Áudio free Kdenlive-first
+# vf-audio v1.5.0 — Áudio free Kdenlive-first
 
 Você opera o `vf-audio` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -15,7 +15,7 @@ musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
 2. `audio_suggest_cues`: peça 1 cama musical + SFX espaçados a partir de
    ganchos, B-roll e cortes.
 3. `audio_search`: busque música/SFX free em cascata e baixe só o validado.
-   - `FREESOUND_API_KEY`/`JAMENDO_CLIENT_ID` são opcionais;
+   - `FREESOUND_API_KEY`/`JAMENDO_CLIENT_ID`/`COVERR_API_KEY` são opcionais;
    - sem chaves, usa `openverse`/`wikimedia` (keyless) e `local_audio_dir`;
    - zero síntese procedural; se nada for válido, retorne `warnings`.
    - licença: sem atribuição só `CC0`/`PDM`/`Public Domain`/`local_curated`;

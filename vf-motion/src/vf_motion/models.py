@@ -19,7 +19,14 @@ MotionTemplateKind = Literal[
     "news_card",
     "kinetic_title",
     "callout_box",
+    "line_chart",
+    "donut_chart",
+    "comparison_table",
+    "timeline_steps",
+    "quote_card",
+    "bullet_checklist",
 ]
+TemplateKind = MotionTemplateKind
 MotionPlacementKind = Literal[
     "graphic",
     "perspective_25d",
@@ -33,6 +40,10 @@ CameraFxKind = Literal[
     "punch_in",
     "punch_out",
     "drift_pan",
+    "jump_punch_in",
+    "snap_zoom_in",
+    "snap_zoom_out",
+    "micro_drift",
 ]
 PerspectivePreset = Literal["tilt_left", "tilt_right", "custom"]
 
@@ -76,6 +87,51 @@ def _validate_template_params(
         _require_param(params, "title", template)
     elif template == "callout_box":
         _require_param(params, "text", template)
+    elif template == "line_chart":
+        _require_param(params, "title", template)
+        points = params.get("points")
+        if not isinstance(points, list) or len(points) < 2:
+            raise ValueError("line_chart_requires_two_points")
+    elif template == "donut_chart":
+        _require_param(params, "title", template)
+        slices = params.get("slices")
+        if not isinstance(slices, list) or len(slices) < 2:
+            raise ValueError("invalid_template_param:donut_chart:slices")
+        total = 0.0
+        for item in slices:
+            if isinstance(item, dict):
+                try:
+                    total += float(item.get("value") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+        if total <= 0:
+            raise ValueError("donut_chart_positive_values_required")
+    elif template == "comparison_table":
+        _require_param(params, "title", template)
+        _require_param(params, "left_header", template)
+        _require_param(params, "right_header", template)
+        rows = _require_param(params, "rows", template)
+        if not isinstance(rows, list):
+            raise ValueError(
+                "invalid_template_param:comparison_table:rows"
+            )
+    elif template == "timeline_steps":
+        _require_param(params, "heading", template)
+        steps = params.get("steps")
+        if not isinstance(steps, list) or not (2 <= len(steps) <= 5):
+            raise ValueError(
+                "invalid_template_param:timeline_steps:steps"
+            )
+    elif template == "quote_card":
+        _require_param(params, "quote", template)
+        _require_param(params, "author", template)
+    elif template == "bullet_checklist":
+        _require_param(params, "title", template)
+        items = _require_param(params, "items", template)
+        if not isinstance(items, list) or not items:
+            raise ValueError(
+                "invalid_template_param:bullet_checklist:items"
+            )
 
 
 class MotionGraphicSpec(BaseModel):
@@ -180,6 +236,8 @@ class MotionPlacement(BaseModel):
     url: str = ""
     scroll_speed_px_s: float = Field(default=120.0, ge=0.0)
     effect: CameraFxKind | None = None
+    theme: str = "default"
+    theme_path: str = ""
     fallback_on_matte_error: bool = False
     allow_matte_download: bool = False
     approved: bool = True

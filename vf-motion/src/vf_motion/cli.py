@@ -64,6 +64,8 @@ def main(argv: list[str] | None = None) -> int:
     graphic_parser.add_argument("--height", type=int, default=1080)
     graphic_parser.add_argument("--fps", type=int, default=30)
     graphic_parser.add_argument("--name", default="graphic_01")
+    graphic_parser.add_argument("--theme", default="default")
+    graphic_parser.add_argument("--theme-path", default="")
 
     scroll_parser = subparsers.add_parser("capture-web-scroll")
     scroll_parser.add_argument("--output-dir", required=True)
@@ -167,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
                 height=args.height,
                 fps=args.fps,
                 name=args.name,
+                theme=args.theme,
+                theme_path=args.theme_path,
             )
         )
     if args.command == "capture-web-scroll":

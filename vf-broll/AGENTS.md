@@ -1,4 +1,4 @@
-# vf-broll v1.4.0 — B-roll free Kdenlive-first
+# vf-broll v1.5.0 — B-roll free Kdenlive-first
 
 Você opera o `vf-broll` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -14,7 +14,9 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
 2. `broll_suggest_slots`: sugira janelas a partir do transcript; cada slot traz
    `spoken_context`, `suggested_queries` e `recommended_kind`.
 3. `broll_search`: busque mídia free em cascata e baixe só o que for validado.
-   - `PEXELS_API_KEY`/`PIXABAY_API_KEY` são opcionais;
+   - `PEXELS_API_KEY`/`PIXABAY_API_KEY`/`UNSPLASH_ACCESS_KEY`/
+     `COVERR_API_KEY` são opcionais (Unsplash fotos, Coverr vídeo;
+     cache de busca de 24 h em `cache/search_cache.json`);
    - sem chaves, usa `openverse`/`wikimedia` (keyless) e `local_media_dir`;
    - busca com retry/backoff (429/5xx), queries em inglês e relevância
      por título; downloads vão para `broll_pool/` (nada solto na raiz);
@@ -22,8 +24,10 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
    - nunca invente mídia procedural; se nada for válido, retorne `warnings`.
 4. `broll_apply`: envie os `items` aprovados por `local_path` ou
    `candidate_id` (catálogo `broll_catalog.json`), com `start_sec`,
-   `end_sec`, `kind`, `motion` (`zoom_in`, `zoom_out`, `pan_left`,
-   `pan_right` ou `static`) e fades **dentro de cada item**. Mídia que
+   `end_sec`, `kind`, `motion` (10 movimentos: `zoom_in`, `zoom_out`,
+   `pan_left`, `pan_right`, `tilt_up`, `tilt_down`, `diagonal_kb`,
+   `slide_in_right`, `slide_in_bottom` ou `static`) e fades **dentro
+   de cada item**. Mídia que
    não preenche o frame usa `fit_mode` (`cover`, `blur_bg` com fundo
    desfocado ou `custom_bg` com `background_image_path`); imagens usam
    Ken Burns no `qtblend` e vídeos são pré-cortados em `.mkv` (limites

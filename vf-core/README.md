@@ -1,4 +1,4 @@
-# vf-core v1.3.0
+# vf-core v1.4.0
 
 Biblioteca compartilhada de primitivas de mídia, contratos de transcrição e
 revisão para as ferramentas VF.
@@ -30,6 +30,8 @@ O `vf-core` é instalado e preparado separadamente do `vf-cut`.
 - Contratos Pydantic universais (`EditedTranscript`, `StageManifest`, `JobState`)
 - FFmpeg/ffprobe seguros, NVENC, fontes isoladas, loudness e leitura WAV
 - Transcrição dual `2C`, `review.html` e verificador visual de sincronia
+- Temas de marca (`BrandTheme`), cache de busca 24 h, `dashboard.html`
+  do projeto e limpeza de caches não referenciados
 - CLI `vf-core`
 
 ## Comandos
@@ -37,6 +39,11 @@ O `vf-core` é instalado e preparado separadamente do `vf-cut`.
 ```bash
 vf-core health
 vf-core check-transcript video.mp4 --transcript edited_transcript.json
+vf-core themes
+vf-core dashboard ./saida --job-state ./work/job_state.json
+vf-core clean-cache ./saida --dry-run
+vf-core validate-project ./saida/video_final.kdenlive --job-state ./work/job_state.json
+vf-core qa-sheet ./saida/video_final.kdenlive --output-dir ./saida --job-state ./work/job_state.json --timeout 0
 ```
 
 ## Desenvolvimento

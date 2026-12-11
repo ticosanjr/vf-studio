@@ -20,6 +20,7 @@ from vf_core.kdenlive import (
     KdenliveProfile,
     KdenliveTrackSpec,
 )
+from vf_core.themes import load_brand_theme
 
 from vf_captions import presets
 from vf_captions.ass_writer import render_ass
@@ -30,6 +31,7 @@ from vf_captions.presets import (
     ASS_COLOR_PATTERN,
     ELEGANT_PRESETS,
     PRESETS,
+    apply_theme_to_preset,
     list_presets,
     resolve_installed_font,
     resolve_preset,
@@ -1086,3 +1088,101 @@ def test_pipeline_reuses_jobstate_cut_aligned_words_path(
     assert result.reuse_reason == "ok"
     assert result.reused_cut_alignments >= 1
     assert result.alignment_applied is True
+
+
+def test_apply_theme_to_preset_recolors_and_refonts() -> None:
+    base = resolve_preset("editorial_gold", 1920, 1080)
+    themed = apply_theme_to_preset(
+        base, load_brand_theme("bernardes_ai")
+    )
+    assert themed.active_ass_color == "&H00EED322"
+    assert themed.font_fallbacks[0] == "Montserrat"
+    assert themed.font_size == base.font_size
+    assert themed.primary_ass_color == base.primary_ass_color
+
+
+def test_pipeline_theme_empty_preserves_default_ass(
+    tmp_path: Path,
+) -> None:
+    transcript = _transcript_from_texts(
+        ["um dois tres quatro cinco seis sete"],
+        sentence_sec=3.5,
+        duration_sec=10.0,
+    )
+    job_path = _pipeline_case(tmp_path, transcript, name="jobtheme")
+    plain = generate_captions_project(
+        output_dir=tmp_path / "plain out",
+        job_state_path=job_path,
+        caption_mode="full",
+    )
+    explicit_empty = generate_captions_project(
+        output_dir=tmp_path / "empty theme out",
+        job_state_path=job_path,
+        caption_mode="full",
+        theme="",
+        theme_path="",
+    )
+    assert Path(plain.ass_path).read_text(
+        encoding="utf-8"
+    ) == Path(explicit_empty.ass_path).read_text(encoding="utf-8")
+
+
+def test_pipeline_brand_theme_recolors_active_word(
+    tmp_path: Path,
+) -> None:
+    transcript = _transcript_from_texts(
+        ["um dois tres quatro cinco seis sete"],
+        sentence_sec=3.5,
+        duration_sec=10.0,
+    )
+    job_path = _pipeline_case(tmp_path, transcript, name="jobbern")
+    result = generate_captions_project(
+        output_dir=tmp_path / "bernardes out",
+        job_state_path=job_path,
+        caption_mode="full",
+        theme="bernardes_ai",
+    )
+    ass_text = Path(result.ass_path).read_text(encoding="utf-8")
+    # #22D3EE in BGR ASS order.
+    assert "&H00EED322" in ass_text
+
+
+def test_pipeline_custom_theme_path(tmp_path: Path) -> None:
+    transcript = _transcript_from_texts(
+        ["um dois tres quatro cinco seis sete"],
+        sentence_sec=3.5,
+        duration_sec=10.0,
+    )
+    job_path = _pipeline_case(tmp_path, transcript, name="jobcustom")
+    theme_file = tmp_path / "meu_tema.json"
+    theme_file.write_text(
+        '{"name": "custom", "accent_color": "#112233",'
+        ' "secondary_color": "#445566",'
+        ' "caption_active_hex": "#112233",'
+        ' "caption_font": "Arial Black"}',
+        encoding="utf-8",
+    )
+    result = generate_captions_project(
+        output_dir=tmp_path / "custom theme out",
+        job_state_path=job_path,
+        caption_mode="full",
+        theme_path=str(theme_file),
+    )
+    ass_text = Path(result.ass_path).read_text(encoding="utf-8")
+    assert "&H00332211" in ass_text
+
+
+def test_pipeline_unknown_theme_raises(tmp_path: Path) -> None:
+    transcript = _transcript_from_texts(
+        ["um dois tres quatro cinco seis sete"],
+        sentence_sec=3.5,
+        duration_sec=10.0,
+    )
+    job_path = _pipeline_case(tmp_path, transcript, name="jobunknown")
+    with pytest.raises(ValueError, match="unknown_brand_theme"):
+        generate_captions_project(
+            output_dir=tmp_path / "unknown out",
+            job_state_path=job_path,
+            caption_mode="full",
+            theme="nao_existe",
+        )

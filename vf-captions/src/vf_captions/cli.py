@@ -159,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
     generate_parser.add_argument("--project-name", default="")
     generate_parser.add_argument("--style-rotation", default="")
     generate_parser.add_argument("--exclude-terms", default="")
+    generate_parser.add_argument("--theme", default="")
+    generate_parser.add_argument("--theme-path", default="")
     generate_parser.add_argument(
         "--text-corrections",
         default="",
@@ -273,6 +275,8 @@ def main(argv: list[str] | None = None) -> int:
                     for term in args.exclude_terms.split(",")
                     if term.strip()
                 ] if args.exclude_terms else None),
+                theme=args.theme,
+                theme_path=args.theme_path,
                 style_rotation=[
                     item.strip()
                     for item in args.style_rotation.split(",")

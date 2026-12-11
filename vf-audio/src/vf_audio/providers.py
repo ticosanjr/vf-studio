@@ -26,6 +26,7 @@ from vf_core.ffmpeg import (
     run_ffmpeg_safe,
 )
 from vf_core.progress import compute_task_timeout
+from vf_core.workspace import SearchCache
 
 from .models import AudioCandidate, AudioKind, AudioProvider
 
@@ -110,6 +111,10 @@ def providers_status() -> dict[str, Any]:
         "archive": {
             "configured": True,
             "requires_key": False,
+        },
+        "coverr": {
+            "configured": bool(os.environ.get("COVERR_API_KEY")),
+            "requires_key": True,
         },
     }
 
@@ -257,13 +262,17 @@ def _request_with_retry(
     url: str,
     *,
     params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
     retry_delays: Sequence[float] | None = None,
     timeout: float | None = None,
 ) -> httpx.Response:
     delays = list(RETRY_DELAYS if retry_delays is None else retry_delays)
     while True:
         try:
-            request_kwargs: dict[str, Any] = {"params": params}
+            request_kwargs: dict[str, Any] = {
+                "params": params,
+                "headers": headers,
+            }
             if timeout is not None:
                 request_kwargs["timeout"] = timeout
             response = client.get(url, **request_kwargs)
@@ -283,12 +292,14 @@ def _get_json(
     url: str,
     *,
     params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
     retry_delays: Sequence[float] | None = None,
 ) -> Any:
     response = _request_with_retry(
         client,
         url,
         params=params,
+        headers=headers,
         retry_delays=retry_delays,
     )
     response.raise_for_status()
@@ -975,6 +986,109 @@ def _download_prepared(
         raw_temp.unlink(missing_ok=True)
 
 
+_VOCAL_TERMS = _VOCAL_BLOCKLIST
+
+
+def _coverr_music_candidates(
+    client: httpx.Client,
+    query: str,
+    limit: int,
+    *,
+    allow_attribution: bool,
+    allow_vocals: bool = False,
+) -> list[AudioCandidate]:
+    key = os.environ.get("COVERR_API_KEY", "")
+    if not key:
+        return []
+    payload = _get_json(
+        client,
+        "https://coverr.co/api/music",
+        params={"query": query, "page_size": max(1, limit)},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    if isinstance(payload, list):
+        items = payload
+    elif isinstance(payload, dict):
+        items = (
+            payload.get("music")
+            or payload.get("tracks")
+            or payload.get("results")
+            or payload.get("hits")
+            or []
+        )
+    else:
+        items = []
+    candidates: list[AudioCandidate] = []
+    for item in list(items)[:limit]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or item.get("name") or query)
+        tags = item.get("tags") or []
+        tag_text = (
+            " ".join(str(tag) for tag in tags)
+            if isinstance(tags, list)
+            else str(tags)
+        )
+        description = str(item.get("description") or "")
+        if not allow_vocals and _is_vocal_title(
+            f"{title} {tag_text} {description}"
+        ):
+            continue
+        download_url = ""
+        for field in (
+            "download_url",
+            "audio_url",
+            "mp3_url",
+            "file_url",
+            "url",
+        ):
+            value = item.get(field)
+            if isinstance(value, str) and value.startswith(
+                ("http://", "https://")
+            ):
+                download_url = value
+                break
+        if not download_url:
+            continue
+        creator_raw = (
+            item.get("creator")
+            or item.get("author")
+            or (item.get("user") or {}).get("name")
+            if isinstance(item.get("user"), dict)
+            else item.get("creator") or item.get("author")
+        )
+        raw_license = item.get("license") or "CC0"
+        candidate = _online_candidate(
+            candidate_id=f"coverr-{item.get('id')}",
+            kind="music",
+            provider="coverr",
+            title=title,
+            raw_license=raw_license,
+            source_url=str(
+                item.get("page_url") or item.get("url") or ""
+            ),
+            download_url=download_url,
+            duration_sec=_parse_ia_duration(item.get("duration")),
+            sample_rate=0,
+            channels=0,
+            query=query,
+            allow_attribution=allow_attribution,
+            creator=_clean_creator(creator_raw or "Coverr"),
+            license_version=_license_version_from_text(raw_license),
+        )
+        if candidate is None:
+            continue
+        candidates.append(
+            candidate.model_copy(
+                update={
+                    "license": "Coverr",
+                    "attribution_required": True,
+                }
+            )
+        )
+    return candidates
+
+
 def _provider_order(
     kind: AudioKind,
     providers: Sequence[str] | None,
@@ -999,8 +1113,9 @@ def _provider_order(
             ]
     else:
         default = [
-            "jamendo",
             "freesound",
+            "jamendo",
+            "coverr",
             "openverse",
             "wikimedia",
             "archive",
@@ -1130,6 +1245,7 @@ def search_audio(
     providers: Sequence[str] | None = None,
     transport: httpx.BaseTransport | None = None,
     allow_vocals: bool = False,
+    use_cache: bool = True,
 ) -> tuple[list[AudioCandidate], list[str]]:
     """Cascade free providers, download valid audio and return warnings."""
     load_workspace_env()
@@ -1148,6 +1264,46 @@ def search_audio(
     output = Path(output_dir)
     results: list[AudioCandidate] = []
     warnings: list[str] = []
+    if kind == "sfx" and providers and "coverr" in providers:
+        warnings.append("coverr_supports_music_only")
+    cache = (
+        SearchCache(output / "cache", ttl_sec=86400.0)
+        if use_cache
+        else None
+    )
+    cache_key = "|".join(
+        [
+            kind,
+            ",".join(providers or []),
+            f"attr={allow_attribution}",
+            f"vocals={allow_vocals}",
+            f"prefer={prefer_local}",
+            f"limit={limit}",
+            f"local={local_audio_dir}",
+            query,
+        ]
+    )
+    if cache is not None:
+        cached_items = cache.get("audio", cache_key)
+        if cached_items is not None:
+            restored: list[AudioCandidate] = []
+            cache_valid = True
+            for raw_item in cached_items:
+                try:
+                    restored_candidate = (
+                        AudioCandidate.model_validate(raw_item)
+                    )
+                except Exception:  # noqa: BLE001 - stale cache refetches
+                    cache_valid = False
+                    break
+                if not restored_candidate.local_path or not Path(
+                    restored_candidate.local_path
+                ).is_file():
+                    cache_valid = False
+                    break
+                restored.append(restored_candidate)
+            if cache_valid and restored:
+                return restored[:limit], []
 
     def collect(effective_query: str, client: httpx.Client) -> None:
         provider_query = effective_query
@@ -1177,6 +1333,26 @@ def search_audio(
                         remaining,
                         allow_attribution=allow_attribution,
                     )
+                elif provider == "coverr":
+                    try:
+                        candidates = _coverr_music_candidates(
+                            client,
+                            provider_query,
+                            remaining,
+                            allow_attribution=allow_attribution,
+                            allow_vocals=allow_vocals,
+                        )
+                    except httpx.HTTPStatusError as exc:
+                        status = (
+                            exc.response.status_code
+                            if exc.response is not None
+                            else 0
+                        )
+                        if status in {401, 403}:
+                            warnings.append("coverr_auth_error")
+                            candidates = []
+                        else:
+                            raise
                 elif provider == "jamendo":
                     candidates = _jamendo_candidates(
                         client,
@@ -1311,6 +1487,15 @@ def search_audio(
                     )
                 if results:
                     break
+    if cache is not None and results:
+        cache.set(
+            "audio",
+            cache_key,
+            [
+                candidate.model_dump(mode="json")
+                for candidate in results
+            ],
+        )
     if not results:
         warnings.append(f"audio_search_no_results: {query}")
     _persist_audio_catalog(output, results)

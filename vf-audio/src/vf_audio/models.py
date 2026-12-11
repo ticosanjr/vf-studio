@@ -16,6 +16,7 @@ AudioProvider = Literal[
     "local",
     "freesound",
     "jamendo",
+    "coverr",
     "openverse",
     "wikimedia",
     "archive",

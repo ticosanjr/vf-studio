@@ -27,6 +27,7 @@ from vf_core.envelope import (
     upsert_stage_manifest,
 )
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
+from vf_core.themes import load_brand_theme
 from vf_core.transcript import resolve_transcript
 
 from .aligner import align_transcript_ranges
@@ -258,6 +259,8 @@ def generate_captions_project(
     text_corrections: Mapping[str, str] | None = None,
     style_rotation: Sequence[str] = (),
     exclude_terms: Sequence[str] | None = None,
+    theme: str = "",
+    theme_path: str = "",
 ) -> CaptionGenerateResult:
     configure_clean_cli()
     if job_state_path is None and video_path is None:
@@ -382,6 +385,15 @@ def generate_captions_project(
     max_sentence_tail_expand_sec = (
         0.12 if alignment_applied else 0.45
     )
+    brand_theme = (
+        load_brand_theme(
+            theme or "default",
+            theme_path=theme_path or None,
+            search_from=job_path.parent,
+        )
+        if theme or theme_path
+        else None
+    )
     chunks = build_caption_chunks(
         transcript,
         computed_ranges,
@@ -399,6 +411,7 @@ def generate_captions_project(
         alignment_applied=alignment_applied,
         warnings_out=chunk_warnings,
         tail_linger_note_out=tail_linger_notes,
+        theme=brand_theme,
     )
     range_presets = _range_presets(computed_ranges, selected_moments)
     source_stem = Path(job.source_video).stem

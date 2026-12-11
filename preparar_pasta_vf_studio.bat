@@ -6,7 +6,7 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
 echo ============================================
-echo  vf-studio v2.3.0 - preparar pasta de edicao
+echo  vf-studio v2.4.0 - preparar pasta de edicao
 echo ============================================
 
 where uv >nul 2>nul
@@ -48,6 +48,8 @@ if errorlevel 1 (
 
 echo Concluido.
 echo Abra o OpenCode dentro de "%TARGET_DIR%" e reinicie a sessao.
+echo Chaves de API (opcional): execute configurar_apis.bat na raiz do bundle.
+echo Guia: docs\APIS_E_CHAVES.md - Temas: docs\THEMES.md e pasta themes\
 pause
 endlocal
 exit /b 0

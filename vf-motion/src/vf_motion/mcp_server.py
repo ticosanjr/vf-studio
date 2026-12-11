@@ -35,72 +35,13 @@ from .models import MotionGraphicSpec, MotionTemplateKind, WebScrollSpec
 from .pipeline import apply_motion_project, render_motion_kdenlive
 from .renderer import capture_web_scroll_mp4, render_html_alpha_webm
 from .subject_matte import matte_health_check
-from .templates import render_template
+from .templates import list_templates, render_template
 
 mcp = FastMCP("vf-motion", version=__version__)
 
-_TEMPLATE_KINDS: tuple[MotionTemplateKind, ...] = (
-    "kpi_counter",
-    "bar_chart",
-    "lower_third",
-    "news_card",
-    "kinetic_title",
-    "callout_box",
-)
-
-_TEMPLATE_EXAMPLES: dict[str, dict[str, Any]] = {
-    "kpi_counter": {
-        "required": ["value_to"],
-        "example_params": {
-            "value_from": 0,
-            "value_to": 42,
-            "prefix": "R$ ",
-            "label": "receita",
-            "accent_color": "#FFD60A",
-        },
-    },
-    "bar_chart": {
-        "required": ["bars"],
-        "example_params": {
-            "title": "Vendas",
-            "bars": [{"label": "Jan", "value": 10}],
-        },
-    },
-    "lower_third": {
-        "required": ["name"],
-        "example_params": {
-            "name": "Ana Silva",
-            "role": "Especialista",
-            "accent_color": "#FFD60A",
-        },
-    },
-    "news_card": {
-        "required": ["headline"],
-        "example_params": {
-            "source": "VF NEWS",
-            "headline": "Mercado em alta",
-            "highlight": "hoje",
-            "accent_color": "#FFD60A",
-        },
-    },
-    "kinetic_title": {
-        "required": ["title"],
-        "example_params": {
-            "title": "Título Grande",
-            "subtitle": "subtítulo",
-            "accent_color": "#FFD60A",
-        },
-    },
-    "callout_box": {
-        "required": ["text"],
-        "example_params": {
-            "badge": "NOVO",
-            "text": "Veja este detalhe",
-            "position": "top_right",
-            "accent_color": "#FFD60A",
-        },
-    },
-}
+_TEMPLATE_KINDS: tuple[MotionTemplateKind, ...] = tuple(
+    str(item["name"]) for item in list_templates()
+)  # type: ignore[assignment]
 
 _FIX_HINTS = {
     "missing_motion_input": (
@@ -319,21 +260,9 @@ def motion_health(
 
 @tool_guard
 def motion_templates_impl() -> dict[str, Any]:
-    """List the six Web Animation templates and example parameters."""
-    return {
-        "ok": True,
-        "templates": [
-            {
-                "name": kind,
-                "required": _TEMPLATE_EXAMPLES[kind]["required"],
-                "example_params": _TEMPLATE_EXAMPLES[kind][
-                    "example_params"
-                ],
-            }
-            for kind in _TEMPLATE_KINDS
-        ],
-        "count": len(_TEMPLATE_KINDS),
-    }
+    """List the twelve Web Animation templates and example parameters."""
+    templates = list_templates()
+    return {"ok": True, "templates": templates, "count": len(templates)}
 
 
 @mcp.tool
@@ -352,6 +281,8 @@ def motion_render_graphic_impl(
     height: int = 1080,
     fps: int = 30,
     name: str = "graphic_01",
+    theme: str = "default",
+    theme_path: str = "",
 ) -> dict[str, Any]:
     """Render one transparent WebM graphic asset."""
     if template not in _TEMPLATE_KINDS:
@@ -376,6 +307,8 @@ def motion_render_graphic_impl(
         width=spec.width,
         height=spec.height,
         duration_sec=spec.duration_sec,
+        theme=theme,
+        theme_path=theme_path,
     )
     probe = render_html_alpha_webm(
         html_content,
@@ -407,6 +340,8 @@ def motion_render_graphic(
     height: int = 1080,
     fps: int = 30,
     name: str = "graphic_01",
+    theme: str = "default",
+    theme_path: str = "",
 ) -> dict[str, Any]:
     """Render one transparent WebM graphic asset."""
     return motion_render_graphic_impl(
@@ -418,6 +353,8 @@ def motion_render_graphic(
         height=height,
         fps=fps,
         name=name,
+        theme=theme,
+        theme_path=theme_path,
     )
 
 

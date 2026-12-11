@@ -39,6 +39,7 @@ from vf_motion.models import (
     TextBehindSpec,
 )
 from vf_motion.renderer import (
+    MotionBrowserSession,
     perspective_preset_corners,
     render_html_alpha_webm,
 )
@@ -46,7 +47,7 @@ from vf_motion.subject_matte import (
     matte_health_check,
     render_foreground_alpha_webm,
 )
-from vf_motion.templates import render_template
+from vf_motion.templates import list_templates, render_template
 
 ROOT = Path(__file__).resolve().parents[1]
 _ALLOWED_THIRD_PARTY = {
@@ -716,9 +717,9 @@ def test_suggest_camera_fx_rules_and_broll_avoidance() -> None:
     suggestions = suggest_camera_fx(transcript, broll_manifest=broll)
 
     by_start = {round(item.start_sec): item.effect for item in suggestions}
-    assert by_start[0] == "punch_in"
-    assert by_start[20] == "zoom_in"
-    assert by_start[45] == "punch_in"
+    assert by_start[0] == "snap_zoom_in"
+    assert by_start[20] == "snap_zoom_out"
+    assert by_start[45] == "jump_punch_in"
     assert 75 not in by_start
     assert by_start[110] == "zoom_out"
     assert by_start[140] == "zoom_out"
@@ -748,8 +749,8 @@ def test_suggest_camera_fx_drift_pan_on_continuous_speech() -> None:
     suggestions = suggest_camera_fx(transcript)
 
     effects = [item.effect for item in suggestions]
-    assert "drift_pan" in effects
-    drift = next(item for item in suggestions if item.effect == "drift_pan")
+    assert "micro_drift" in effects
+    drift = next(item for item in suggestions if item.effect == "micro_drift")
     assert drift.start_sec == pytest.approx(100.0)
     assert drift.end_sec > drift.start_sec + 25.0
 
@@ -843,3 +844,303 @@ def test_render_html_alpha_webm_fps_cap_and_has_alpha(
     assert probe.fps_num / probe.fps_den <= 30.0
     assert probe.total_frames <= 31
     assert probe_webm_has_alpha(output) is True
+
+
+_NEW_TEMPLATE_PARAMS: dict[str, dict] = {
+    "line_chart": {
+        "title": "Receita",
+        "kicker": "2026",
+        "unit": "R$ mil",
+        "points": [
+            {"label": "Jan", "value": 10},
+            {"label": "Fev", "value": 18},
+        ],
+    },
+    "donut_chart": {
+        "title": "Participação",
+        "center_value": "100%",
+        "center_label": "total",
+        "slices": [
+            {"label": "Desktop", "value": 60},
+            {"label": "Mobile", "value": 40},
+        ],
+    },
+    "comparison_table": {
+        "title": "Antes x depois",
+        "left_header": "Antes",
+        "right_header": "Depois",
+        "winner": "right",
+        "rows": [
+            {"criterion": "Tempo", "left": "2h", "right": "20min"}
+        ],
+    },
+    "timeline_steps": {
+        "heading": "Roteiro",
+        "steps": [
+            {"title": "Roteiro", "subtitle": "escreva"},
+            {"title": "Grave", "subtitle": "filme"},
+        ],
+    },
+    "quote_card": {
+        "quote": "Menos, mas melhor.",
+        "author": "Dieter Rams",
+        "role": "Designer",
+    },
+    "bullet_checklist": {
+        "title": "Checklist",
+        "position": "right",
+        "items": ["Item um", "Item dois"],
+    },
+}
+
+
+def test_twelve_templates_listed_and_rendered() -> None:
+    listed = {item["name"]: item for item in list_templates()}
+    assert len(listed) == 12
+    for name, params in _NEW_TEMPLATE_PARAMS.items():
+        html_content = render_template(
+            name,  # type: ignore[arg-type]
+            params,
+            width=640,
+            height=360,
+            duration_sec=2.0,
+        )
+        assert "window.__vfSetTime" in html_content
+        assert listed[name]["required"]
+
+
+def test_new_templates_escape_xss() -> None:
+    payload = "<script>alert(1)</script>"
+    cases = {
+        "line_chart": {**_NEW_TEMPLATE_PARAMS["line_chart"], "title": payload},
+        "donut_chart": {
+            **_NEW_TEMPLATE_PARAMS["donut_chart"],
+            "title": payload,
+        },
+        "comparison_table": {
+            **_NEW_TEMPLATE_PARAMS["comparison_table"],
+            "left_header": payload,
+        },
+        "timeline_steps": {
+            **_NEW_TEMPLATE_PARAMS["timeline_steps"],
+            "heading": payload,
+        },
+        "quote_card": {
+            **_NEW_TEMPLATE_PARAMS["quote_card"],
+            "quote": payload,
+        },
+        "bullet_checklist": {
+            **_NEW_TEMPLATE_PARAMS["bullet_checklist"],
+            "items": [payload],
+        },
+    }
+    for name, params in cases.items():
+        html_content = render_template(
+            name,  # type: ignore[arg-type]
+            params,
+            width=640,
+            height=360,
+            duration_sec=1.0,
+        )
+        assert "<script>alert(1)" not in html_content
+
+
+def test_new_template_param_validation() -> None:
+    with pytest.raises(
+        ValueError, match="line_chart_requires_two_points"
+    ):
+        render_template(
+            "line_chart",
+            {"title": "T", "points": [{"label": "A", "value": 1}]},
+        )
+    with pytest.raises(
+        ValueError, match="donut_chart_positive_values_required"
+    ):
+        render_template(
+            "donut_chart",
+            {
+                "title": "T",
+                "slices": [
+                    {"label": "A", "value": 0},
+                    {"label": "B", "value": 0},
+                ],
+            },
+        )
+    with pytest.raises(ValidationError, match="line_chart_requires_two_points"):
+        MotionGraphicSpec(
+            template="line_chart",
+            params={"title": "T", "points": []},
+        )
+
+
+def test_template_theme_injection_and_explicit_accent_priority(
+    tmp_path: Path,
+) -> None:
+    themed = render_template(
+        "line_chart",
+        _NEW_TEMPLATE_PARAMS["line_chart"],
+        theme="bernardes_ai",
+    )
+    assert "--vf-accent:#38BDF8" in themed
+
+    custom = tmp_path / "tema.json"
+    custom.write_text(
+        '{"name": "custom", "accent_color": "#112233",'
+        ' "secondary_color": "#445566"}',
+        encoding="utf-8",
+    )
+    by_path = render_template(
+        "quote_card",
+        _NEW_TEMPLATE_PARAMS["quote_card"],
+        theme_path=str(custom),
+    )
+    assert "--vf-accent:#112233" in by_path
+
+    explicit = render_template(
+        "kpi_counter",
+        {"value_to": 5, "label": "x", "accent_color": "#FF0000"},
+        theme="bernardes_ai",
+    )
+    assert "#FF0000" in explicit
+
+
+def test_template_portrait_layout() -> None:
+    html_content = render_template(
+        "comparison_table",
+        _NEW_TEMPLATE_PARAMS["comparison_table"],
+        width=1080,
+        height=1920,
+    )
+    assert "stage portrait" in html_content
+    assert ".stage.portrait .wide-card" in html_content
+
+
+def test_new_camera_fx_effects_keyframes() -> None:
+    def widths(effect: str) -> list[int]:
+        return [
+            int(item["width"])
+            for item in build_camera_fx_keyframes(
+                effect,  # type: ignore[arg-type]
+                duration_frames=90,
+                width=1280,
+                height=720,
+                fps=30,
+            )
+        ]
+
+    jump = build_camera_fx_keyframes(
+        "jump_punch_in",
+        duration_frames=90,
+        width=1280,
+        height=720,
+        fps=30,
+    )
+    assert len(jump) == 2
+    assert all(
+        int(item["width"]) == int(round(1280 * 1.15)) for item in jump
+    )
+
+    snap_in = build_camera_fx_keyframes(
+        "snap_zoom_in",
+        duration_frames=90,
+        width=1280,
+        height=720,
+        fps=30,
+    )
+    assert int(snap_in[1]["frame_offset"]) == 6
+    assert int(snap_in[1]["width"]) == int(round(1280 * 1.14))
+
+    snap_out = build_camera_fx_keyframes(
+        "snap_zoom_out",
+        duration_frames=90,
+        width=1280,
+        height=720,
+        fps=30,
+    )
+    assert int(snap_out[0]["width"]) == int(round(1280 * 1.18))
+    assert int(snap_out[-1]["width"]) == 1280
+
+    micro = build_camera_fx_keyframes(
+        "micro_drift",
+        duration_frames=90,
+        width=1280,
+        height=720,
+        fps=30,
+    )
+    assert 5 <= len(micro) <= 7
+    assert all(
+        abs(float(item["rotation"])) <= 0.3 for item in micro
+    )
+    assert any(
+        abs(float(item["rotation"])) > 0.05 for item in micro
+    )
+    assert all(
+        int(item["width"]) == int(round(1280 * 1.04)) for item in micro
+    )
+
+
+def test_browser_session_single_launch_two_renders(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    launches = {"count": 0}
+    original_launch = __import__(
+        "vf_motion.renderer", fromlist=["_launch_browser"]
+    )._launch_browser
+
+    def counting_launch(playwright, executable):
+        launches["count"] += 1
+        return original_launch(playwright, executable)
+
+    monkeypatch.setattr(
+        "vf_motion.renderer._launch_browser", counting_launch
+    )
+    with MotionBrowserSession() as session:
+        for index in range(2):
+            html_content = render_template(
+                "kinetic_title",
+                {"title": f"T {index}"},
+                width=320,
+                height=180,
+                duration_sec=1.0,
+            )
+            dest = tmp_path / f"shared{index}.webm"
+            probe = render_html_alpha_webm(
+                html_content,
+                dest,
+                width=320,
+                height=180,
+                fps=10,
+                duration_sec=1.0,
+                browser=session.browser,
+            )
+            assert probe.has_video is True
+            assert probe_webm_has_alpha(dest) is True
+    assert launches["count"] == 1
+
+
+@pytest.mark.integration
+def test_new_template_real_render_has_alpha(tmp_path: Path) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    for name in ("line_chart", "comparison_table"):
+        output = tmp_path / f"{name}.webm"
+        html_content = render_template(
+            name,  # type: ignore[arg-type]
+            _NEW_TEMPLATE_PARAMS[name],
+            width=640,
+            height=360,
+            duration_sec=1.5,
+        )
+        probe = render_html_alpha_webm(
+            html_content,
+            output,
+            width=640,
+            height=360,
+            fps=10,
+            duration_sec=1.5,
+        )
+        assert probe.has_video is True
+        assert probe_webm_has_alpha(output) is True

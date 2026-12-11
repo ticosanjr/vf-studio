@@ -1,6 +1,12 @@
 """vf-core: shared media, transcript and review primitives."""
 
-from .env import configure_clean_cli, load_workspace_env
+from .env import (
+    configure_clean_cli,
+    load_workspace_env,
+    mask_secret,
+    resolve_workspace_env_path,
+    upsert_env_key,
+)
 from .envelope import (
     BaseTimeline,
     base_timeline_from_video,
@@ -22,13 +28,34 @@ from .melt import render_kdenlive_mp4
 from .progress import TaskProgress, compute_task_timeout
 from .qa_sheet import generate_qa_contact_sheet
 from .review import build_review_html, build_transcript_check_html
+from .themes import (
+    BrandTheme,
+    hex_to_ass_color,
+    list_brand_themes,
+    load_brand_theme,
+)
 from .transcript import resolve_transcript
 from .validator import validate_final_project
+from .workspace import (
+    SearchCache,
+    build_project_dashboard_html,
+    clean_project_cache,
+)
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 __all__ = [
     "__version__",
+    "upsert_env_key",
+    "resolve_workspace_env_path",
+    "mask_secret",
+    "load_brand_theme",
+    "list_brand_themes",
+    "hex_to_ass_color",
+    "clean_project_cache",
+    "build_project_dashboard_html",
+    "SearchCache",
+    "BrandTheme",
     "BaseTimeline",
     "KdenliveCornersSpec",
     "KdenliveCropSpec",

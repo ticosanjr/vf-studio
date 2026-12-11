@@ -27,12 +27,14 @@ pasta raiz"*.
    `smart_hook_preset="opus_punch"`,
    `style_rotation=["editorial_gold", "cyber_neon", "cinema_pill", "mono_terminal", "opus_punch"]`,
    `highlight_mode="active_word"`, `align_words="auto"` e
-   `text_corrections` se necessário. Sem `project_name`, grava
+   `text_corrections` se necessário e, opcionalmente,
+   `theme="bernardes_ai"` (BrandTheme). Sem `project_name`, grava
    `stages/<stem>_captions.kdenlive` + `<stem>_final.kdenlive`.
 3. **B-roll (`vf-broll`)**: `broll_health` →
    `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True)`
    → busque/aplique pelo menos 1 vídeo e 1 imagem para cada 45 segundos
-   (variedade `zoom_in`/`zoom_out`/`pan_left`/`pan_right`, cover-crop
+   (variedade `zoom_in`/`zoom_out`/`pan_left`/`pan_right`/`tilt_up`/
+   `diagonal_kb`/`slide_in_right`, cover-crop
    full-frame; mídia não-16:9 com `fit_mode="blur_bg"` dentro do item;
    atenção a avisos `broll_image_upscaled`) → `broll_apply` por
    `candidate_id`, com os fades dentro de cada item e
@@ -48,8 +50,9 @@ pasta raiz"*.
    `dialogue_lufs_target_not_reached` se `-16 LUFS` não for atingido).
 5. **Motion (`vf-motion`)**: `motion_health` (confira `matte_ok`,
    sem download implícito de pesos do matte) →
-   `motion_suggest_camera_fx` → `motion_render_graphic` (pelo menos 1
-   `kpi_counter`/`bar_chart` + 1 `lower_third`) → `motion_apply` sem
+   `motion_suggest_camera_fx` → `motion_render_graphic` (pelo menos 2 gráficos entre os 12 templates, ex.:
+   `line_chart`, `comparison_table`, opcionalmente com
+   `theme="bernardes_ai"`) → `motion_apply` sem
    `project_name` (default `<stem>_final.kdenlive` + `stages/`) com
    itens `camera_fx` na V1, >= 1 gráfico em V3, 1 `perspective_25d` e,
    se `[matte]` estiver disponível, 1 `text_behind` com
@@ -62,7 +65,10 @@ pasta raiz"*.
    em seguida `uv run --project <raiz>/vf-core vf-core qa-sheet
    <saida>/<stem>_final.kdenlive --output-dir <saida>
    --job-state <job_state_path> --timeout 0` para a contact
-   sheet de QA visual.
+   sheet de QA visual; depois `uv run --project <raiz>/vf-core
+   vf-core dashboard <saida> --job-state <job_state_path>` (painel
+   `dashboard.html`) e `uv run --project <raiz>/vf-core vf-core
+   clean-cache <saida>` (limpa caches não referenciados).
 
 ## Entrega
 

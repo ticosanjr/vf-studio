@@ -18,8 +18,13 @@ from .melt import find_melt, render_kdenlive_mp4
 from .nvenc import probe_nvenc
 from .qa_sheet import generate_qa_contact_sheet
 from .review import build_transcript_check_html
+from .themes import list_brand_themes
 from .transcript import resolve_transcript
 from .validator import validate_final_project
+from .workspace import (
+    build_project_dashboard_html,
+    clean_project_cache,
+)
 
 
 def _health(work_dir: Path | None) -> dict[str, object]:
@@ -78,6 +83,8 @@ def _error_code(exc: Exception) -> str:
         return exc.code
     message = str(exc)
     for code in (
+        "manifests_not_found",
+        "unknown_brand_theme",
         "transcript_not_found",
         "video_not_found",
         "invalid_transcript_schema",
@@ -198,6 +205,56 @@ def _validate_project(args: argparse.Namespace) -> int:
     return 0 if payload.get("ok") is True else 1
 
 
+def _themes(args: argparse.Namespace) -> int:
+    themes = [theme.model_dump(mode="json") for theme in list_brand_themes()]
+    print(
+        json.dumps(
+            {"ok": True, "themes": themes, "count": len(themes)},
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _dashboard(args: argparse.Namespace) -> int:
+    try:
+        path = build_project_dashboard_html(
+            Path(args.output_dir),
+            job_state_path=(
+                Path(args.job_state) if args.job_state else None
+            ),
+        )
+        payload = {"ok": True, "dashboard_path": str(path.resolve())}
+    except Exception as exc:  # noqa: BLE001 - CLI reports, never raises
+        payload = {
+            "ok": False,
+            "error_code": _error_code(exc),
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _clean_cache(args: argparse.Namespace) -> int:
+    try:
+        payload = clean_project_cache(
+            Path(args.output_dir), dry_run=bool(args.dry_run)
+        )
+    except Exception as exc:  # noqa: BLE001 - CLI reports, never raises
+        payload = {
+            "ok": False,
+            "error_code": _error_code(exc),
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_clean_cli()
     parser = argparse.ArgumentParser(prog="vf-core")
@@ -228,6 +285,16 @@ def main(argv: list[str] | None = None) -> int:
     validate_parser.add_argument("--output-dir", default=None)
     validate_parser.add_argument("--allow-mp4", action="store_true")
 
+    subparsers.add_parser("themes")
+
+    dashboard_parser = subparsers.add_parser("dashboard")
+    dashboard_parser.add_argument("output_dir")
+    dashboard_parser.add_argument("--job-state", default=None)
+
+    clean_parser = subparsers.add_parser("clean-cache")
+    clean_parser.add_argument("output_dir")
+    clean_parser.add_argument("--dry-run", action="store_true")
+
     qa_parser = subparsers.add_parser("qa-sheet")
     qa_parser.add_argument("kdenlive")
     qa_parser.add_argument("--output-dir", required=True)
@@ -248,6 +315,12 @@ def main(argv: list[str] | None = None) -> int:
         return _render_kdenlive(args)
     if args.command == "validate-project":
         return _validate_project(args)
+    if args.command == "themes":
+        return _themes(args)
+    if args.command == "dashboard":
+        return _dashboard(args)
+    if args.command == "clean-cache":
+        return _clean_cache(args)
     if args.command == "qa-sheet":
         return _qa_sheet(args)
     return 2

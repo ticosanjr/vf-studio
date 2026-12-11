@@ -6,7 +6,7 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
 echo ============================================
-echo  vf-studio v2.3.0 - instalador unificado
+echo  vf-studio v2.4.0 - instalador unificado
 echo ============================================
 
 where uv >nul 2>nul
@@ -89,6 +89,10 @@ echo [5/5] Workspace instalado e TesteRapido configurado.
 echo.
 echo Para preparar outra pasta de edicao, execute:
 echo   preparar_pasta_vf_studio.bat "C:\Caminho\Da\Sua\Pasta"
+echo.
+echo Chaves de API (opcional): execute configurar_apis.bat
+echo Guia de APIs: docs\APIS_E_CHAVES.md
+echo Temas de marca: docs\THEMES.md e pasta themes\
 echo.
 pause
 endlocal
