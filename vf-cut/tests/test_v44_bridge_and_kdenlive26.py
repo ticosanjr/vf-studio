@@ -876,3 +876,30 @@ def test_analyze_pure_audio_wav_canvas_and_hide_v1(
     )
     assert job.hide_v1 is True
     assert job.channel_profile == "dark_channel"
+
+
+def test_export_applies_text_corrections(tmp_path: Path, make_mp4) -> None:
+    source = make_mp4("corr.mp4", seconds=1.0)
+    work, _plan, _clips = _build_real_work(tmp_path, source)
+    output = tmp_path / "corr_out"
+    payload = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["kdenlive"],
+        False,
+        text_corrections={"primeiro": "PRIMEIRO"},
+    )
+    assert payload["ok"] is True
+    job = read_json_model(
+        Path(str(payload["job_state_path"])), JobState
+    )
+    assert job.text_corrections == {"primeiro": "PRIMEIRO"}
+    transcript = read_json_model(
+        Path(str(payload["edited_transcript_path"])),
+        EditedTranscript,
+    )
+    assert "PRIMEIRO" in transcript.sentences[0].text
+    script = Path(str(payload["edited_script_path"])).read_text(
+        encoding="utf-8"
+    )
+    assert "PRIMEIRO" in script

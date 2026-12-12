@@ -954,3 +954,73 @@ def test_suggest_short_hooks_screen_terms_pick_speaker_split() -> None:
     hooks = suggest_short_hooks(transcript)
     assert len(hooks) == 1
     assert hooks[0].recommended_layout == "screen_speaker_split"
+
+
+def test_suggest_short_hooks_cta_penalty_below_clean_hook() -> None:
+    from vf_shorts.hook_selector import _score_window
+
+    clean_score, clean_signals, _screen = _score_window(
+        "segredo importante com 42 resultados!", start_sec=100.0
+    )
+    cta_score, cta_signals, _screen = _score_window(
+        "segredo importante com 42 resultados! "
+        "deixa o like e seja membro",
+        start_sec=100.0,
+    )
+    assert "cta_penalty" in cta_signals
+    assert "cta_penalty" not in clean_signals
+    assert cta_score == pytest.approx(clean_score - 2.5)
+
+    sentences = [
+        _sentence(
+            index,
+            index * 6.0,
+            index * 6.0 + 5.0,
+            "segredo importante com 42 resultados!",
+        )
+        for index in range(5)
+    ]
+    sentences += [
+        _sentence(
+            5 + index,
+            30.0 + index * 6.0,
+            35.0 + index * 6.0,
+            "linha calma do roteiro aqui agora",
+        )
+        for index in range(15)
+    ]
+    sentences += [
+        _sentence(
+            20 + index,
+            120.0 + index * 6.0,
+            125.0 + index * 6.0,
+            "segredo importante com 42 resultados! "
+            "deixa o like e seja membro do canal",
+        )
+        for index in range(5)
+    ]
+    transcript = _transcript(sentences, duration=300.0)
+    hooks = suggest_short_hooks(transcript, max_hooks=1)
+    assert hooks
+    assert hooks[0].start_sec == 0.0
+    assert "like" not in hooks[0].text
+    assert "cta_penalty" not in hooks[0].signals
+
+
+def test_suggest_short_hooks_separation_on_long_video() -> None:
+    texts = [
+        "cidade à noite com 3 carros",
+        "linha calma do roteiro aqui",
+        "Atenção: segredo importante!",
+        "o projeto segue em linha reta",
+        "mais 42 resultados finais agora",
+    ]
+    sentences = [
+        _sentence(index, index * 5.0, index * 5.0 + 4.0, texts[index % 5])
+        for index in range(60)
+    ]
+    transcript = _transcript(sentences, duration=300.0)
+    hooks = suggest_short_hooks(transcript, max_hooks=3)
+    assert len(hooks) == 3
+    for previous, following in zip(hooks, hooks[1:], strict=False):
+        assert following.start_sec - previous.end_sec >= 15.0

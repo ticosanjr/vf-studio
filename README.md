@@ -7,13 +7,13 @@ sem exportadores para outros editores):
 
 | Componente | Versão | Papel |
 | --- | --- | --- |
-| [`vf-core`](vf-core/README.md) | 1.11.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
+| [`vf-core`](vf-core/README.md) | 1.12.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
 | [`vf-cut`](vf-cut/README.md) | 4.4.1 | Motor standalone de decupagem com MCP, planner e export Kdenlive-first |
-| [`vf-captions`](vf-captions/README.md) | 1.12.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
-| [`vf-broll`](vf-broll/README.md) | 1.12.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
-| [`vf-audio`](vf-audio/README.md) | 1.12.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
-| [`vf-shorts`](vf-shorts/README.md) | 1.9.0 | Shorts 9:16 com face tracking, full-face, split-screen e screen_speaker_split |
-| [`vf-motion`](vf-motion/README.md) | 1.11.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
+| [`vf-captions`](vf-captions/README.md) | 1.13.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
+| [`vf-broll`](vf-broll/README.md) | 1.13.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
+| [`vf-audio`](vf-audio/README.md) | 1.13.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
+| [`vf-shorts`](vf-shorts/README.md) | 1.10.0 | Shorts 9:16 com face tracking, full-face, split-screen e screen_speaker_split |
+| [`vf-motion`](vf-motion/README.md) | 1.12.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
 
 ## Origem
 
@@ -48,6 +48,27 @@ vf-studio/
 ├── .env.example                    # modelo de chaves gratuitas opcionais
 └── releases/                       # uma pasta por versão, no máximo 3
 ```
+
+## Novidades v2.14.0
+
+- **Motion sem travamento** (`vf-motion` 1.12.0): Chromium
+  persistente por lote VP9a com alfa real, progresso por item
+  com ETA em `motion_apply_result.json`, modo `background=True`
+  com `motion_status`/`motion_cancel` e `duration_sec` derivando
+  `end_sec` automaticamente.
+- **Cleanup seguro** (`vf-core` 1.12.0 + `vf-broll`/`vf-audio`
+  1.13.0): coleta recursiva de referências protege mídia de
+  Shorts/jobs derivados; filtro AI no apply de B-roll, âncoras
+  diversificadas, breaker do Coverr 404 e ducking sem pumping.
+- **`vf-cut` 4.4.1 tolerante**: `align_scope="all_kept"` pula
+  clipes tokenless, cache de `verify_audio` por assinatura,
+  `auto_apply_safe_actions` com rollback e `text_corrections`
+  compartilhado via `JobState`.
+- **Legendas transparentes** (`vf-captions` 1.13.0): veto de
+  frase incompleta no `smart`, `selection_diff` explicado e
+  métrica CTC em sentenças + palavras.
+- **Hooks limpos** (`vf-shorts` 1.10.0): penalidade de CTA
+  (−2,5) e separação mínima de 15 s entre hooks em vídeos longos.
 
 ## Novidades v2.13.0
 
@@ -421,8 +442,8 @@ são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe o bundle único `vf-studio-v2.13.0-windows.zip` em
-   [`releases/v2.13.0/`](releases/v2.13.0/) e extraia.
+1. Baixe o bundle único `vf-studio-v2.14.0-windows.zip` em
+   [`releases/v2.14.0/`](releases/v2.14.0/) e extraia.
 2. Execute **`instalar_vf_studio.bat`** uma única vez.
    Ele instala `vf-core[asr]`, `vf-cut[align]`, `vf-captions[asr,align]`,
    `vf-broll`, `vf-audio`, `vf-shorts` e `vf-motion[matte]`, valida
@@ -455,13 +476,13 @@ API ficam no modelo `.env.example` (nunca commite valores reais).
 ### Python wheels
 
 ```bash
-uv pip install vf_core-1.11.0-py3-none-any.whl
+uv pip install vf_core-1.12.0-py3-none-any.whl
 uv pip install vf_cut-4.4.1-py3-none-any.whl
-uv pip install vf_captions-1.12.0-py3-none-any.whl
-uv pip install vf_broll-1.12.0-py3-none-any.whl
-uv pip install vf_audio-1.12.0-py3-none-any.whl
-uv pip install vf_shorts-1.9.0-py3-none-any.whl
-uv pip install vf_motion-1.11.0-py3-none-any.whl
+uv pip install vf_captions-1.13.0-py3-none-any.whl
+uv pip install vf_broll-1.13.0-py3-none-any.whl
+uv pip install vf_audio-1.13.0-py3-none-any.whl
+uv pip install vf_shorts-1.10.0-py3-none-any.whl
+uv pip install vf_motion-1.12.0-py3-none-any.whl
 vf-core health
 vf-cut health
 vf-captions health
@@ -482,14 +503,15 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v2.13.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.13.0):
-**vf-studio v2.13.0 — legendas sem piscar, B-roll específico,
-câmera híbrida e 10 formatos dedicados**, com
-`vf-core` 1.11.0, `vf-cut` 4.4.1, `vf-captions` 1.12.0,
-`vf-broll` 1.12.0, `vf-audio` 1.12.0, `vf-shorts` 1.9.0 e
-`vf-motion` 1.11.0. Assets e checksums em
-[`releases/v2.13.0/`](releases/v2.13.0/); o histórico fica nas pastas
-por versão em [`releases/`](releases/). O `v2.12.1` fechou a
+O release atual é [`v2.14.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.14.0):
+**vf-studio v2.14.0 — motion sem travamento, cleanup seguro,
+aligner tolerante e legendas transparentes**, com
+`vf-core` 1.12.0, `vf-cut` 4.4.1, `vf-captions` 1.13.0,
+`vf-broll` 1.13.0, `vf-audio` 1.13.0, `vf-shorts` 1.10.0 e
+`vf-motion` 1.12.0. Assets e checksums em
+[`releases/v2.14.0/`](releases/v2.14.0/); o histórico fica nas pastas
+por versão em [`releases/`](releases/). O `v2.13.0` zerou o piscar
+das legendas; o `v2.12.1` fechou a
 completude da v2.12.0; o `v2.12.0` trouxe o
 barramento de dados; o `v2.11.0` trouxe a mídia
 aprovada local; o `v2.10.0` blindou o

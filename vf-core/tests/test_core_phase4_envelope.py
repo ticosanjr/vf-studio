@@ -1892,3 +1892,20 @@ def test_compile_envelope_hide_v1_omits_video_clips(
     # exactly the 2 video entries, keeping the 2 audio entries.
     assert hidden_total == visible_total - 2
     assert hidden_total == 2
+
+
+def test_broll_guide_comment_word_boundary_quotes() -> None:
+    from vf_core.envelope import _broll_guide_comment
+
+    long_query = (
+        "doctor using artificial intelligence tools "
+        "in a modern hospital ward environment"
+    )
+    comment = _broll_guide_comment("pixabay", long_query)
+    assert len(comment) <= 60
+    assert comment.endswith('"')
+    assert not comment.split('"')[1].endswith("artificia")
+    assert _broll_guide_comment("pexels", "city night") == (
+        'B-roll [pexels] "city night"'
+    )
+    assert _broll_guide_comment("local", "") == "B-roll [local]"

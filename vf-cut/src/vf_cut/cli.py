@@ -144,6 +144,8 @@ def _build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--add-confirm-verify-clip-id", action="append", type=int, default=[])
     plan.add_argument("--no-inspect-long-gaps", action="store_true")
     plan.add_argument("--verify-audio", action="store_true")
+    plan.add_argument("--auto-apply-safe-actions", action="store_true")
+    plan.add_argument("--force-verify", action="store_true")
     plan.add_argument("--dry-run", action="store_true")
     plan.add_argument(
         "--trim-clips",
@@ -203,6 +205,7 @@ def _build_parser() -> argparse.ArgumentParser:
     export.add_argument("--no-auto-suffix", action="store_true")
     export.add_argument("--cleanup-analysis-wav", action="store_true")
     export.add_argument("--channel-profile", default="")
+    export.add_argument("--text-corrections", default="")
 
     locate = subparsers.add_parser("locate-phrase")
     locate.add_argument("work_dir")
@@ -304,6 +307,8 @@ def main(argv: list[str] | None = None) -> int:
                 ],
                 remove_trim_clip_ids=args.remove_trim_clip_id,
                 verify_audio=args.verify_audio,
+                auto_apply_safe_actions=args.auto_apply_safe_actions,
+                force_verify=args.force_verify,
             )
         else:
             targets: list[ExportTarget] | None = (
@@ -325,6 +330,11 @@ def main(argv: list[str] | None = None) -> int:
                 auto_suffix_if_locked=not args.no_auto_suffix,
                 cleanup_analysis_wav=args.cleanup_analysis_wav,
                 channel_profile=args.channel_profile,
+                text_corrections=(
+                    json.loads(args.text_corrections)
+                    if args.text_corrections
+                    else None
+                ),
             )
     except Exception as exc:
         error_code = (

@@ -1867,3 +1867,48 @@ def test_search_music_rejects_vocal_titles(
         allow_vocals=False,
     )
     assert [c.title for c in candidates] == ["ambient instrumental"]
+
+
+def test_coverr_music_404_breaker_skips_second_search(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vf_audio.providers as providers_module
+
+    monkeypatch.setattr(
+        providers_module, "_COVERR_MUSIC_UNAVAILABLE", False
+    )
+    monkeypatch.setenv("COVERR_API_KEY", "test-key")
+    hits = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "coverr.co/api/music" in str(request.url):
+            hits["count"] += 1
+            return httpx.Response(404)
+        return httpx.Response(404)
+
+    from vf_audio.providers import search_audio
+
+    _c1, w1 = search_audio(
+        "ambient",
+        tmp_path / "out1",
+        kind="music",
+        limit=1,
+        providers=["coverr"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        source_mode="online_only",
+    )
+    assert "coverr_music_endpoint_unavailable" in w1
+    _c2, w2 = search_audio(
+        "ambient",
+        tmp_path / "out2",
+        kind="music",
+        limit=1,
+        providers=["coverr"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        source_mode="online_only",
+    )
+    assert hits["count"] == 1
+    assert providers_module._COVERR_MUSIC_UNAVAILABLE is True

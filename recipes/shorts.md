@@ -53,6 +53,7 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
 
 Mostre os 3 caminhos `.kdenlive` (`short_01`, `short_02`, `short_03`),
 seus `SHORTS_UPLOAD.md` (título/descrição/hashtags prontos)
-e os `qa_contact_sheet.png` de cada um,
+e os `qa_contact_sheet.png` de cada um (**inspecione visualmente**
+cada contact sheet antes do relatório),
 layout e janela de cada um, e só então pergunte se quer render opt-in via
 `shorts_render`. Nenhum `.mp4` é gerado automaticamente.

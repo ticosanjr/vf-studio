@@ -13,11 +13,13 @@ configure_clean_cli()
 
 from .mcp_server import (  # noqa: E402
     motion_apply_impl,
+    motion_cancel_impl,
     motion_capture_web_scroll_impl,
     motion_health_impl,
     motion_locate_phrase_impl,
     motion_render_graphic_impl,
     motion_render_impl,
+    motion_status_impl,
     motion_suggest_camera_fx_impl,
     motion_templates_impl,
 )
@@ -118,6 +120,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="text_behind keeps only the sign if matte fails/times out",
     )
+    apply_parser.add_argument("--background", action="store_true")
+    apply_parser.add_argument(
+        "--per-item-timeout", type=float, default=120.0
+    )
+
+    status_parser = subparsers.add_parser("status")
+    status_parser.add_argument("output_dir")
+
+    cancel_parser = subparsers.add_parser("cancel")
+    cancel_parser.add_argument("output_dir")
 
     render_parser = subparsers.add_parser("render")
     render_parser.add_argument("kdenlive_path")
@@ -248,8 +260,14 @@ def main(argv: list[str] | None = None) -> int:
                 project_name=args.project_name,
                 fallback_on_matte_error=args.fallback_matte_error,
                 allow_matte_download=args.allow_matte_download,
+                background=args.background,
+                per_item_timeout_sec=args.per_item_timeout,
             )
         )
+    if args.command == "status":
+        return _print(motion_status_impl(args.output_dir))
+    if args.command == "cancel":
+        return _print(motion_cancel_impl(args.output_dir))
     if args.command == "render":
         return _print(
             motion_render_impl(

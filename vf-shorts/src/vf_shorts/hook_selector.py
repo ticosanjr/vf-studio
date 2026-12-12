@@ -49,6 +49,19 @@ _SCREEN_TERMS = {
     "número",
     "numero",
 }
+_CTA_PATTERNS = (
+    "deixa o like",
+    "deixe o like",
+    "se inscreve",
+    "inscreva-se",
+    "ativa o sininho",
+    "seja membro",
+    "membro do canal",
+    "compartilha",
+    "comenta aqui",
+    "clica no link",
+)
+_CTA_PENALTY = 2.5
 
 
 _DANGLING_END_TOKENS = frozenset(
@@ -167,6 +180,13 @@ def _score_window(
     if screen or _UPPER_RE.search(text):
         score += 1.0
         signals.append("tech_or_entity")
+    folded_text = fold_text(text).casefold()
+    if any(
+        fold_text(pattern).casefold() in folded_text
+        for pattern in _CTA_PATTERNS
+    ):
+        score -= _CTA_PENALTY
+        signals.append("cta_penalty")
     return score, signals, screen
 
 
@@ -196,6 +216,7 @@ def suggest_short_hooks(
     max_hooks: int = 5,
     min_duration_sec: float = 25.0,
     max_duration_sec: float = 55.0,
+    min_separation_sec: float = 15.0,
 ) -> list[ShortHookCandidate]:
     """Suggest non-overlapping viral hook windows of whole sentences."""
     if max_hooks <= 0:
@@ -273,18 +294,56 @@ def suggest_short_hooks(
                     text=text,
                 )
             )
-    selected: list[ShortHookCandidate] = []
-    for candidate in sorted(
+    ranked = sorted(
         candidates,
         key=lambda item: (-item.score, item.start_sec),
-    ):
+    )
+
+    def _fits(
+        candidate: ShortHookCandidate,
+        chosen_list: list[ShortHookCandidate],
+        separation: float,
+    ) -> bool:
+        for chosen in chosen_list:
+            if (
+                candidate.start_sec < chosen.end_sec
+                and candidate.end_sec > chosen.start_sec
+            ):
+                return False
+            if separation > 0:
+                if (
+                    candidate.start_sec >= chosen.end_sec
+                    and candidate.start_sec - chosen.end_sec < separation
+                ):
+                    return False
+                if (
+                    chosen.start_sec >= candidate.end_sec
+                    and chosen.start_sec - candidate.end_sec < separation
+                ):
+                    return False
+        return True
+
+    # Separation is only enforced on long videos; short ones cannot
+    # spare the timeline. Fall back to plain non-overlap only when
+    # spaced candidates cannot fill ``max_hooks``.
+    effective_separation = (
+        float(min_separation_sec)
+        if duration >= 180.0 and min_separation_sec > 0
+        else 0.0
+    )
+    selected: list[ShortHookCandidate] = []
+    for candidate in ranked:
         if len(selected) >= max_hooks:
             break
-        if any(
-            candidate.start_sec < chosen.end_sec
-            and candidate.end_sec > chosen.start_sec
-            for chosen in selected
-        ):
-            continue
-        selected.append(candidate)
+        if _fits(candidate, selected, effective_separation):
+            selected.append(candidate)
+    if len(selected) < max_hooks and effective_separation > 0:
+        selected_ids = {id(item) for item in selected}
+        for candidate in ranked:
+            if len(selected) >= max_hooks:
+                break
+            if id(candidate) in selected_ids:
+                continue
+            if _fits(candidate, selected, 0.0):
+                selected.append(candidate)
     return sorted(selected, key=lambda item: item.start_sec)

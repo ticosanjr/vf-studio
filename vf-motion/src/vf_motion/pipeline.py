@@ -6,8 +6,8 @@ import hashlib
 import json
 import shutil
 import threading
+import time
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -59,10 +59,12 @@ from .models import (
     MotionPlacement,
 )
 from .renderer import (
+    HtmlBatchRenderJob,
     MotionBrowserSession,
     capture_web_scroll_mp4,
     perspective_preset_corners,
     render_html_alpha_webm,
+    render_html_alpha_webm_batch,
     render_html_alpha_webm_isolated,
 )
 from .subject_matte import (
@@ -495,7 +497,7 @@ def _html_render_jobs(
                     "params": dict(placement.params),
                     "duration_sec": (
                         float(placement.duration_sec)
-                        if placement.duration_sec > 0
+                        if (placement.duration_sec or 0) > 0
                         else window
                     ),
                     "dest": assets_dir / f"{uid}.webm",
@@ -750,7 +752,7 @@ def _resolve_overlay_overlaps(
             update: dict[str, Any] = {
                 "end_sec": round(float(trimmed_end), 6)
             }
-            if prev.duration_sec > 0:
+            if (prev.duration_sec or 0) > 0:
                 update["duration_sec"] = round(
                     float(trimmed_end) - float(prev.start_sec), 6
                 )
@@ -925,7 +927,7 @@ def _normalize_placements(
                     ext: dict[str, Any] = {
                         "end_sec": round(float(new_end), 6),
                     }
-                    if float(placement.duration_sec) < new_duration:
+                    if (placement.duration_sec or 0) < new_duration:
                         ext["duration_sec"] = round(float(new_duration), 6)
                     placement = placement.model_copy(update=ext)
         normalized.append(placement)
@@ -945,6 +947,9 @@ def apply_motion_project(
     fallback_on_matte_error: bool = False,
     matte_timeout_sec: float | None = None,
     allow_matte_download: bool = False,
+    background: bool = False,
+    per_item_timeout_sec: float = 120.0,
+    cancel_event: threading.Event | None = None,
 ) -> MotionApplyResult:
     """Apply motion graphics to a cumulative Kdenlive envelope."""
     configure_clean_cli()
@@ -970,6 +975,29 @@ def apply_motion_project(
             local = _resolve_local(placement.local_path, output)
         resolved.append((placement, local))
     output.mkdir(parents=True, exist_ok=True)
+    if background:
+        _job_id = start_motion_apply_job(
+            output_dir=output,
+            items=items,
+            job_state_path=job_state_path,
+            video_path=video_path,
+            transcript_path=transcript_path,
+            generate_review_html=generate_review_html,
+            project_name=project_name,
+            matte_segment_fn=matte_segment_fn,
+            fallback_on_matte_error=fallback_on_matte_error,
+            matte_timeout_sec=matte_timeout_sec,
+            allow_matte_download=allow_matte_download,
+            per_item_timeout_sec=per_item_timeout_sec,
+        )
+        return MotionApplyResult(
+            output_dir=str(output.resolve()),
+            result_json_path=str(
+                (output / "motion_apply_result.json").resolve()
+            ),
+            placement_count=len(parsed),
+            status="running",
+        )
 
     transcript: EditedTranscript
     if job_state_path is not None:
@@ -1075,22 +1103,48 @@ def apply_motion_project(
     items_status: list[dict[str, Any]] = []
 
     snapshot_lock = threading.Lock()
+    current_uid = ""
+    current_kind = ""
+    _apply_job_id = uuid4().hex
+    _apply_started = time.monotonic()
+    _batch_progress: dict[str, Any] = {"done": 0, "active": False}
 
     def _write_result_snapshot(status: str) -> None:
         with snapshot_lock:
             _write_result_snapshot_locked(status)
 
     def _write_result_snapshot_locked(status: str) -> None:
+        completed = len(items_status) + (
+            int(_batch_progress["done"])
+            if _batch_progress["active"]
+            else 0
+        )
+        total = len(parsed)
+        elapsed = max(0.0, time.monotonic() - _apply_started)
+        eta: float | None = None
+        if completed > 0 and total > completed:
+            eta = elapsed / completed * (total - completed)
+        elif total > 0 and completed >= total:
+            eta = 0.0
         write_json_atomic(
             result_path,
             {
                 "ok": status == "completed",
+                "job_id": _apply_job_id,
                 "status": status,
                 "output_dir": str(output.resolve()),
                 "result_json_path": str(result_path.resolve()),
+                "result_path": str(result_path.resolve()),
                 "placement_count": len(parsed),
                 "approved_count": sum(
                     1 for item in parsed if item.approved
+                ),
+                "items_total": total,
+                "items_completed": completed,
+                "current_item": current_uid or "",
+                "elapsed_sec": round(elapsed, 3),
+                "eta_sec": (
+                    round(float(eta), 3) if eta is not None else None
                 ),
                 "items_status": list(items_status),
                 "warnings": list(warnings),
@@ -1100,24 +1154,13 @@ def apply_motion_project(
 
     _write_result_snapshot("running")
 
-    html_item_count = sum(
-        1
-        for item, item_local in resolved
-        if item.kind == "text_behind"
-        or (item.kind == "graphic" and item_local is None)
-    )
     browser_session: MotionBrowserSession | None = None
     shared_browser = None
-    current_uid = ""
-    current_kind = ""
-    cancel_event = threading.Event()
+    if cancel_event is None:
+        cancel_event = threading.Event()
     rendered_probes: dict[int, Any] = {}
     render_errors: dict[int, BaseException] = {}
     try:
-        if html_item_count >= 2:
-            browser_session = MotionBrowserSession()
-            browser_session.__enter__()
-            shared_browser = browser_session.browser
         caption_windows = _caption_windows(job, job_path, output)
         bottom_safe_by_index: dict[int, int] = {}
         caption_collisions_avoided = 0
@@ -1145,7 +1188,7 @@ def apply_motion_project(
             _window = float(_placement.end_sec - _placement.start_sec)
             _render_duration = (
                 float(_placement.duration_sec)
-                if _placement.duration_sec > 0
+                if (_placement.duration_sec or 0) > 0
                 else _window
             )
             _digest = _webm_cache_digest(
@@ -1164,46 +1207,73 @@ def apply_motion_project(
             bottom_safe_by_index,
             cached_indices=frozenset(cached_indices),
         )
-        if len(html_jobs) >= 2:
-
-            def _run_html_job(job: dict[str, Any]) -> Any:
-                if cancel_event.is_set():
-                    raise RuntimeError("motion_prepare_cancelled")
-                return _render_graphic(
-                    template=job["template"],
-                    params=job["params"],
-                    duration_sec=job["duration_sec"],
-                    dest=job["dest"],
-                    profile=profile,
-                    theme=job["theme"],
-                    theme_path=job["theme_path"],
-                    browser=None,
-                    bottom_safe_px=int(job.get("bottom_safe_px", 72)),
+        if html_jobs:
+            if browser_session is None:
+                browser_session = MotionBrowserSession()
+                browser_session.__enter__()
+                shared_browser = browser_session.browser
+            batch_jobs: list[HtmlBatchRenderJob] = []
+            for _job in html_jobs:
+                _spec = MotionGraphicSpec(
+                    template=_job["template"],
+                    params=dict(_job["params"]),
+                    duration_sec=float(_job["duration_sec"]),
+                    width=profile.width,
+                    height=profile.height,
+                    fps=profile.fps_num,
+                )
+                _html = render_template(
+                    _spec.template,
+                    _spec.params,
+                    width=_spec.width,
+                    height=_spec.height,
+                    duration_sec=_spec.duration_sec,
+                    theme=_job["theme"],
+                    theme_path=_job["theme_path"],
+                    bottom_safe_px=int(
+                        _job.get("bottom_safe_px", 72)
+                    ),
+                )
+                batch_jobs.append(
+                    HtmlBatchRenderJob(
+                        html_content=_html,
+                        output_webm=_job["dest"],
+                        asset_id=str(_job["index"]),
+                        width=int(profile.width),
+                        height=int(profile.height),
+                        fps=int(profile.fps_num),
+                        duration_sec=float(_job["duration_sec"]),
+                    )
                 )
 
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                futures = {
-                    executor.submit(_run_html_job, job): job["index"]
-                    for job in html_jobs
-                }
-                for fut in as_completed(futures):
-                    job_index = futures[fut]
-                    if fut.cancelled():
-                        continue
+            def _on_batch_event(event: dict[str, Any]) -> None:
+                nonlocal current_uid
+                if event.get("type") == "item_started":
                     try:
-                        rendered_probes[job_index] = fut.result()
-                    except RuntimeError as exc:
-                        if str(exc) == "motion_prepare_cancelled":
-                            continue
-                        render_errors[job_index] = exc
-                        cancel_event.set()
-                        for pending in futures:
-                            pending.cancel()
-                    except BaseException as exc:  # noqa: BLE001
-                        render_errors[job_index] = exc
-                        cancel_event.set()
-                        for pending in futures:
-                            pending.cancel()
+                        current_uid = uids[int(event["asset_id"])]
+                    except (KeyError, IndexError, TypeError, ValueError):
+                        current_uid = str(event.get("asset_id") or "")
+                elif event.get("type") == "item_done":
+                    _batch_progress["done"] = (
+                        int(_batch_progress["done"]) + 1
+                    )
+                _write_result_snapshot("running")
+
+            _batch_progress["active"] = True
+            try:
+                _probes, _errors = render_html_alpha_webm_batch(
+                    batch_jobs,
+                    per_item_timeout_sec=float(per_item_timeout_sec),
+                    cancel_event=cancel_event,
+                    progress_callback=_on_batch_event,
+                    browser=browser_session,
+                )
+            finally:
+                _batch_progress["active"] = False
+            for _key, _probe in _probes.items():
+                rendered_probes[int(_key)] = _probe
+            for _key, _exc in _errors.items():
+                render_errors[int(_key)] = _exc
         for _drop_idx, _drop_placement in _dropped_placements:
             items_status.append(
                 {
@@ -1223,6 +1293,19 @@ def apply_motion_project(
                 }
             )
         for item_index, (placement, local) in enumerate(resolved):
+            if cancel_event.is_set():
+                _write_result_snapshot("cancelled")
+                return MotionApplyResult(
+                    output_dir=str(output.resolve()),
+                    result_json_path=str(result_path.resolve()),
+                    placement_count=len(parsed),
+                    approved_count=sum(
+                        1 for item in parsed if item.approved
+                    ),
+                    warnings=list(warnings),
+                    status="cancelled",
+                    items_status=list(items_status),
+                )
             progress.update(
                 item_index,
                 f"{placement.kind}: {placement.asset_id}",
@@ -1254,7 +1337,7 @@ def apply_motion_project(
                     assert placement.template is not None
                     render_duration = (
                         float(placement.duration_sec)
-                        if placement.duration_sec > 0
+                        if (placement.duration_sec or 0) > 0
                         else duration
                     )
                     if item_index in cached_indices:
@@ -1861,6 +1944,19 @@ def apply_motion_project(
             _write_result_snapshot("running")
 
     except BaseException as exc:  # noqa: BLE001 - persisted, re-raised
+        if cancel_event.is_set():
+            _write_result_snapshot("cancelled")
+            return MotionApplyResult(
+                output_dir=str(output.resolve()),
+                result_json_path=str(result_path.resolve()),
+                placement_count=len(parsed),
+                approved_count=sum(
+                    1 for item in parsed if item.approved
+                ),
+                warnings=list(warnings),
+                status="cancelled",
+                items_status=list(items_status),
+            )
         items_status.append(
             {
                 "asset_id": current_uid or "unknown",
@@ -1942,6 +2038,163 @@ def apply_motion_project(
     )
     write_json_atomic(output / "motion_apply_result.json", result)
     return result
+
+
+_ACTIVE_MOTION_JOBS: dict[str, dict[str, Any]] = {}
+_ACTIVE_MOTION_LOCK = threading.Lock()
+
+
+def _motion_job_key(output_dir: Path) -> str:
+    return str(Path(output_dir).expanduser().resolve())
+
+
+def start_motion_apply_job(
+    *,
+    output_dir: Path,
+    items: Sequence[MotionPlacement | dict[str, Any]],
+    job_state_path: Path | None = None,
+    video_path: Path | None = None,
+    transcript_path: Path | None = None,
+    generate_review_html: bool = True,
+    project_name: str = "",
+    matte_segment_fn: Any = None,
+    fallback_on_matte_error: bool = False,
+    matte_timeout_sec: float | None = None,
+    allow_matte_download: bool = False,
+    per_item_timeout_sec: float = 120.0,
+) -> str:
+    """Validate placements synchronously, then run apply on a thread.
+
+    Returns the new ``job_id``. Raises ``ValueError`` with
+    ``motion_job_already_running: <job_id>`` when a job is already
+    active for the same output directory.
+    """
+    parsed = [
+        item
+        if isinstance(item, MotionPlacement)
+        else MotionPlacement.model_validate(item)
+        for item in items
+    ]
+    if not parsed:
+        raise ValueError("empty_motion_items")
+    if job_state_path is not None and not Path(
+        job_state_path
+    ).expanduser().is_file():
+        raise FileNotFoundError("job_state_not_found")
+    if video_path is None and job_state_path is None:
+        raise ValueError("missing_motion_input")
+    key = _motion_job_key(Path(output_dir))
+    job_id = uuid4().hex
+    cancel_event = threading.Event()
+    with _ACTIVE_MOTION_LOCK:
+        existing = _ACTIVE_MOTION_JOBS.get(key)
+        if existing is not None and existing["thread"].is_alive():
+            raise ValueError(
+                f"motion_job_already_running: {existing['job_id']}"
+            )
+
+        def _run() -> None:
+            try:
+                apply_motion_project(
+                    output_dir=Path(output_dir),
+                    items=parsed,
+                    job_state_path=job_state_path,
+                    video_path=video_path,
+                    transcript_path=transcript_path,
+                    generate_review_html=generate_review_html,
+                    project_name=project_name,
+                    matte_segment_fn=matte_segment_fn,
+                    fallback_on_matte_error=fallback_on_matte_error,
+                    matte_timeout_sec=matte_timeout_sec,
+                    allow_matte_download=allow_matte_download,
+                    background=False,
+                    per_item_timeout_sec=float(per_item_timeout_sec),
+                    cancel_event=cancel_event,
+                )
+            except BaseException:  # noqa: BLE001 - persisted to result file
+                pass
+            finally:
+                with _ACTIVE_MOTION_LOCK:
+                    _ACTIVE_MOTION_JOBS.pop(key, None)
+
+        thread = threading.Thread(
+            target=_run,
+            name=f"vf-motion-apply-{job_id[:8]}",
+            daemon=True,
+        )
+        _ACTIVE_MOTION_JOBS[key] = {
+            "job_id": job_id,
+            "cancel_event": cancel_event,
+            "thread": thread,
+            "items_total": len(parsed),
+        }
+        thread.start()
+    return job_id
+
+
+def _read_motion_result(output: Path) -> dict[str, Any] | None:
+    result_path = output / "motion_apply_result.json"
+    if not result_path.is_file():
+        return None
+    try:
+        payload = json.loads(
+            result_path.read_text(encoding="utf-8-sig")
+        )
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def get_motion_job_status(output_dir: Path) -> dict[str, Any]:
+    """Live registry status, falling back to the result file."""
+    output = Path(output_dir).expanduser().resolve()
+    key = _motion_job_key(output)
+    with _ACTIVE_MOTION_LOCK:
+        entry = _ACTIVE_MOTION_JOBS.get(key)
+    payload = _read_motion_result(output)
+    if entry is not None and entry["thread"].is_alive():
+        status: dict[str, Any] = dict(payload or {})
+        status.setdefault("ok", True)
+        status["status"] = status.get("status") or "running"
+        if status["status"] not in ("running", "cancelled"):
+            status["status"] = "running"
+        status["job_id"] = status.get("job_id") or entry["job_id"]
+        status.setdefault("items_total", entry.get("items_total", 0))
+        status.setdefault("items_completed", 0)
+        status.setdefault("current_item", "")
+        status.setdefault("elapsed_sec", 0.0)
+        status.setdefault("eta_sec", None)
+        status.setdefault("items_status", [])
+        status["running"] = True
+        return status
+    if payload is not None:
+        payload["running"] = False
+        return payload
+    return {
+        "ok": False,
+        "error_code": "motion_result_not_found",
+        "output_dir": str(output),
+        "running": False,
+    }
+
+
+def cancel_motion_job(output_dir: Path) -> dict[str, Any]:
+    """Signal cancellation and wait briefly for clean shutdown."""
+    output = Path(output_dir).expanduser().resolve()
+    key = _motion_job_key(output)
+    with _ACTIVE_MOTION_LOCK:
+        entry = _ACTIVE_MOTION_JOBS.get(key)
+    if entry is None or not entry["thread"].is_alive():
+        payload = _read_motion_result(output) or {
+            "ok": False,
+            "error_code": "motion_job_not_found",
+            "output_dir": str(output),
+        }
+        payload["running"] = False
+        return payload
+    entry["cancel_event"].set()
+    entry["thread"].join(timeout=120.0)
+    return get_motion_job_status(output)
 
 
 def render_motion_kdenlive(

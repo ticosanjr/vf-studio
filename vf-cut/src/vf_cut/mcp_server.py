@@ -1393,6 +1393,8 @@ def _plan_impl(
     verify_audio: bool = False,
     verify_model_factory: Callable[..., object] | None = None,
     align_scope: Literal["trimmed", "all_kept"] = "trimmed",
+    auto_apply_safe_actions: bool = False,
+    force_verify: bool = False,
 ) -> dict[str, object]:
     if update_mode == "merge" and confirm_verify_clip_ids:
         # Merge mode unions confirmations: treat the non-add fields
@@ -1483,6 +1485,8 @@ def _plan_impl(
         verify_audio=verify_audio,
         verify_model_factory=verify_model_factory,
         align_scope=align_scope,
+        auto_apply_safe_actions=auto_apply_safe_actions,
+        force_verify=force_verify,
     )
     if verify_progress is not None and not dry_run:
         verify_progress.done("ok")
@@ -1816,6 +1820,7 @@ def _bridge_export_artifacts(
     outputs: Sequence[dict[str, object]],
     *,
     channel_profile: str = "",
+    text_corrections: dict[str, str] | None = None,
 ) -> dict[str, str]:
     work_transcript = work / "edited_transcript.json"
     result = {
@@ -1883,6 +1888,12 @@ def _bridge_export_artifacts(
     write_json_atomic(out_base, base_timeline)
 
     transcript = read_json_model(work_transcript, EditedTranscript)
+    if text_corrections:
+        from vf_core.transcript import sanitize_transcript_text
+
+        transcript = sanitize_transcript_text(
+            transcript, replacements=dict(text_corrections)
+        )
     transcript = transcript.model_copy(
         update={
             "edited_video": (
@@ -1920,6 +1931,7 @@ def _bridge_export_artifacts(
         audio_envelope_path=bus["audio_envelope_path"],
         channel_profile=effective_profile,
         hide_v1=_bus_hide_v1(bus, effective_profile),
+        text_corrections=dict(text_corrections or {}),
         glossary=bus["glossary"],
         cut_aligned_words_path=(
             str(aligned_words_path.resolve())
@@ -2168,6 +2180,7 @@ def _export_impl(
     cleanup_analysis_wav: bool = False,
     progress_cb: ProgressCallback | None = None,
     channel_profile: str = "",
+    text_corrections: dict[str, str] | None = None,
 ) -> dict[str, object]:
     work = Path(work_dir).resolve()
     plan = _load_plan(work)
@@ -2481,6 +2494,7 @@ def _export_impl(
         plan,
         outputs,
         channel_profile=channel_profile,
+        text_corrections=text_corrections or {},
     )
     kdenlive_output = next(
         (
@@ -2948,6 +2962,8 @@ def cut_plan(
     inspect_long_gaps: bool = True,
     verify_audio: bool = False,
     align_scope: Literal["trimmed", "all_kept"] = "trimmed",
+    auto_apply_safe_actions: bool = False,
+    force_verify: bool = False,
 ) -> dict[str, object]:
     """Build cut_plan.json and cut_audit.md from the analyzed transcript."""
     return _plan_impl(
@@ -2982,6 +2998,8 @@ def cut_plan(
         require_trim_words=True,
         verify_audio=verify_audio,
         align_scope=align_scope,
+        auto_apply_safe_actions=auto_apply_safe_actions,
+        force_verify=force_verify,
     )
 
 
@@ -3004,6 +3022,7 @@ async def cut_export(
     require_verify: bool = True,
     cleanup_analysis_wav: bool = False,
     channel_profile: str = "",
+    text_corrections: dict[str, str] | None = None,
     ctx: Context | None = None,
 ) -> dict[str, object]:
     """Render MP4s and write/validate Resolve, Premiere, Kdenlive and Recut."""
@@ -3026,6 +3045,7 @@ async def cut_export(
         require_verify=require_verify,
         cleanup_analysis_wav=cleanup_analysis_wav,
         channel_profile=channel_profile,
+        text_corrections=text_corrections,
     )
 
 

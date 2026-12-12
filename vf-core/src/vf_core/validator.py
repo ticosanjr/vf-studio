@@ -427,6 +427,8 @@ def _editorial_checks(
     """
     motion_missing_alpha: list[str] = []
     source_counts: dict[str, int] = {}
+    broll_source_keys: set[str] = set()
+    motion_source_keys: set[str] = set()
     broll_assets: list[dict[str, Any]] = []
     v3_assets: list[tuple[str, float, float]] = []
     v4_assets: list[tuple[str, float, float]] = []
@@ -449,6 +451,15 @@ def _editorial_checks(
             asset_id = str(asset.get("asset_id") or "")
             raw_path = str(asset.get("path") or "")
             if stage == "motion":
+                if raw_path:
+                    _resolved_motion = _resolve(
+                        raw_path, [manifest_path.parent, *bases]
+                    )
+                    motion_source_keys.add(
+                        os.path.normcase(
+                            str(_resolved_motion.resolve())
+                        )
+                    )
                 if raw_path.casefold().endswith(".webm"):
                     resolved = _resolve(
                         raw_path, [manifest_path.parent, *bases]
@@ -475,6 +486,7 @@ def _editorial_checks(
                     )
                     key = os.path.normcase(str(resolved.resolve()))
                     source_counts[key] = source_counts.get(key, 0) + 1
+                    broll_source_keys.add(key)
     windows_total = int(math.ceil(max_end / 45.0)) if max_end > 0 else 0
     windows_with_video = 0
     windows_with_image = 0
@@ -510,6 +522,9 @@ def _editorial_checks(
         "motion_missing_alpha": motion_missing_alpha,
         "broll_duplicate_sources": sorted(
             path for path, count in source_counts.items() if count > 1
+        ),
+        "cross_stage_duplicate_sources": sorted(
+            broll_source_keys & motion_source_keys
         ),
         "broll_windows_total": windows_total,
         "broll_windows_with_video": windows_with_video,
@@ -729,6 +744,8 @@ def validate_final_project(
     )
     if editorial_checks["motion_missing_alpha"]:
         warnings.append("motion_webm_missing_alpha")
+    if editorial_checks.get("cross_stage_duplicate_sources"):
+        warnings.append("cross_stage_duplicate_source")
 
     ok = bool(
         job_ok

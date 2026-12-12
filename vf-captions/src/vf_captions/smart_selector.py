@@ -122,6 +122,23 @@ def _ends_with_blocked_token(text: str) -> bool:
     return _fold_token(last) in _DANGLING_END_TOKENS
 
 
+def _ends_complete_sentence(text: str) -> bool:
+    """True when ``text`` ends a complete sentence.
+
+    Requires terminal punctuation (``.``/``!``/``?``/``…``, optionally
+    followed by a closing quote/bracket) and rejects dangling final
+    tokens, so truncated fragments like ``"vai a público"`` (no
+    punctuation) are never considered complete.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if _fold_token(stripped.split()[-1]) in _DANGLING_END_TOKENS:
+        return False
+    stripped = stripped.rstrip("\"'\u201d\u2019)]\u00bb")
+    return stripped.endswith((".", "!", "?", "\u2026"))
+
+
 def _fix_dangling_group(
     group: Sequence[EditedSentence],
     following: Sequence[EditedSentence],
@@ -188,6 +205,8 @@ def _score_window(
     if "?" in text or "!" in text:
         score += 1.5
         signals.append("question_or_emphasis")
+    if _ends_complete_sentence(text):
+        signals.append("complete_sentence")
     tokens = {
         token.casefold().strip(".,;:!?()[]{}\"'")
         for token in text.split()
@@ -412,20 +431,40 @@ def select_smart_caption_ranges(
         if not _overlaps(item, soft_windows)
     ]
     candidates = preferred if preferred else rigid_free
+    complete_pool = [
+        item for item in candidates if _ends_complete_sentence(item.text)
+    ]
     selected: list[SmartCaptionMoment] = []
     if always_include_hook:
+        hook_candidates = [
+            item for item in candidates if item.start_sec < hook_window_sec
+        ]
+        complete_hook_pool = [
+            item
+            for item in hook_candidates
+            if _ends_complete_sentence(item.text)
+        ]
+        # Completeness veto for hooks: an incomplete hook is rejected
+        # only when a complete-sentence candidate overlaps the same
+        # coverage window; distant incomplete hooks stay eligible
+        # (and punctuation-free transcripts keep working).
         hooks = sorted(
-            (
-                item
-                for item in candidates
-                if item.start_sec < hook_window_sec
+            hook_candidates,
+            key=lambda item: (
+                not _ends_complete_sentence(item.text),
+                -item.score,
+                item.start_sec,
             ),
-            key=lambda item: (-item.score, item.start_sec),
         )
         hook_cap = min(2, effective_max_moments)
         for candidate in hooks:
             if len(selected) >= hook_cap:
                 break
+            if not _ends_complete_sentence(candidate.text) and any(
+                _distance(candidate, complete) <= 0
+                for complete in complete_hook_pool
+            ):
+                continue
             if any(_distance(candidate, item) <= 0 for item in selected):
                 continue
             if selected:
@@ -446,19 +485,33 @@ def select_smart_caption_ranges(
                     }
                 )
             )
+    body_complete_pool = [
+        item for item in complete_pool if item.start_sec >= hook_window_sec
+    ]
     body = sorted(
         (
             item
             for item in candidates
             if item.start_sec >= hook_window_sec
         ),
-        key=lambda item: (-item.score, item.start_sec),
+        key=lambda item: (
+            not _ends_complete_sentence(item.text),
+            -item.score,
+            item.start_sec,
+        ),
     )
     duration = transcript.edited_duration_sec
     body_index = 0
     for candidate in body:
         if len(selected) >= effective_max_moments:
             break
+        if not _ends_complete_sentence(candidate.text) and any(
+            _distance(candidate, complete) < min_gap_sec
+            for complete in body_complete_pool
+        ):
+            # A complete-sentence candidate exists in this coverage
+            # window: never fall back to the truncated fragment.
+            continue
         if any(_distance(candidate, item) < min_gap_sec for item in selected):
             continue
         if duration > 60.0:

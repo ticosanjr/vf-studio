@@ -648,6 +648,7 @@ def align_clips_for_trims(
     device: str = "auto",
     model_loader: Callable[[str, str], tuple[Any, Any]] | None = None,
     write_cache: bool = True,
+    skipped_out: list[int] | None = None,
 ) -> tuple[list[AtomicClip], list[int], str | None]:
     """Align only clips that will receive trims; preserve all other clips."""
     if not trim_clip_ids:
@@ -658,6 +659,23 @@ def align_clips_for_trims(
         for index, clip in enumerate(result)
         if clip.clip_id in trim_clip_ids and clip.words
     }
+    # Tokenless clips ("." / "...") can never produce CTC tokens:
+    # skip only those, keeping every valid clip aligned.
+    _tokenless = {
+        index
+        for index in selected
+        if not any(
+            character.isalnum()
+            for word in result[index].words
+            for character in word.text
+        )
+    }
+    if _tokenless:
+        if skipped_out is not None:
+            skipped_out.extend(
+                sorted(result[i].clip_id for i in _tokenless)
+            )
+        selected -= _tokenless
     if not selected:
         return list(clips), [], None
 
@@ -727,13 +745,20 @@ def align_clips_for_trims(
 
         for index in missing:
             clip = local_result[index]
-            words = align_clip_words(
-                clip,
-                audio_16k,
-                language=language,
-                device=device,
-                model_loader=loader,
-            )
+            try:
+                words = align_clip_words(
+                    clip,
+                    audio_16k,
+                    language=language,
+                    device=device,
+                    model_loader=loader,
+                )
+            except AlignerError as exc:
+                if "no_ctc_tokens" in str(exc):
+                    if skipped_out is not None:
+                        skipped_out.append(clip.clip_id)
+                    continue
+                raise
             if (
                 len(words) != len(clip.words)
                 or any(

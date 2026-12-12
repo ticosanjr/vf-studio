@@ -641,6 +641,13 @@ def _boundary_residuals(
                 if word_index is not None
                 else ""
             )
+            if not expected and left.words:
+                _pos = min(
+                    max(0, absolute_left_start),
+                    len(left.words) - 1,
+                )
+                word_index = int(left.words[_pos].index)
+                expected = left.words[_pos].text
             if word_index is None:
                 action = {"drop_clip_ids": [left.clip_id]}
             else:
@@ -2148,6 +2155,27 @@ def _broken_continuity_warnings(
         ]
         if not dropped_between:
             continue
+        if all(
+            any(
+                flag in (clip.flags or [])
+                for flag in ("ABORTED", "RETAKE_CANDIDATE")
+            )
+            for clip in dropped_between
+        ):
+            _current_tokens = set(_clip_text_tokens(current.text))
+            _dropped_all = [
+                token
+                for clip in dropped_between
+                for token in _clip_text_tokens(clip.text)
+            ]
+            if _dropped_all:
+                _covered = sum(
+                    1
+                    for token in _dropped_all
+                    if token in _current_tokens
+                ) / len(_dropped_all)
+                if _covered >= 0.70:
+                    continue
         previous_text = previous.text.strip()
         previous_tokens = _clip_text_tokens(previous_text)
         terminal = bool(re.search(r"[.!?…]\s*$", previous_text))

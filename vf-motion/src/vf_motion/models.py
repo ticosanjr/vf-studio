@@ -292,7 +292,7 @@ class MotionPlacement(BaseModel):
     allow_broll_overlap: bool = False
     template: MotionTemplateKind | None = None
     params: dict[str, Any] = Field(default_factory=dict)
-    duration_sec: float = Field(default=0.0, ge=0.0)
+    duration_sec: float | None = Field(default=None, gt=0.0)
     preset: str = ""
     corners: KdenliveCornersSpec | None = None
     text: str = ""
@@ -318,13 +318,27 @@ class MotionPlacement(BaseModel):
 
     @model_validator(mode="after")
     def _check_placement(self) -> MotionPlacement:
+        if self.duration_sec is not None and not self.end_sec:
+            object.__setattr__(
+                self,
+                "end_sec",
+                round(
+                    float(self.start_sec + self.duration_sec), 6
+                ),
+            )
         anchor_derived = (
             not self.end_sec
             and not self.start_sec
             and bool(self.anchor_text.strip())
         )
         if not anchor_derived and self.end_sec <= self.start_sec:
-            raise ValueError("placement_invalid_bounds")
+            raise ValueError(
+                "placement_invalid_bounds: provide end_sec > "
+                "start_sec or duration_sec > 0 "
+                f"(got start_sec={self.start_sec}, "
+                f"end_sec={self.end_sec}, "
+                f"duration_sec={self.duration_sec})"
+            )
         if self.kind == "graphic":
             is_webm = self.local_path.casefold().endswith(".webm")
             if self.template is None:

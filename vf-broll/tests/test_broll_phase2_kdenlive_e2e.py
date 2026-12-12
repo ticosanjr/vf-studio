@@ -2321,3 +2321,116 @@ def test_suggest_slots_coverage_modes(tmp_path: Path) -> None:
         for query in slot.suggested_queries:
             assert len(query.split()) >= 2
             assert query.casefold() not in _GENERIC_BANNED_QUERIES
+
+
+def test_cleanup_broll_preserves_short_referenced_media(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "pool out"
+    pool = output / "broll_pool"
+    pool.mkdir(parents=True)
+    (pool / "shared.mp4").write_bytes(b"shared")
+    (pool / "orphan.mp4").write_bytes(b"orphan")
+    (pool / "broll_catalog.json").write_text("{}", encoding="utf-8")
+    manifest = StageManifest(
+        stage="broll",
+        base_video="/tmp/source.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="main_clip",
+                stage="broll",
+                kind="video",
+                path=str((pool / "shared.mp4").resolve()),
+                start_sec=0.0,
+                end_sec=1.0,
+                duration_sec=1.0,
+            )
+        ],
+        created_at_utc="2026-12-12T00:00:00Z",
+    )
+    manifests_dir = output / "manifests"
+    manifests_dir.mkdir()
+    write_json_atomic(manifests_dir / "broll.json", manifest)
+    short_dir = output / "short_02"
+    short_dir.mkdir()
+    (short_dir / "short_02.kdenlive").write_text(
+        '<property name="resource">'
+        "../broll_pool/shared.mp4"
+        "</property>",
+        encoding="utf-8",
+    )
+    result = cleanup_unused_broll_pool(output)
+    assert (pool / "shared.mp4").is_file()
+    assert result["removed"] == ["orphan.mp4"]
+
+
+def test_apply_blocks_ai_generated_candidate(tmp_path: Path) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=8.0, color="blue"
+    )
+    job_path = _anchor_job(tmp_path, video)
+    image = _make_small_png(tmp_path / "ai.png", (10, 200, 10))
+    with pytest.raises(ValueError, match="broll_ai_generated_blocked"):
+        apply_broll_project(
+            output_dir=tmp_path / "out_ai",
+            placements=[
+                BrollPlacement(
+                    local_path=str(image),
+                    kind="image",
+                    start_sec=1.0,
+                    end_sec=3.0,
+                    title="AI generated futuristic city",
+                )
+            ],
+            job_state_path=job_path,
+            allow_ai_generated=False,
+        )
+
+
+def test_paired_slots_diversify_anchors(tmp_path: Path) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=8.0, color="blue"
+    )
+    specs = [
+        (0, "cidade grande outra coisa qualquer", 0.0, 10.0),
+        (1, "praia bonita ondas do mar azul", 12.0, 22.0),
+        (2, "montanha alta neve no topo", 24.0, 34.0),
+        (3, "carro vermelho estrada longa", 36.0, 46.0),
+    ]
+    sentences = []
+    for sid, text, start, end in specs:
+        tokens = text.split()
+        step = (end - start) / len(tokens)
+        sentences.append(
+            EditedSentence(
+                id=sid,
+                edited_start_sec=start,
+                edited_end_sec=end,
+                source_start_sec=start,
+                source_end_sec=end,
+                text=text,
+                words=[
+                    EditedWord(
+                        word=token,
+                        edited_start_sec=start + i * step,
+                        edited_end_sec=start + (i + 1) * step,
+                        source_start_sec=start + i * step,
+                        source_end_sec=start + (i + 1) * step,
+                    )
+                    for i, token in enumerate(tokens)
+                ],
+            )
+        )
+    transcript = EditedTranscript(
+        source_video=str(video.resolve()),
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=46.0,
+        sentences=sentences,
+    )
+    slots = suggest_broll_slots(transcript, density_sec=45.0)
+    assert len(slots) >= 2
+    first_pair = slots[:2]
+    assert first_pair[0].anchor_word != first_pair[1].anchor_word

@@ -42,7 +42,10 @@ ASR** e pare após a 1ª passada com glossário) → `cut_transcript`
 paginado: repita com `offset=next_offset` até
 `read_progress.complete == true` → `cut_plan` (resolver gates +
 `verify_audio=True` até `verify_passed == true` e
-`export_blocked == false`; com `align_scope="all_kept"` no
+`export_blocked == false` (1ª passada ~45–60 s; repetições
+instantâneas via cache por `plan_signature` — `force_verify=True`
+invalida; `auto_apply_safe_actions=True` aplica ações seguras
+com rollback); com `align_scope="all_kept"` no
 plano final, alinhando todos os clipes mantidos e populando o
 `aligned_words.json` completo para `vf-captions` e `vf-shorts`; semântica unificada:
 `update_mode="replace"` para a lista completa e
@@ -124,11 +127,15 @@ recompila, valida, atualiza `CREDITS.md` e o dashboard) ou passando
 `motion_health` (confira `matte_ok` — sempre igual a
 `matte_health.ok`, **sem download implícito** de pesos; baixe o modelo
 só com `allow_matte_download=True` explícito se quiser `text_behind`
-real) →
+real; com `matte_ok=false` e `text_behind` no projeto, rode
+`baixar_assets.bat --fetch-matte` antes) →
 `motion_suggest_camera_fx` (só ênfases semânticas reais — hook,
 pivô, métrica com unidade, pergunta, fechamento — desviando de
 B-roll/WebMs e com snap às bordas reais da `V1`) →
-`motion_apply` direto (**pelo menos 5 animações HTML distintas**
+`motion_apply` direto, de preferência `background=True` +
+polling `motion_status(output_dir)` a cada 10–15 s (~1–2 min
+com browser persistente; progresso/ETA incremental em
+`motion_apply_result.json`) (**pelo menos 5 animações HTML distintas**
 distribuídas ao longo do vídeo inteiro — `lower_third`,
 `kpi_counter`, `line_chart` ou `bar_chart`, `comparison_table`,
 `timeline_steps` ou `bullet_checklist` ou `quote_card` —
@@ -284,8 +291,9 @@ uv run --project <raiz>/vf-core vf-core clean-cache teste_completo_out
 
 Confira `ok == true` e `attributions_complete == true` no relatório
 (o `--summary` imprime só o resumo: contagens, atribuições e áudio),
-mais `editorial_checks.motion_alpha_ok == true` e
-`editorial_checks.v3_v4_graphic_overlaps == []`
+mais `editorial_checks.motion_alpha_ok == true`,
+`editorial_checks.v3_v4_graphic_overlaps == []` e
+`editorial_checks.cross_stage_duplicate_sources == []`
 de validação, a geração de
 `final_validation_report.json` e **`CREDITS.md`** (tabela de
 atribuições pronta para a descrição), além das imagens da contact
@@ -304,7 +312,9 @@ Entregue um resumo estruturado contendo:
 - caminhos de `review.html`, `review_audio.html` e `review_motion.html`;
 - caminhos de `final_validation_report.json` e `CREDITS.md`;
 - caminho de `motion_apply_result.json` e os `qa_contact_sheet.png`
-  dos Shorts (`short_01`/`short_02`/`short_03`);
+  dos Shorts (`short_01`/`short_02`/`short_03`) — **inspecione
+  visualmente** os `qa_contact_sheet.png` (longo e Shorts) antes de
+  fechar este relatório;
 - tabela de licenças/atribuições de todos os assets usados;
 - estatísticas: vídeos/imagens de B-roll aplicados vs. meta `1+1 / 45 s`,
   status do alinhamento CTC (`alignment_applied`/`alignment_reason`/

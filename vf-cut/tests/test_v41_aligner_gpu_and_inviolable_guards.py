@@ -871,3 +871,26 @@ def test_v41_unload_aligner_models_clears_cache() -> None:
     aligner.unload_aligner_models()
 
     assert aligner._ALIGNER_CACHE == {}
+
+
+def test_align_clips_skips_tokenless_clip() -> None:
+    vocab = _vocab()
+    logits = _logits_from_path(_tokens_for("teste", vocab), 21, len(vocab))
+    processor = _Processor(vocab)
+
+    def loader(model_id: str, device: str):
+        return _Model(logits), processor
+
+    skipped: list[int] = []
+    result, aligned_ids, error = aligner.align_clips_for_trims(
+        [_clip(1, "teste"), _clip(2, ".", start=2.0)],
+        {1, 2},
+        _audio(3.0),
+        model_loader=loader,
+        device="cpu",
+        skipped_out=skipped,
+    )
+    assert error is None
+    assert aligned_ids == [1]
+    assert skipped == [2]
+    assert len(result) == 2

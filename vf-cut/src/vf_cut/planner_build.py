@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 
@@ -20,6 +20,7 @@ from .models import (
     SAMPLE_RATE,
     Aggressiveness,
     AtomicClip,
+    ClipExcision,
     ClipTrim,
     CutMode,
     CutPlan,
@@ -29,6 +30,7 @@ from .models import (
     LongSilentGap,
     MediaInfo,
     RemovedSegment,
+    VerifySummary,
     Word,
     frame_to_sample,
     resolve_profile,
@@ -687,17 +689,57 @@ def _align_planning_clips(
     align_scope: str,
     dry_run: bool,
     verify_language: str,
-) -> tuple[list[AtomicClip], list[int], str | None, object]:
+    exclude_clip_ids: frozenset[int] = frozenset(),
+) -> tuple[list[AtomicClip], list[int], str | None, object, list[int]]:
     """Align trim (or all kept) clips; dry-run reads cache only."""
     planning_clips = list(loaded_clips)
     aligned_clip_ids: list[int] = []
     aligner_error: str | None = None
     hf_rms = None
-    align_ids = {trim.clip_id for trim in base_trims}
+    skipped_tokenless: list[int] = []
+    align_ids = {
+        trim.clip_id
+        for trim in base_trims
+        if trim.clip_id not in exclude_clip_ids
+    }
     if align_scope == "all_kept" and not dry_run:
         align_ids |= {
-            clip.clip_id for clip in loaded_clips if clip.words
+            clip.clip_id
+            for clip in loaded_clips
+            if clip.words
+            and clip.clip_id not in exclude_clip_ids
+            and any(
+                character.isalnum()
+                for word in clip.words
+                for character in word.text
+            )
         }
+        skipped_tokenless.extend(
+            clip.clip_id
+            for clip in loaded_clips
+            if clip.words
+            and clip.clip_id not in exclude_clip_ids
+            and clip.clip_id not in align_ids
+            and not any(
+                character.isalnum()
+                for word in clip.words
+                for character in word.text
+            )
+        )
+    _skip_kwargs: dict[str, Any] = {}
+    try:
+        import inspect as _inspect
+
+        _params = _inspect.signature(
+            aligner.align_clips_for_trims
+        ).parameters
+        if "skipped_out" in _params or any(
+            param.kind is _inspect.Parameter.VAR_KEYWORD
+            for param in _params.values()
+        ):
+            _skip_kwargs = {"skipped_out": skipped_tokenless}
+    except (TypeError, ValueError):
+        _skip_kwargs = {}
     if align_ids and not dry_run:
         wav_path = work / "analysis_16k.wav"
         if wav_path.is_file():
@@ -714,6 +756,7 @@ def _align_planning_clips(
                 work,
                 language=verify_language,
                 write_cache=True,
+                **_skip_kwargs,
             )
         else:
             aligner_error = (
@@ -735,6 +778,7 @@ def _align_planning_clips(
                 work,
                 language=verify_language,
                 write_cache=not dry_run,
+                **_skip_kwargs,
             )
         else:
             aligner_error = (
@@ -761,7 +805,171 @@ def _align_planning_clips(
         aligned_clip_ids,
         aligner_error,
         hf_rms,
+        list(dict.fromkeys(skipped_tokenless)),
     )
+
+
+def _load_verify_cache(work: Path, plan: CutPlan) -> Any | None:
+    """Reuse a cached verify summary when the plan signature matches."""
+    report_path = Path(work) / "verify_report.json"
+    if not report_path.is_file():
+        return None
+    try:
+        payload = json.loads(
+            report_path.read_text(encoding="utf-8-sig")
+        )
+        summary = VerifySummary.model_validate(payload)
+    except Exception:  # noqa: BLE001 - corrupt cache: full verify
+        return None
+    from . import verify as _verify_module
+
+    if summary.plan_signature != _verify_module.compute_plan_signature(
+        plan
+    ):
+        return None
+    return summary
+
+
+def _auto_apply_safe_actions(
+    build: Any,
+    *,
+    build_kwargs: dict[str, Any],
+    base_drop: list[int],
+    base_trims: list[Any],
+) -> Any:
+    """Apply deterministic suggested actions with rollback (<=3 passes)."""
+    applied: list[dict[str, Any]] = []
+    cur_drop = list(base_drop)
+    cur_trims = list(base_trims)
+    for pass_index in range(3):
+        actions = [
+            dict(item.suggested_action or {})
+            for item in build.plan.residual_repetitions
+            if item.suggested_action
+        ]
+        if not actions:
+            break
+        progressed = False
+        for action in actions:
+            drops = [
+                int(item)
+                for item in (action.get("drop_clip_ids") or [])
+                if isinstance(item, int)
+                and not isinstance(item, bool)
+            ]
+            trim = None
+            clip_id = action.get("clip_id")
+            if isinstance(clip_id, int) and not isinstance(
+                clip_id, bool
+            ):
+                excisions = [
+                    ClipExcision.model_validate(item)
+                    for item in (action.get("excise_ranges") or [])
+                    if isinstance(item, dict)
+                ]
+                trim = ClipTrim(
+                    clip_id=clip_id,
+                    trim_start_at_word_index=action.get(
+                        "trim_start_at_word_index"
+                    ),
+                    trim_end_before_word_index=action.get(
+                        "trim_end_before_word_index"
+                    ),
+                    excise_ranges=excisions,
+                    expected_start_word=action.get(
+                        "expected_start_word"
+                    ),
+                    expected_end_before_word=action.get(
+                        "expected_end_before_word"
+                    ),
+                    force=bool(action.get("force", False)),
+                )
+            if not drops and trim is None:
+                continue
+            trial_drop = list(dict.fromkeys([*cur_drop, *drops]))
+            trial_trims = [*cur_trims]
+            if trim is not None:
+                trial_trims.append(trim)
+            trial = _build_clip_plan(
+                **{
+                    **build_kwargs,
+                    "discard_clip_ids": trial_drop,
+                    "trim_clips": trial_trims,
+                    "aligned_clip_ids": build.plan.aligned_clip_ids,
+                }
+            )
+            if trial.plan.destructive_drop_warnings:
+                continue
+            if any(
+                item.kind == "take_order_inversion"
+                for item in trial.plan.residual_repetitions
+            ):
+                continue
+            build = trial
+            cur_drop = trial_drop
+            cur_trims = trial_trims
+            applied.append({"action": action, "pass": pass_index + 1})
+            progressed = True
+        if not progressed:
+            break
+    if applied:
+        build.plan = build.plan.model_copy(
+            update={"auto_applied_actions": applied}
+        )
+    return build
+
+
+def _verify_plan_cached(
+    build: Any,
+    work: Path,
+    rms: Any,
+    loaded_clips: Any,
+    *,
+    force_verify: bool,
+    verify_language: str,
+    verify_model_size: str,
+    verify_asr_backend: Any,
+    verify_hotwords: Any,
+    verify_model_factory: Any,
+) -> Any:
+    """Run verify or reuse the signature-matched cache."""
+    from . import verify as verify_module
+    from .acoustic import (
+        compute_hf_rms_db_10ms,
+        estimate_hf_noise_floor_db,
+        estimate_noise_floor_db,
+    )
+    from .media import load_wav_16k_float32
+
+    cached = (
+        None
+        if force_verify
+        else _load_verify_cache(work, build.plan)
+    )
+    if cached is not None:
+        build.plan.verify_summary = cached
+        build.plan = build.plan.model_copy(
+            update={"verify_cached": True}
+        )
+        return build
+    wav_path = Path(work) / "analysis_16k.wav"
+    audio_16k = load_wav_16k_float32(wav_path)
+    build.plan.verify_summary = verify_module.run_read_only_verify(
+        build.plan,
+        build.clips or loaded_clips,
+        audio_16k,
+        work,
+        language=verify_language,
+        model_size=verify_model_size,
+        asr_backend=verify_asr_backend,
+        hotwords=verify_hotwords,
+        source_noise_floor_db=estimate_noise_floor_db(rms),
+        source_hf_floor_db=estimate_hf_noise_floor_db(
+            compute_hf_rms_db_10ms(audio_16k)
+        ),
+        model_factory=verify_model_factory,
+    )
+    return build
 
 
 def _build_clip_plan(

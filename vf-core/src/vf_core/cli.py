@@ -220,6 +220,18 @@ def _validate_project(args: argparse.Namespace) -> int:
             ),
             "audio_loudness": payload.get("audio"),
             "editorial_checks": payload.get("editorial_checks"),
+            "motion_alpha_ok": (
+                payload.get("editorial_checks") or {}
+            ).get("motion_alpha_ok"),
+            "v3_v4_graphic_overlaps": (
+                payload.get("editorial_checks") or {}
+            ).get("v3_v4_graphic_overlaps"),
+            "broll_duplicate_sources": (
+                payload.get("editorial_checks") or {}
+            ).get("broll_duplicate_sources"),
+            "cross_stage_duplicate_sources": (
+                payload.get("editorial_checks") or {}
+            ).get("cross_stage_duplicate_sources"),
             "report_path": payload.get("report_path"),
             "credits_path": payload.get("credits_path"),
         }

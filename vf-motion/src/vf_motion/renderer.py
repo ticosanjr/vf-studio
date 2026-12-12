@@ -8,8 +8,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -328,6 +330,7 @@ def _render_html_alpha_webm_sync(
     timeout_sec: float | None = None,
     progress_dir: Path | None = None,
     browser: Any = None,
+    cancel_event: threading.Event | None = None,
 ) -> MediaProbe:
     """Render HTML frames to an atomic VP9 yuva420p WebM with real alpha."""
     browser_path: Path | None = None
@@ -359,10 +362,13 @@ def _render_html_alpha_webm_sync(
     progress.update(0, "motion_render_start")
 
     def _check_deadline() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise MotionRenderError("motion_render_cancelled")
         if time.monotonic() > deadline:
             raise TimeoutError("motion_render_timeout")
 
     ffmpeg = find_ffmpeg()
+    page: Any = None
     process: subprocess.Popen[bytes] | None = None
     profile_dir: Path | None = None
     stderr_file: Any = None
@@ -505,6 +511,11 @@ def _render_html_alpha_webm_sync(
         temporary.replace(dest)
         return probe_media(dest)
     finally:
+        if page is not None:
+            try:
+                page.close()
+            except Exception:
+                pass
         _kill_process_tree(process)
         if stderr_file is not None:
             try:
@@ -516,6 +527,163 @@ def _render_html_alpha_webm_sync(
         if profile_dir is not None:
             shutil.rmtree(profile_dir, ignore_errors=True)
         temporary.unlink(missing_ok=True)
+
+
+@dataclass
+class HtmlBatchRenderJob:
+    """One HTML graphic in a persistent-browser batch render."""
+
+    html_content: str
+    output_webm: Path
+    asset_id: str = ""
+    width: int = 1920
+    height: int = 1080
+    fps: int = 30
+    duration_sec: float = 3.0
+
+
+def _emit_batch_progress(callback: Any, event: dict[str, Any]) -> None:
+    if callback is None:
+        return
+    try:
+        callback(event)
+    except Exception:  # noqa: BLE001 - progress is best-effort
+        pass
+
+
+def _batch_sync(
+    jobs: list[HtmlBatchRenderJob],
+    shared_browser: Any,
+    *,
+    per_item_timeout_sec: float,
+    cancel_event: threading.Event | None,
+    progress_callback: Any,
+) -> tuple[dict[str, MediaProbe], dict[str, BaseException]]:
+    probes: dict[str, MediaProbe] = {}
+    errors: dict[str, BaseException] = {}
+    session: MotionBrowserSession | None = None
+    browser = shared_browser
+    if browser is None:
+        session = MotionBrowserSession()
+        session.__enter__()
+        browser = session.browser
+    try:
+        for index, job in enumerate(jobs):
+            key = job.asset_id or str(index)
+            if cancel_event is not None and cancel_event.is_set():
+                errors[key] = MotionRenderError(
+                    "motion_render_cancelled"
+                )
+                _emit_batch_progress(
+                    progress_callback,
+                    {
+                        "type": "item_error",
+                        "index": index,
+                        "asset_id": job.asset_id,
+                        "error": "motion_render_cancelled",
+                    },
+                )
+                continue
+            _emit_batch_progress(
+                progress_callback,
+                {
+                    "type": "item_started",
+                    "index": index,
+                    "asset_id": job.asset_id,
+                    "output": str(job.output_webm),
+                },
+            )
+            started = time.monotonic()
+            try:
+                probe = _render_html_alpha_webm_sync(
+                    job.html_content,
+                    job.output_webm,
+                    width=int(job.width),
+                    height=int(job.height),
+                    fps=int(job.fps),
+                    duration_sec=float(job.duration_sec),
+                    timeout_sec=float(per_item_timeout_sec),
+                    browser=browser,
+                    cancel_event=cancel_event,
+                )
+                probes[key] = probe
+                _emit_batch_progress(
+                    progress_callback,
+                    {
+                        "type": "item_done",
+                        "index": index,
+                        "asset_id": job.asset_id,
+                        "elapsed_sec": round(
+                            time.monotonic() - started, 3
+                        ),
+                    },
+                )
+            except BaseException as exc:  # noqa: BLE001 - per-item isolation
+                errors[key] = exc
+                _emit_batch_progress(
+                    progress_callback,
+                    {
+                        "type": "item_error",
+                        "index": index,
+                        "asset_id": job.asset_id,
+                        "error": str(exc),
+                    },
+                )
+    finally:
+        if session is not None:
+            session.__exit__(None, None, None)
+    return probes, errors
+
+
+def render_html_alpha_webm_batch(
+    jobs: list[HtmlBatchRenderJob],
+    *,
+    per_item_timeout_sec: float = 120.0,
+    cancel_event: threading.Event | None = None,
+    progress_callback: Any = None,
+    browser: Any = None,
+) -> tuple[dict[str, MediaProbe], dict[str, BaseException]]:
+    """Render a batch reusing ONE Chromium for the whole lote.
+
+    Returns ``(probes, errors)`` keyed by ``asset_id`` (or index).
+    Honors ``per_item_timeout_sec`` and ``cancel_event`` per item;
+    the shared browser must stay on its creating thread (pass a
+    ``MotionBrowserSession`` to reuse an already-open browser).
+    """
+    if isinstance(browser, MotionBrowserSession):
+        return browser._call_on_session_thread(
+            _batch_sync,
+            jobs,
+            browser.browser,
+            per_item_timeout_sec=per_item_timeout_sec,
+            cancel_event=cancel_event,
+            progress_callback=progress_callback,
+        )
+    if browser is not None:
+        return _batch_sync(
+            jobs,
+            browser,
+            per_item_timeout_sec=per_item_timeout_sec,
+            cancel_event=cancel_event,
+            progress_callback=progress_callback,
+        )
+    if _has_running_loop():
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            return executor.submit(
+                _batch_sync,
+                jobs,
+                None,
+                per_item_timeout_sec=per_item_timeout_sec,
+                cancel_event=cancel_event,
+                progress_callback=progress_callback,
+            ).result()
+    return _batch_sync(
+        jobs,
+        None,
+        per_item_timeout_sec=per_item_timeout_sec,
+        cancel_event=cancel_event,
+        progress_callback=progress_callback,
+    )
 
 
 def capture_web_scroll_mp4(

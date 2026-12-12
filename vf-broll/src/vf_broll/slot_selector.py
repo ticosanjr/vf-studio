@@ -271,7 +271,13 @@ def _score(
 _fold = fold_text
 
 
-_STOPWORDS_FOLDED = {_fold(term) for term in _STOPWORDS}
+_STOPWORDS_FOLDED = {_fold(term) for term in _STOPWORDS} | {
+    "coisa",
+    "gente",
+    "pior",
+    "propria",
+    "fora",
+}
 _VISUAL_FOLDED = {_fold(term) for term in _VISUAL_TERMS}
 
 
@@ -776,9 +782,11 @@ def _best_slot_in_half(
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
+    avoid_sentence_start: float | None = None,
 ) -> BrollSlotSuggestion | None:
     allow_start = max(half_start, min(skip_initial_sec, half_end))
     best: tuple[float, EditedSentence, list[str], list[str]] | None = None
+    fallback: tuple[float, EditedSentence, list[str], list[str]] | None = None
     for sentence in transcript.sentences:
         if sentence.edited_end_sec <= allow_start:
             continue
@@ -786,11 +794,27 @@ def _best_slot_in_half(
             continue
         score, terms, signals = _score(sentence)
         candidate_key = (score, -sentence.edited_start_sec)
-        if best is None or candidate_key > (
-            best[0],
-            -best[1].edited_start_sec,
+        entry = (score, sentence, terms, signals)
+        is_avoided = (
+            avoid_sentence_start is not None
+            and abs(
+                float(sentence.edited_start_sec)
+                - float(avoid_sentence_start)
+            )
+            < 0.01
+        )
+        target = fallback if is_avoided else best
+        current = target
+        if current is None or candidate_key > (
+            current[0],
+            -current[1].edited_start_sec,
         ):
-            best = (score, sentence, terms, signals)
+            if is_avoided:
+                fallback = entry
+            else:
+                best = entry
+    if best is None:
+        best = fallback
     if best is None:
         return None
     score, sentence, terms, signals = best
@@ -987,9 +1011,11 @@ def _paired_slots(
                 _MOTIONS[(window * 2 + 1) % len(_MOTIONS)],
             ),
         ]
+        _avoid_start: float | None = None
         for kind, half_start, half_end, motion in halves:
             slot = _best_slot_in_half(
                 transcript,
+                avoid_sentence_start=_avoid_start,
                 half_start=half_start,
                 half_end=half_end,
                 kind=kind,
@@ -1014,6 +1040,14 @@ def _paired_slots(
                 )
             if slot is None:
                 continue
+            if kind == "video":
+                _anchor_sentence = _sentence_at(
+                    transcript, float(slot.anchor_word_sec)
+                )
+                if _anchor_sentence is not None:
+                    _avoid_start = float(
+                        _anchor_sentence.edited_start_sec
+                    )
             if paired:
                 previous = paired[-1]
                 distance = _interval_distance(

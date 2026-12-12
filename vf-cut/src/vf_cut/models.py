@@ -473,6 +473,7 @@ class RiskyCut(BaseModel):
     edge_db: float
     margin_above_floor_db: float
     nearby_word: str = ""
+    severity: Literal["advisory", "high"] = "advisory"
 
 
 class CutStats(BaseModel):
@@ -520,6 +521,13 @@ class CutPlan(BaseModel):
     repetition_gate_passed: bool = True
     residual_repetitions: list[ResidualRepetition] = Field(default_factory=list)
     aligned_clip_ids: list[int] = Field(default_factory=list)
+    skipped_tokenless_clip_ids: list[int] = Field(
+        default_factory=list
+    )
+    auto_applied_actions: list[dict[str, object]] = Field(
+        default_factory=list
+    )
+    verify_cached: bool = False
     aligner_error: str | None = None
     dropped_clip_ids: list[int] = Field(default_factory=list)
     confirmed_keep_clip_ids: list[int] = Field(default_factory=list)

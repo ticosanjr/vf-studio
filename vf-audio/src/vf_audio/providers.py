@@ -1110,6 +1110,14 @@ def _download_prepared(
 _VOCAL_TERMS = _VOCAL_BLOCKLIST
 
 
+_COVERR_MUSIC_UNAVAILABLE = False
+
+
+def _set_coverr_music_unavailable() -> None:
+    global _COVERR_MUSIC_UNAVAILABLE
+    _COVERR_MUSIC_UNAVAILABLE = True
+
+
 def _coverr_music_candidates(
     client: httpx.Client,
     query: str,
@@ -1306,6 +1314,10 @@ def _persist_audio_catalog(
         temporary.unlink(missing_ok=True)
 
 
+def _norm(value: str) -> str:
+    return value.casefold()
+
+
 def cleanup_unused_audio_pool(output_dir: Path) -> dict[str, Any]:
     """Delete ``audio_pool/`` files not referenced by the audio manifest.
 
@@ -1334,6 +1346,13 @@ def cleanup_unused_audio_pool(output_dir: Path) -> dict[str, Any]:
         for asset in assets:
             if isinstance(asset, dict):
                 _add_reference(asset.get("path"))
+    from vf_core.workspace import collect_referenced_media_paths
+
+    _shared_paths, _shared_names = collect_referenced_media_paths(
+        output
+    )
+    referenced_paths |= {_norm(p) for p in _shared_paths}
+    referenced_names |= {_norm(n) for n in _shared_names}
     meta = payload.get("meta") if isinstance(payload, dict) else None
     if isinstance(meta, dict):
         _add_reference(meta.get("dialogue_wav_path"))
@@ -1345,9 +1364,9 @@ def cleanup_unused_audio_pool(output_dir: Path) -> dict[str, Any]:
                 continue
             if candidate.name == "audio_catalog.json":
                 continue
-            if str(candidate.resolve()) in referenced_paths:
+            if _norm(str(candidate.resolve())) in referenced_paths:
                 continue
-            if candidate.name in referenced_names:
+            if _norm(candidate.name) in referenced_names:
                 continue
             candidate.unlink()
             removed.append(candidate.name)
@@ -1567,25 +1586,34 @@ def search_audio(
                         allow_attribution=allow_attribution,
                     )
                 elif provider == "coverr":
-                    try:
-                        candidates = _coverr_music_candidates(
-                            client,
-                            provider_query,
-                            remaining,
-                            allow_attribution=allow_attribution,
-                            allow_vocals=allow_vocals,
-                        )
-                    except httpx.HTTPStatusError as exc:
-                        status = (
-                            exc.response.status_code
-                            if exc.response is not None
-                            else 0
-                        )
-                        if status in {401, 403}:
-                            warnings.append("coverr_auth_error")
-                            candidates = []
-                        else:
-                            raise
+                    if _COVERR_MUSIC_UNAVAILABLE:
+                        candidates = []
+                    else:
+                        try:
+                            candidates = _coverr_music_candidates(
+                                client,
+                                provider_query,
+                                remaining,
+                                allow_attribution=allow_attribution,
+                                allow_vocals=allow_vocals,
+                            )
+                        except httpx.HTTPStatusError as exc:
+                            status = (
+                                exc.response.status_code
+                                if exc.response is not None
+                                else 0
+                            )
+                            if status in {401, 403}:
+                                warnings.append("coverr_auth_error")
+                                candidates = []
+                            elif status in {404, 410}:
+                                _set_coverr_music_unavailable()
+                                warnings.append(
+                                    "coverr_music_endpoint_unavailable"
+                                )
+                                candidates = []
+                            else:
+                                raise
                 elif provider == "jamendo":
                     candidates = _jamendo_candidates(
                         client,

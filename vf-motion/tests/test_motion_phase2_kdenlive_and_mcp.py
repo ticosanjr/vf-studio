@@ -474,6 +474,8 @@ def test_mcp_tools_templates_render_and_errors(tmp_path: Path) -> None:
                 "motion_render",
                 "motion_suggest_camera_fx",
                 "motion_locate_phrase",
+                "motion_status",
+                "motion_cancel",
             }
             templates = await client.call_tool("motion_templates", {})
             unknown = await client.call_tool(
@@ -600,7 +602,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.11.0"
+    assert health_payload["version"] == "1.12.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -686,7 +688,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.11.0" in wrapper
+        assert "v1.12.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -1404,17 +1406,20 @@ def test_apply_failure_persists_failed_snapshot(
 
     video = _make_video(tmp_path / "base.mp4")
     job_path = _job(tmp_path, video)
-    original_render = pipeline_module._render_graphic
     calls = {"count": 0}
+    original_batch = pipeline_module.render_html_alpha_webm_batch
 
-    def failing_second(**kwargs):
+    def failing_batch(jobs, **kwargs):
         calls["count"] += 1
-        if "g_two" in str(kwargs.get("dest")):
-            raise RuntimeError("boom_second_graphic")
-        return original_render(**kwargs)
+        probes, errors = original_batch(jobs, **kwargs)
+        probes = dict(probes)
+        errors = dict(errors)
+        probes.pop("1", None)
+        errors["1"] = RuntimeError("boom_second_graphic")
+        return probes, errors
 
     monkeypatch.setattr(
-        pipeline_module, "_render_graphic", failing_second
+        pipeline_module, "render_html_alpha_webm_batch", failing_batch
     )
     output_dir = tmp_path / "failing apply out"
     with pytest.raises(RuntimeError, match="boom_second_graphic"):
@@ -1514,14 +1519,14 @@ def test_lower_third_caption_collision_raises_bottom_safe(
         encoding="utf-8",
     )
     captured: list[int] = []
-    original_render = pipeline_module._render_graphic
+    original_template = pipeline_module.render_template
 
-    def capturing_render(**kwargs):
+    def capturing_template(*args, **kwargs):
         captured.append(int(kwargs.get("bottom_safe_px", 72)))
-        return original_render(**kwargs)
+        return original_template(*args, **kwargs)
 
     monkeypatch.setattr(
-        pipeline_module, "_render_graphic", capturing_render
+        pipeline_module, "render_template", capturing_template
     )
     result = apply_motion_project(
         output_dir=output_dir,
@@ -1820,16 +1825,16 @@ def test_apply_webm_cache_hit_skips_rerender(
     video = _make_video(tmp_path / "base.mp4")
     job_path = _job(tmp_path, video)
     calls = {"count": 0}
-    original_isolated = pipeline_module.render_html_alpha_webm_isolated
+    original_batch = pipeline_module.render_html_alpha_webm_batch
 
-    def counting_isolated(*args, **kwargs):
-        calls["count"] += 1
-        return original_isolated(*args, **kwargs)
+    def counting_batch(jobs, **kwargs):
+        calls["count"] += len(jobs)
+        return original_batch(jobs, **kwargs)
 
     monkeypatch.setattr(
         pipeline_module,
-        "render_html_alpha_webm_isolated",
-        counting_isolated,
+        "render_html_alpha_webm_batch",
+        counting_batch,
     )
     output_dir = tmp_path / "cache out"
     item = {
@@ -2151,3 +2156,82 @@ def test_apply_camera_fx_drop_in_on_v1(tmp_path: Path) -> None:
     fx = manifest.meta.get("v1_camera_fx") or []
     assert fx
     assert fx[0]["effect"] == "drop_in"
+
+
+@pytest.mark.integration
+def test_apply_background_status_and_cancel(tmp_path: Path) -> None:
+    import time as _time
+
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    output = tmp_path / "bg out"
+    items = [
+        {
+            "asset_id": f"g{index}",
+            "kind": "graphic",
+            "start_sec": 0.5 + index,
+            "duration_sec": 1.5,
+            "template": "terminal_command",
+            "params": {"command": f"echo {index}"},
+        }
+        for index in range(3)
+    ]
+    result = apply_motion_project(
+        output_dir=output,
+        job_state_path=job_path,
+        items=items,
+        background=True,
+    )
+    assert result.status == "running"
+    seen_running: dict | None = None
+    deadline = _time.monotonic() + 120.0
+    final: dict = {}
+    while _time.monotonic() < deadline:
+        final = mcp_server.motion_status_impl(str(output))
+        if final.get("running"):
+            seen_running = final
+            break
+        _time.sleep(0.2)
+    assert seen_running is not None
+    assert seen_running.get("job_id")
+    assert "eta_sec" in seen_running
+    cancelled = mcp_server.motion_cancel_impl(str(output))
+    assert cancelled.get("status") == "cancelled"
+
+
+@pytest.mark.integration
+def test_apply_background_completes(tmp_path: Path) -> None:
+    import time as _time
+
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    output = tmp_path / "bg done"
+    result = apply_motion_project(
+        output_dir=output,
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "g_done",
+                "kind": "graphic",
+                "start_sec": 0.5,
+                "duration_sec": 1.5,
+                "template": "lower_third",
+                "params": {"name": "Ana"},
+            }
+        ],
+        background=True,
+    )
+    assert result.status == "running"
+    deadline = _time.monotonic() + 180.0
+    final: dict = {}
+    while _time.monotonic() < deadline:
+        final = mcp_server.motion_status_impl(str(output))
+        if not final.get("running"):
+            break
+        _time.sleep(0.3)
+    assert final.get("status") == "completed"
+    assert len(final.get("items_status") or []) == 1

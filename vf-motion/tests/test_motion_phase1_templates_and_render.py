@@ -1819,3 +1819,81 @@ def test_suggest_camera_fx_hybrid_fills_without_repeat() -> None:
         assert current.effect != previous.effect
     assert any(item.start_sec < 30.0 for item in suggestions)
     assert any(item.start_sec >= 60.0 for item in suggestions)
+
+
+def test_placement_duration_sec_derives_end() -> None:
+    placement = MotionPlacement(
+        kind="graphic",
+        template="lower_third",
+        start_sec=5.0,
+        duration_sec=4.0,
+        params={"name": "Ana"},
+    )
+    assert placement.end_sec == 9.0
+    with pytest.raises(ValidationError) as excinfo:
+        MotionPlacement(
+            kind="graphic",
+            template="lower_third",
+            start_sec=5.0,
+            params={"name": "Ana"},
+        )
+    assert "duration_sec" in str(excinfo.value)
+
+
+def test_batch_render_single_browser_launch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vf_motion.renderer as renderer_module
+    from vf_motion.renderer import (
+        HtmlBatchRenderJob,
+        render_html_alpha_webm_batch,
+    )
+    from vf_motion.templates import render_template
+
+    launches = {"count": 0}
+    real_launch = renderer_module._launch_browser
+
+    def counting_launch(*args, **kwargs):
+        launches["count"] += 1
+        return real_launch(*args, **kwargs)
+
+    monkeypatch.setattr(
+        renderer_module, "_launch_browser", counting_launch
+    )
+    jobs = []
+    for index in range(2):
+        html = render_template(
+            "terminal_command",
+            {"command": f"echo {index}", "output": ["ok"]},
+            width=320,
+            height=180,
+            duration_sec=1.0,
+        )
+        jobs.append(
+            HtmlBatchRenderJob(
+                html_content=html,
+                output_webm=tmp_path / f"batch{index}.webm",
+                asset_id=f"g{index}",
+                width=320,
+                height=180,
+                fps=30,
+                duration_sec=1.0,
+            )
+        )
+    events: list[dict] = []
+    probes, errors = render_html_alpha_webm_batch(
+        jobs,
+        per_item_timeout_sec=60.0,
+        progress_callback=events.append,
+    )
+    assert errors == {}
+    assert launches["count"] == 1
+    for index in range(2):
+        assert probe_webm_has_alpha(
+            tmp_path / f"batch{index}.webm"
+        ) is True
+    kinds = [event["type"] for event in events]
+    assert kinds.count("item_started") == 2
+    assert kinds.count("item_done") == 2
+    assert probes[f"g{0}"].has_video is True

@@ -26,5 +26,6 @@ pasta raiz"*.
 
 ## Entrega
 
-Mostre o `short_XX.kdenlive`, o `qa_contact_sheet.png` e o
+Mostre o `short_XX.kdenlive`, o `qa_contact_sheet.png` (**inspecione-o
+visualmente** antes do relatório) e o
 `SHORTS_UPLOAD.md`; render opt-in via `shorts_render` só se pedirem.

@@ -594,7 +594,7 @@ def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
 
 
 def test_public_phase5_api() -> None:
-    assert vf_core.__version__ == "1.11.0"
+    assert vf_core.__version__ == "1.12.0"
     assert callable(vf_core.configure_clean_cli)
     assert callable(vf_core.map_edited_window_to_source)
     assert callable(vf_core.canonical_final_kdenlive_path)
@@ -1606,3 +1606,44 @@ def test_directed_samples_include_all_motion_assets(
             label.startswith(f"gfx_{index} @") for label in labels
         ), labels
     assert any(label.startswith("broll:") for label in labels)
+
+
+def test_validate_cross_stage_duplicate_sources(
+    tmp_path: Path,
+) -> None:
+    kdenlive, job_path, _out_dir = _project(tmp_path)
+    manifests_dir = Path(job_path).parent / "manifests"
+    broll_payload = json.loads(
+        (manifests_dir / "broll.json").read_text(encoding="utf-8")
+    )
+    shared_path = broll_payload["assets"][0]["path"]
+    motion = StageManifest(
+        stage="motion",
+        base_video="/tmp/source.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="shared_gfx",
+                stage="motion",
+                kind="image",
+                path=shared_path,
+                start_sec=1.0,
+                end_sec=3.0,
+                duration_sec=2.0,
+                z_hint=20,
+            )
+        ],
+        created_at_utc="2026-12-12T00:00:00Z",
+    )
+    motion_path = manifests_dir / "motion.json"
+    write_json_atomic(motion_path, motion)
+    job_payload = json.loads(
+        Path(job_path).read_text(encoding="utf-8-sig")
+    )
+    job_payload["manifests"]["motion"] = str(motion_path)
+    Path(job_path).write_text(
+        json.dumps(job_payload), encoding="utf-8"
+    )
+    result = validate_final_project(kdenlive, job_path)
+    checks = result["editorial_checks"]
+    assert checks["cross_stage_duplicate_sources"]
+    assert "cross_stage_duplicate_source" in result["warnings"]

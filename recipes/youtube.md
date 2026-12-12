@@ -17,7 +17,8 @@ pasta raiz"*.
    — já devolvidos por `sample_only=True`; **no máximo 2 passadas de
    ASR**: se `== []`, não repita o ASR), `cut_transcript` paginado
    até `read_progress.complete == true`, plan com gates/`verify_audio=True`
-   até `export_blocked == false` (semântica unificada:
+   até `export_blocked == false` (cache de verify por assinatura
+   na 2ª passada; `auto_apply_safe_actions=True` opcional) (semântica unificada:
    `update_mode="replace"` para lista completa, `update_mode="merge"`
    apenas com `add_*` / `verify_audio=True`;
    `confirm_verify_clip_ids`/`confirm_keep_clip_ids` também são
@@ -53,7 +54,9 @@ pasta raiz"*.
 3. **Motion (`vf-motion`)**: `motion_health` (confira `matte_ok`,
    sem download implícito de pesos do matte) →
    `motion_suggest_camera_fx` (só ênfases semânticas reais, desviando
-   de B-roll e WebMs) → `motion_apply` direto (pelo menos 3 animações
+   de B-roll e WebMs) → `motion_apply` direto, de preferência `background=True` +
+   `motion_status` a cada 10–15 s (~1–2 min com browser persistente;
+   ETA em `motion_apply_result.json`) (pelo menos 3 animações
    HTML distintas, ex.: `kpi_counter`, `line_chart`, `comparison_table`,
    opcionalmente com `theme="bernardes_ai"` (16 templates, incluindo
     os técnicos `code_block`, `terminal_command`,
@@ -104,14 +107,16 @@ pasta raiz"*.
    <saida>/<stem>_final.kdenlive --job-state <job_state_path>
    --summary` →
    confira `ok == true`, `attributions_complete == true`,
-    `editorial_checks.motion_alpha_ok == true` e
-    `editorial_checks.v3_v4_graphic_overlaps == []`,
+    `editorial_checks.motion_alpha_ok == true`,
+    `editorial_checks.v3_v4_graphic_overlaps == []` e
+    `editorial_checks.cross_stage_duplicate_sources == []`,
    `final_validation_report.json` e `CREDITS.md`; rode os cleanups
    (`broll_cleanup_unused`/`audio_cleanup_unused`) só agora, no fim;
    em seguida `uv run --project <raiz>/vf-core vf-core qa-sheet
    <saida>/<stem>_final.kdenlive --output-dir <saida>
    --job-state <job_state_path> --timeout 0` para a contact
-   sheet de QA visual; depois
+   sheet de QA visual (**inspecione visualmente** o
+   `qa_contact_sheet.png` antes da entrega); depois
    `uv run --project <raiz>/vf-core vf-core youtube-pack <saida>
    --job-state <job_state_path>` (`YOUTUBE_UPLOAD.md`) e
    `uv run --project <raiz>/vf-core vf-core extract-thumbnails

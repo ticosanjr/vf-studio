@@ -1213,9 +1213,22 @@ def _mark_clip_flags(
                 vad_speech_prob=clip.vad_speech_prob,
                 no_speech_prob=clip.no_speech_prob,
             )
+            _punct_only = bool(text) and all(
+                not character.isalnum() for character in text
+            )
             if not tokens:
                 flags = [flag for flag in flags if flag != "HALLUCINATION"]
-                if text:
+                if _punct_only and (
+                    clip.vad_speech_prob < 0.25
+                    or any(
+                        word.probability is not None
+                        and word.probability < 0.05
+                        for word in clip.words
+                    )
+                ):
+                    flags.append("HALLUCINATION")
+                    clip.words = []
+                elif text:
                     if clip.vad_speech_prob < 0.25 or duration < 0.8:
                         flags.append("HALLUCINATION")
                     elif "EMPTY_ASR_CHECK" not in flags:
@@ -2001,6 +2014,33 @@ _GLOSSARY_COMMON_FOLDED = frozenset(
         "cara",
         "olha",
         "vamos",
+        "nenhuma",
+        "nenhum",
+        "real",
+        "historia",
+        "pior",
+        "melhor",
+        "propria",
+        "dentro",
+        "parte",
+        "vida",
+        "caso",
+        "lado",
+        "ponto",
+        "sempre",
+        "nunca",
+        "talvez",
+        "apenas",
+        "quase",
+        "fora",
+        "mundo",
+        "forma",
+        "jeito",
+        "hora",
+        "dia",
+        "ano",
+        "anos",
+        "tempo",
     }
 )
 _GLOSSARY_BLOCKED_FOLDED = frozenset(

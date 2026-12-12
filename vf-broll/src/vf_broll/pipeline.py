@@ -47,9 +47,12 @@ from vf_core.review import build_review_html
 from vf_core.scene_map import load_scene_map
 from vf_core.transcript import locate_phrase, resolve_transcript
 from vf_core.validator import validate_final_project
-from vf_core.workspace import build_project_dashboard_html
+from vf_core.workspace import (
+    build_project_dashboard_html,
+    collect_referenced_media_paths,
+)
 
-from .models import BrollApplyResult, BrollPlacement
+from .models import BrollApplyResult, BrollCandidate, BrollPlacement
 from .motion import build_ken_burns_keyframes
 from .slot_selector import _pick_anchor_word
 
@@ -1094,6 +1097,13 @@ def cleanup_unused_broll_pool(output_dir: Path) -> dict[str, Any]:
                 resolved = output / resolved
             referenced_paths.add(str(resolved.resolve()))
             referenced_names.add(Path(raw).name)
+    _shared_paths, _shared_names = collect_referenced_media_paths(
+        output
+    )
+    referenced_paths |= _shared_paths
+    referenced_names |= {
+        name.casefold() for name in _shared_names
+    }
     pool_dir = output / "broll_pool"
     removed: list[str] = []
     if pool_dir.is_dir():
@@ -1102,9 +1112,12 @@ def cleanup_unused_broll_pool(output_dir: Path) -> dict[str, Any]:
                 continue
             if candidate.name == "broll_catalog.json":
                 continue
-            if str(candidate.resolve()) in referenced_paths:
+            if (
+                str(candidate.resolve()).casefold()
+                in referenced_paths
+            ):
                 continue
-            if candidate.name in referenced_names:
+            if candidate.name.casefold() in referenced_names:
                 continue
             candidate.unlink()
             removed.append(candidate.name)
@@ -1276,6 +1289,7 @@ def apply_broll_project(
     allow_duplicates: bool = False,
     avoid_screen_recording: bool = True,
     full_cover: bool = False,
+    allow_ai_generated: bool = False,
 ) -> BrollApplyResult:
     """Compile B-roll placements into a cumulative Kdenlive project."""
     configure_clean_cli()
@@ -1361,6 +1375,21 @@ def apply_broll_project(
                     or f"broll_{placement_index:02d}"
                 }
             )
+        if not allow_ai_generated:
+            from .providers import is_ai_generated_candidate
+
+            _probe = BrollCandidate(
+                candidate_id=placement.candidate_id or placement.asset_id,
+                kind=placement.kind,
+                provider=placement.provider,  # type: ignore[arg-type]
+                title=placement.title,
+                creator=placement.creator,
+                license=placement.license,
+                source_url=placement.source_url,
+                query=placement.query,
+            )
+            if is_ai_generated_candidate(_probe):
+                raise ValueError("broll_ai_generated_blocked")
         local = Path(placement.local_path).expanduser()
         if not local.is_absolute():
             local = output / local

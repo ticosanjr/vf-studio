@@ -101,6 +101,9 @@ class CaptionPlan(BaseModel):
     )
     range_presets: list[dict[str, Any]] = Field(default_factory=list)
     reused_cut_alignments: int = Field(default=0, ge=0)
+    reused_cut_alignments_unit: str = "sentences"
+    reused_cut_words_count: int = Field(default=0, ge=0)
+    selection_diff: list[dict[str, Any]] = Field(default_factory=list)
     collision_shifts: int = Field(default=0, ge=0)
     clamped_chunks_count: int = Field(default=0, ge=0)
     chunks: list[CaptionChunk] = Field(default_factory=list)
@@ -123,6 +126,9 @@ class CaptionGenerateResult(BaseModel):
     alignment_applied: bool = False
     aligned_sentences: int = Field(default=0, ge=0)
     reused_cut_alignments: int = Field(default=0, ge=0)
+    reused_cut_alignments_unit: str = "sentences"
+    reused_cut_words_count: int = Field(default=0, ge=0)
+    selection_diff: list[dict[str, Any]] = Field(default_factory=list)
     collision_shifts: int = Field(default=0, ge=0)
     clamped_chunks_count: int = Field(default=0, ge=0)
     reuse_reason: str = ""

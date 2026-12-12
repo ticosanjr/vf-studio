@@ -38,7 +38,12 @@ from .models import (
     MotionTemplateKind,
     WebScrollSpec,
 )
-from .pipeline import apply_motion_project, render_motion_kdenlive
+from .pipeline import (
+    apply_motion_project,
+    cancel_motion_job,
+    get_motion_job_status,
+    render_motion_kdenlive,
+)
 from .renderer import (
     capture_web_scroll_mp4,
     probe_webm_has_alpha,
@@ -640,6 +645,8 @@ def motion_apply_impl(
     project_name: str = "",
     fallback_on_matte_error: bool = False,
     allow_matte_download: bool = False,
+    background: bool = False,
+    per_item_timeout_sec: float = 120.0,
 ) -> dict[str, Any]:
     """Apply motion items to a cumulative Kdenlive project."""
     result = apply_motion_project(
@@ -658,6 +665,8 @@ def motion_apply_impl(
         project_name=project_name,
         fallback_on_matte_error=fallback_on_matte_error,
         allow_matte_download=allow_matte_download,
+        background=background,
+        per_item_timeout_sec=float(per_item_timeout_sec),
     )
     return {"ok": True, **result.model_dump()}
 
@@ -673,6 +682,8 @@ def motion_apply(
     project_name: str = "",
     fallback_on_matte_error: bool = False,
     allow_matte_download: bool = False,
+    background: bool = False,
+    per_item_timeout_sec: float = 120.0,
 ) -> dict[str, Any]:
     """Apply motion items to a cumulative Kdenlive project.
 
@@ -696,7 +707,33 @@ def motion_apply(
         project_name=project_name,
         fallback_on_matte_error=fallback_on_matte_error,
         allow_matte_download=allow_matte_download,
+        background=background,
+        per_item_timeout_sec=per_item_timeout_sec,
     )
+
+
+@tool_guard
+def motion_status_impl(output_dir: str) -> dict[str, Any]:
+    """Report a motion apply job (running or persisted result)."""
+    return get_motion_job_status(Path(output_dir))
+
+
+@mcp.tool
+def motion_status(output_dir: str) -> dict[str, Any]:
+    """Report a motion apply job (running or persisted result)."""
+    return motion_status_impl(output_dir)
+
+
+@tool_guard
+def motion_cancel_impl(output_dir: str) -> dict[str, Any]:
+    """Cancel a running motion apply job in this output directory."""
+    return cancel_motion_job(Path(output_dir))
+
+
+@mcp.tool
+def motion_cancel(output_dir: str) -> dict[str, Any]:
+    """Cancel a running motion apply job in this output directory."""
+    return motion_cancel_impl(output_dir)
 
 
 @tool_guard

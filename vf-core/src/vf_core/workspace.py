@@ -460,6 +460,100 @@ section {{ margin-bottom: 1.5rem; }}
     return _write_text_atomic(output / "dashboard.html", document)
 
 
+
+_REFERENCE_KEYS = {
+    "path",
+    "local_path",
+    "kdenlive_path",
+    "edited_transcript_path",
+    "base_timeline_path",
+    "source_video",
+    "base_video",
+    "dialogue_wav_path",
+    "cut_aligned_words_path",
+    "source_transcript_path",
+    "audio_envelope_path",
+    "scene_map_path",
+}
+
+
+def _collect_refs_from_node(
+    node: Any,
+    base: Path,
+    paths: set[str],
+    names: set[str],
+) -> None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in _REFERENCE_KEYS and isinstance(value, str) and value:
+                resolved = Path(value.replace("\\", "/")).expanduser()
+                if not resolved.is_absolute():
+                    resolved = base / resolved
+                try:
+                    resolved_key = str(resolved.resolve())
+                except OSError:
+                    resolved_key = str(resolved)
+                paths.add(os.path.normcase(resolved_key))
+                names.add(
+                    os.path.normcase(
+                        Path(value.replace("\\", "/")).name
+                    )
+                )
+            _collect_refs_from_node(value, base, paths, names)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_refs_from_node(item, base, paths, names)
+
+
+def collect_referenced_media_paths(
+    output_dir: Path,
+) -> tuple[set[str], set[str]]:
+    """Collect every media path referenced anywhere under a project.
+
+    Recursively walks ``output_dir`` (including derived subfolders
+    such as ``short_*``) reading manifests, job states, base
+    timelines and ``<property name="resource">`` entries of every
+    ``.kdenlive``. Corrupt auxiliary files are skipped safely.
+    Returns ``(resolved_paths, basenames)`` norm-cased.
+    """
+    output = Path(output_dir).expanduser()
+    paths: set[str] = set()
+    names: set[str] = set()
+    if not output.is_dir():
+        return paths, names
+    import re as _re
+
+    for candidate in sorted(output.rglob("*")):
+        if not candidate.is_file():
+            continue
+        suffix = candidate.suffix.casefold()
+        try:
+            if suffix == ".json":
+                payload = json.loads(
+                    candidate.read_text(encoding="utf-8-sig")
+                )
+                _collect_refs_from_node(
+                    payload, candidate.parent, paths, names
+                )
+            elif suffix == ".kdenlive":
+                text = candidate.read_text(
+                    encoding="utf-8-sig", errors="ignore"
+                )
+                for raw in _re.findall(
+                    r'<property name="resource">([^<]+)</property>',
+                    text,
+                ):
+                    _collect_refs_from_node(
+                        {"path": raw.strip()},
+                        candidate.parent,
+                        paths,
+                        names,
+                    )
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+    return paths, names
+
+
 def clean_project_cache(
     output_dir: Path,
     *,
@@ -504,6 +598,11 @@ def clean_project_cache(
         if isinstance(meta, dict):
             add_reference(meta.get("dialogue_wav_path"))
         add_reference(payload.get("kdenlive_path"))
+    _extra_paths, _extra_names = collect_referenced_media_paths(
+        output
+    )
+    referenced_paths |= _extra_paths
+    referenced_names |= _extra_names
 
     preserved_names = {
         "broll_catalog.json",

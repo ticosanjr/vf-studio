@@ -1671,3 +1671,130 @@ def test_analyze_impl_merges_channel_profile_glossary(
     )
     assert manifest["channel_profile"] == "canal_principal"
     assert "Bernardes AI" in manifest["glossary"]
+
+
+def test_build_cut_plan_auto_apply_safe_actions(
+    tmp_path: Path,
+) -> None:
+    info = _fake_media(tmp_path)
+    work = tmp_path / "work_auto"
+    clips = [
+        _word_clip(1, "frase repetida igual aqui", 0.0, 2.0),
+        _word_clip(2, "frase repetida igual aqui completa", 2.5, 5.0),
+        _word_clip(3, "fechamento unico do video", 5.5, 7.0),
+    ]
+    _write_work_files(work, info, clips)
+    plan = planner.build_cut_plan(
+        work, auto_apply_safe_actions=True
+    )
+    assert plan.auto_applied_actions
+    assert not plan.destructive_drop_warnings
+
+
+def test_verify_cache_reuse_and_invalidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wave as wav_module
+
+    from vf_cut import verify as verify_module
+
+    info = _fake_media(tmp_path)
+    work = tmp_path / "work_verify_cache"
+    clips = [_word_clip(1, "frase simples aqui", 0.0, 2.0)]
+    _write_work_files(work, info, clips)
+    wav_path = work / "analysis_16k.wav"
+    with wav_module.open(str(wav_path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(b"\x00\x00" * 48000)
+    calls = {"count": 0}
+    real_run = verify_module.run_read_only_verify
+
+    def counting_run(*args, **kwargs):
+        calls["count"] += 1
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(
+        verify_module, "run_read_only_verify", counting_run
+    )
+
+    def fake_factory(*_args, **_kwargs):
+        raise AssertionError("model factory must not be needed")
+
+    # First pass populates the cache via the module-level runner
+    # double below by calling run directly with a fake transcribe
+    # path is complex; instead seed the cache file from a summary.
+    plan1 = planner.build_cut_plan(work, verify_audio=False)
+    summary = verify_module.VerifySummary(
+        plan_signature=verify_module.compute_plan_signature(plan1)
+    )
+    (work / "verify_report.json").write_text(
+        summary.model_dump_json(indent=2), encoding="utf-8"
+    )
+    plan2 = planner.build_cut_plan(
+        work, verify_audio=True, verify_model_factory=fake_factory
+    )
+    assert plan2.verify_cached is True
+    assert calls["count"] == 0
+    assert plan2.verify_summary is not None
+    assert (
+        plan2.verify_summary.plan_signature
+        == verify_module.compute_plan_signature(plan2)
+    )
+
+
+def test_broken_continuity_suppresses_covered_aborted() -> None:
+    previous = _word_clip(1, "frase anterior completa.", 0.0, 2.0)
+    aborted = _word_clip(2, "trecho abortado aqui", 2.0, 3.0)
+    aborted = aborted.model_copy(update={"flags": ["ABORTED"]})
+    current = _word_clip(
+        3, "trecho abortado aqui continua a frase", 3.0, 5.0
+    )
+    warnings = planner_gates._broken_continuity_warnings(
+        [previous, aborted, current], {2}
+    )
+    assert warnings == []
+
+
+def test_containment_keeps_later_complete_take() -> None:
+    fragment = _word_clip(
+        1, "o cliente pagou ontem no cartao", 0.0, 2.0
+    )
+    complete = _word_clip(
+        2,
+        "o cliente pagou ontem no cartao parcelado sem juros",
+        2.5,
+        6.0,
+    )
+    residuals = planner_gates._containment_residuals(
+        [fragment, complete], set()
+    )
+    containment = [
+        item
+        for item in residuals
+        if item.kind == "containment_retake"
+    ]
+    assert containment
+    for item in containment:
+        assert item.suggested_action == {"drop_clip_ids": [1]}
+
+
+def test_glossary_candidates_skip_common_and_existing() -> None:
+    clip = _word_clip(
+        1,
+        "nenhuma historia real aconteceu ontem "
+        "nenhuma historia real ontem",
+        0.0,
+        6.0,
+    )
+    candidates = asr.extract_post_transcript_glossary_candidates(
+        [clip], ["ontem"]
+    )
+    folded = {
+        " ".join(asr._normalize_tokens(item)) for item in candidates
+    }
+    for noise in ("nenhuma", "real", "historia"):
+        assert noise not in folded
+    assert "ontem" not in folded

@@ -805,6 +805,21 @@ def _video_z_band(z_hint: int) -> str:
     return "V4"
 
 
+def _broll_guide_comment(provider: str, query: str) -> str:
+    """B-roll guide text <= 60 chars, word-boundary, quotes closed."""
+    if not query:
+        return f"B-roll [{provider}]"
+    prefix = f'B-roll [{provider}] "'
+    budget = max(1, 60 - len(prefix) - 1)
+    text = query.strip()
+    if len(text) > budget:
+        cut = text[:budget]
+        if " " in cut:
+            cut = cut.rsplit(" ", 1)[0]
+        text = cut.rstrip()
+    return f'{prefix}{text}"'
+
+
 def _envelope_guides(
     video_entries: Sequence[tuple[str, AssetEntry]],
     camera_fx_items: Sequence[Any],
@@ -830,12 +845,8 @@ def _envelope_guides(
                 or meta.get("anchor_word")
                 or ""
             ).strip()
-            comment = (
-                f'B-roll [{provider}] "{query}"'
-                if query
-                else f"B-roll [{provider}]"
-            )
-            typed.append((pos, 1, comment[:60]))
+            comment = _broll_guide_comment(provider, query)
+            typed.append((pos, 1, comment))
         elif stage == "motion":
             typed.append((pos, 2, f"Motion {entry.asset_id}"))
     for raw in camera_fx_items:

@@ -38,6 +38,7 @@ from vf_captions.presets import (
 )
 from vf_captions.smart_selector import (
     _candidate_windows,
+    _ends_complete_sentence,
     _ends_with_blocked_token,
     _ends_with_dangling_token,
     select_first_seconds_range,
@@ -1088,6 +1089,9 @@ def test_pipeline_reuses_jobstate_cut_aligned_words_path(
     )
     assert result.reuse_reason == "ok"
     assert result.reused_cut_alignments >= 1
+    assert result.reused_cut_alignments_unit == "sentences"
+    assert result.reused_cut_words_count == 7
+    assert result.selection_diff == []
     assert result.alignment_applied is True
 
 
@@ -1363,3 +1367,99 @@ def test_smart_density_per_minute_caps_moments() -> None:
     assert 0 < len(sparse) <= 25
     assert 0 < len(dense) <= 40
     assert len(dense) >= len(sparse)
+
+
+def test_smart_vetoes_truncated_fragment_when_complete_nearby() -> None:
+    assert not _ends_complete_sentence("vai a público")
+    assert _ends_complete_sentence("a notícia foi revelada hoje.")
+    assert _ends_complete_sentence("você sabia disso?")
+    assert not _ends_complete_sentence("termina com ou.")
+    transcript = _transcript_from_texts(
+        [
+            "vai a público",
+            "a notícia completa foi revelada hoje.",
+            "linha calma do roteiro aqui",
+            "linha calma do roteiro ali",
+            "linha calma do roteiro acolá",
+            "linha calma do roteiro além",
+            "linha calma do roteiro ainda",
+            "linha calma do roteiro enfim",
+        ],
+        gap_sec=1.0,
+        sentence_sec=3.5,
+        duration_sec=60.0,
+    )
+    moments = select_smart_caption_ranges(transcript, max_moments=4)
+    assert moments
+    assert all(
+        not moment.text.rstrip().endswith("público")
+        for moment in moments
+    )
+    assert any("revelada hoje." in moment.text for moment in moments)
+
+    raw = _transcript_from_texts(
+        [
+            "linha calma sem pontuacao um",
+            "linha calma sem pontuacao dois",
+            "linha calma sem pontuacao tres",
+            "linha calma sem pontuacao quatro",
+        ],
+        gap_sec=1.0,
+        sentence_sec=3.5,
+        duration_sec=30.0,
+    )
+    assert select_smart_caption_ranges(raw, max_moments=4)
+
+
+def test_pipeline_smart_selection_diff_on_motion_collision(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import AssetEntry, StageManifest
+
+    transcript = _transcript_from_texts(_LONG_TEXTS)
+    job_path = _pipeline_case(tmp_path, transcript, name="jobdiff")
+    work = job_path.parent
+    manifests_dir = work / "manifests"
+    manifests_dir.mkdir(exist_ok=True)
+    motion_manifest = StageManifest(
+        stage="motion",
+        base_video=str(transcript.source_video),
+        assets=[
+            AssetEntry(
+                asset_id="motion_v4",
+                stage="motion",
+                kind="video",
+                path="/tmp/motion.webm",
+                start_sec=0.0,
+                end_sec=30.0,
+                duration_sec=30.0,
+                z_hint=30,
+            )
+        ],
+        kdenlive_path="",
+        created_at_utc="2026-01-01T00:00:00Z",
+    )
+    motion_path = manifests_dir / "motion.json"
+    write_json_atomic(motion_path, motion_manifest)
+    job = read_json_model(job_path, JobState)
+    job = job.model_copy(
+        update={"manifests": {"motion": str(motion_path)}}
+    )
+    write_json_atomic(job_path, job)
+
+    result = generate_captions_project(
+        output_dir=tmp_path / "diff out",
+        job_state_path=job_path,
+        caption_mode="smart",
+    )
+    assert any(
+        entry.get("reason") == "collision_v3"
+        for entry in result.selection_diff
+    )
+    assert all(
+        moment.start_sec >= 30.0 or moment.end_sec <= 0.0
+        for moment in result.selected_moments
+    )
+    plan = read_json_model(Path(result.caption_plan_path), CaptionPlan)
+    assert plan.selection_diff == result.selection_diff
+    assert plan.reused_cut_alignments_unit == "sentences"

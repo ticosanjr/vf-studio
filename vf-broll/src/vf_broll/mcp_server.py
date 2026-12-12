@@ -596,7 +596,12 @@ def broll_search_batch_impl(
                 "query": entry["query"],
                 "kind": entry.get("kind", kind),
                 "candidates": [
-                    candidate.model_dump(mode="json")
+                    {
+                        **candidate.model_dump(mode="json"),
+                        "low_relevance": (
+                            candidate.relevance_score < 0.18
+                        ),
+                    }
                     for candidate in entry["items"]
                 ],
                 "count": len(entry["items"]),

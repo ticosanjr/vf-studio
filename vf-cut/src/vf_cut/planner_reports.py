@@ -64,6 +64,7 @@ def build_edited_transcript(
     edited_video: str = "",
     aligned_clip_ids: Sequence[int] | None = None,
     glossary: Sequence[str] | None = None,
+    text_corrections: dict[str, str] | None = None,
 ) -> EditedTranscript:
     aligned_ids = (
         set(plan.aligned_clip_ids)
@@ -205,7 +206,9 @@ def build_edited_transcript(
         sentences=sentences,
     )
     return sanitize_transcript_text(
-        transcript, glossary=tuple(glossary or ())
+        transcript,
+        glossary=tuple(glossary or ()),
+        replacements=text_corrections or None,
     )
 
 

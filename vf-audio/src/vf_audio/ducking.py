@@ -143,10 +143,15 @@ def _speech_intervals_from_envelope(
         seg_end = min(seg_end, clip_end_sec)
         if seg_end <= seg_start:
             continue
-        if merged and seg_start - merged[-1][1] < 0.25:
+        # Pauses shorter than 0.90 s stay ducked (no pumping):
+        # base gain only returns after a real >= 0.90 s pause.
+        if merged and seg_start - merged[-1][1] < 0.90:
             merged[-1] = (merged[-1][0], max(merged[-1][1], seg_end))
         else:
             merged.append((seg_start, seg_end))
+    if merged and 0.0 < clip_end_sec - merged[-1][1] < 0.40:
+        # No rise into base gain in the last 0.40 s (fadeout zone).
+        merged[-1] = (merged[-1][0], float(clip_end_sec))
     return merged
 
 

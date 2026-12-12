@@ -230,6 +230,112 @@ def _range_presets(
     ]
 
 
+def _windows_overlap(
+    start_sec: float,
+    end_sec: float,
+    windows: Sequence[tuple[float, float]],
+) -> bool:
+    return any(
+        start_sec < window_end and end_sec > window_start
+        for window_start, window_end in windows
+    )
+
+
+def _selection_diff(
+    suggested: Sequence[SmartCaptionMoment],
+    selected: Sequence[SmartCaptionMoment],
+    blocked_windows: Sequence[tuple[float, float]],
+    soft_windows: Sequence[tuple[float, float]],
+) -> list[dict[str, Any]]:
+    """Explain suggested moments dropped or substituted by collisions.
+
+    ``suggested`` is the unconstrained smart selection; anything not
+    present in the final ``selected`` list is reported with a
+    ``collision_v3`` (motion V3/V4), ``collision_v2`` (B-roll V2) or
+    ``substituted`` reason, plus the overlapping replacement when one
+    exists.
+    """
+    selected_keys = {
+        (round(item.start_sec, 3), round(item.end_sec, 3))
+        for item in selected
+    }
+    diff: list[dict[str, Any]] = []
+    for moment in suggested:
+        key = (round(moment.start_sec, 3), round(moment.end_sec, 3))
+        if key in selected_keys:
+            continue
+        if _windows_overlap(
+            moment.start_sec, moment.end_sec, blocked_windows
+        ):
+            reason = "collision_v3"
+        elif _windows_overlap(
+            moment.start_sec, moment.end_sec, soft_windows
+        ):
+            reason = "collision_v2"
+        else:
+            reason = "substituted"
+        entry: dict[str, Any] = {
+            "start_sec": moment.start_sec,
+            "end_sec": moment.end_sec,
+            "text": moment.text,
+            "preset": moment.preset,
+            "is_hook": moment.is_hook,
+            "reason": reason,
+        }
+        replacement = next(
+            (
+                item
+                for item in selected
+                if item.start_sec < moment.end_sec
+                and item.end_sec > moment.start_sec
+            ),
+            None,
+        )
+        if replacement is not None:
+            entry["replaced_by"] = {
+                "start_sec": replacement.start_sec,
+                "end_sec": replacement.end_sec,
+            }
+        diff.append(entry)
+    return diff
+
+
+def _reused_cut_words_count(
+    transcript: EditedTranscript,
+    windows: Sequence[tuple[float, float]],
+    alignment: Mapping[str, object],
+) -> int:
+    """Words whose timing was reused from the vf-cut alignments.
+
+    ``reused_cut_alignments`` counts sentences; when every
+    intersecting sentence was reused, all of its words count. In
+    mixed alignments only embedded-CTC words are attributable.
+    """
+    reused = int(alignment.get("reused_cut_alignments", 0) or 0)
+    if reused <= 0:
+        return 0
+    intersecting = [
+        sentence
+        for sentence in transcript.sentences
+        if sentence.words
+        and _windows_overlap(
+            sentence.edited_start_sec,
+            sentence.edited_end_sec,
+            windows,
+        )
+    ]
+    if not intersecting:
+        return 0
+    if reused >= len(intersecting):
+        return sum(len(sentence.words) for sentence in intersecting)
+    return sum(
+        1
+        for sentence in intersecting
+        for word in sentence.words
+        if getattr(word, "timing_source", "whisper") == "ctc"
+    )
+
+
 def _unique_presets(
     chunks: Sequence[CaptionChunk],
 ) -> str:
@@ -487,6 +593,7 @@ def generate_captions_project(
         else ("ranges" if explicit_ranges else "full")
     )
     selected_moments: list[SmartCaptionMoment] = []
+    selection_diff: list[dict[str, Any]] = []
     computed_ranges = explicit_ranges
     _job_profile = None
     _effective_profile_name = channel_profile or str(
@@ -517,33 +624,50 @@ def generate_captions_project(
         if not computed_ranges:
             raise ValueError("empty_ass_events")
     else:
-        selected_moments = select_smart_caption_ranges(
-            transcript,
-            hook_window_sec=smart_hook_window_sec,
-            max_moments=smart_max_moments,
-            max_coverage_ratio=smart_max_coverage,
-            hook_preset=smart_hook_preset,
-            body_preset=preset,
-            style_rotation=style_rotation,
-            exclude_terms=exclude_terms,
-        blocked_windows=_occupancy_windows(
+        blocked_windows = _occupancy_windows(
             job, job_path, ("V3", "V4"), "motion"
-        ),
-        soft_windows=(
+        )
+        soft_windows = (
             []
             if effective_allow_over_broll
             else _occupancy_windows(job, job_path, ("V2",), "broll")
-        ),
-        captions_per_minute=(
-            _job_profile.smart_captions_per_min
-            if _job_profile is not None
-            else None
-        ),
-        captions_window_sec=(
-            _job_profile.smart_captions_window_sec
-            if _job_profile is not None
-            else 60.0
-        ),
+        )
+        smart_kwargs: dict[str, Any] = {
+            "hook_window_sec": smart_hook_window_sec,
+            "max_moments": smart_max_moments,
+            "max_coverage_ratio": smart_max_coverage,
+            "hook_preset": smart_hook_preset,
+            "body_preset": preset,
+            "style_rotation": style_rotation,
+            "exclude_terms": exclude_terms,
+            "captions_per_minute": (
+                _job_profile.smart_captions_per_min
+                if _job_profile is not None
+                else None
+            ),
+            "captions_window_sec": (
+                _job_profile.smart_captions_window_sec
+                if _job_profile is not None
+                else 60.0
+            ),
+        }
+        selected_moments = select_smart_caption_ranges(
+            transcript,
+            blocked_windows=blocked_windows,
+            soft_windows=soft_windows,
+            **smart_kwargs,
+        )
+        suggested_moments = select_smart_caption_ranges(
+            transcript,
+            blocked_windows=[],
+            soft_windows=[],
+            **smart_kwargs,
+        )
+        selection_diff = _selection_diff(
+            suggested_moments,
+            selected_moments,
+            blocked_windows,
+            soft_windows,
         )
         if not selected_moments:
             raise ValueError("empty_ass_events")
@@ -596,6 +720,9 @@ def generate_captions_project(
     )
     reused_cut_alignments = int(
         alignment.get("reused_cut_alignments", 0)
+    )
+    reused_cut_words_count = _reused_cut_words_count(
+        transcript, range_windows, alignment
     )
     width, height, fps_num, fps_den = _project_geometry(
         job,
@@ -762,6 +889,9 @@ def generate_captions_project(
         selected_moments=selected_moments,
         range_presets=range_presets,
         reused_cut_alignments=reused_cut_alignments,
+        reused_cut_alignments_unit="sentences",
+        reused_cut_words_count=int(reused_cut_words_count),
+        selection_diff=selection_diff,
         collision_shifts=int(collision_shifts),
         clamped_chunks_count=int(clamped_chunks_count),
         chunks=chunks,
@@ -824,6 +954,9 @@ def generate_captions_project(
             alignment.get("aligned_sentences", 0)
         ),
         reused_cut_alignments=reused_cut_alignments,
+        reused_cut_alignments_unit="sentences",
+        reused_cut_words_count=int(reused_cut_words_count),
+        selection_diff=selection_diff,
         collision_shifts=int(collision_shifts),
         clamped_chunks_count=int(clamped_chunks_count),
         reuse_reason=str(alignment.get("reuse_reason", "")),

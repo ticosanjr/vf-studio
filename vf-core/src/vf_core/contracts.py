@@ -149,6 +149,7 @@ class JobState(BaseModel):
     scene_map_path: str = ""
     channel_profile: str = ""
     hide_v1: bool = False
+    text_corrections: dict[str, str] = Field(default_factory=dict)
     glossary: list[str] = Field(default_factory=list)
     cut_aligned_words_path: str = ""
     kdenlive_path: str = ""

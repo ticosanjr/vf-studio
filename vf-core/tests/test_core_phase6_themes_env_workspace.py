@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.11.0"
+    assert vf_core.__version__ == "1.12.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -1010,3 +1010,51 @@ def test_kdenlive_thumbnails_skip_blocked_windows(
     assert result["ok"] is True
     assert requested
     assert all(frame / 30.0 >= 4.0 for frame in requested)
+
+
+def test_collect_referenced_media_paths_recursive(
+    tmp_path: Path,
+) -> None:
+    from vf_core.workspace import collect_referenced_media_paths
+
+    pool = tmp_path / "broll_pool"
+    pool.mkdir(parents=True)
+    shared = pool / "pixabay-video-30870.mp4"
+    shared.write_bytes(b"shared")
+    short_dir = tmp_path / "short_02"
+    short_dir.mkdir()
+    (short_dir / "short_02.kdenlive").write_text(
+        '<playlist><property name="resource">'
+        "../broll_pool\\pixabay-video-30870.mp4"
+        "</property></playlist>",
+        encoding="utf-8",
+    )
+    paths, names = collect_referenced_media_paths(tmp_path)
+    assert str(shared.resolve()).casefold() in paths
+    assert "pixabay-video-30870.mp4" in names
+
+
+def test_clean_project_cache_preserves_short_referenced(
+    tmp_path: Path,
+) -> None:
+    pool = tmp_path / "broll_pool"
+    pool.mkdir(parents=True)
+    (pool / "used_by_short.mp4").write_bytes(b"used")
+    (pool / "orphan.mp4").write_bytes(b"orphan")
+    manifests_dir = tmp_path / "manifests"
+    manifests_dir.mkdir()
+    (manifests_dir / "broll.json").write_text(
+        json.dumps({"assets": []}), encoding="utf-8"
+    )
+    short_dir = tmp_path / "short_02"
+    short_dir.mkdir()
+    (short_dir / "short_02.kdenlive").write_text(
+        '<property name="resource">'
+        "../broll_pool/used_by_short.mp4"
+        "</property>",
+        encoding="utf-8",
+    )
+    result = clean_project_cache(tmp_path)
+    assert (pool / "used_by_short.mp4").is_file()
+    assert not (pool / "orphan.mp4").exists()
+    assert "broll_pool/orphan.mp4" in result["removed"]

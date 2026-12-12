@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 
@@ -16,13 +16,7 @@ from . import (
     planner_reports,
     planner_trims,
 )
-from .acoustic import (
-    compute_hf_rms_db_10ms,
-    estimate_hf_noise_floor_db,
-    estimate_noise_floor_db,
-)
 from .media import (
-    load_wav_16k_float32,
     probe_gap_visual_motion,
 )
 from .models import (
@@ -365,6 +359,8 @@ def build_cut_plan(
     verify_audio: bool = False,
     verify_model_factory: Callable[..., object] | None = None,
     align_scope: Literal["trimmed", "all_kept"] = "trimmed",
+    auto_apply_safe_actions: bool = False,
+    force_verify: bool = False,
 ) -> CutPlan:
     """Load a work directory, build the plan and write JSON + audit files."""
     work = Path(work_dir)
@@ -537,11 +533,19 @@ def build_cut_plan(
     planning_clips = loaded_clips
     aligned_clip_ids: list[int] = []
     aligner_error: str | None = None
+    _exclude_align = set(base_drop)
+    if auto_drop_hallucinations:
+        _exclude_align |= {
+            clip.clip_id
+            for clip in loaded_clips
+            if "HALLUCINATION" in (clip.flags or [])
+        }
     (
         planning_clips,
         aligned_clip_ids,
         aligner_error,
         hf_rms,
+        skipped_tokenless,
     ) = planner_build._align_planning_clips(
         loaded_clips,
         base_trims,
@@ -549,37 +553,57 @@ def build_cut_plan(
         align_scope=align_scope,
         dry_run=dry_run,
         verify_language=verify_language,
+        exclude_clip_ids=frozenset(_exclude_align),
     )
-    build = _build_clip_plan(
-        media=media,
-        clips=planning_clips,
-        rms_db_10ms=rms,
-        discard_clip_ids=base_drop,
-        confirm_keep_clip_ids=base_keep,
-        add_discard_clip_ids=add_discard_clip_ids,
-        remove_discard_clip_ids=remove_discard_clip_ids,
-        add_confirm_keep_clip_ids=add_confirm_keep_clip_ids,
-        confirm_drop_clip_ids=base_confirm_drop,
-        confirm_verify_clip_ids=base_confirm_verify,
-        discard_ranges=resolved_discard_ranges,
-        aggressiveness=aggressiveness,
-        cut_mode=cut_mode,
-        cut_offset_ms=cut_offset_ms,
-        handle_check=handle_check,
-        max_pause_ms=max_pause_ms,
-        min_silence_ms=min_silence_ms,
-        pad_before_ms=pad_before_ms,
-        pad_after_ms=pad_after_ms,
-        crossfade_ms=crossfade_ms,
-        auto_drop_hallucinations=auto_drop_hallucinations,
-        auto_drop_retakes=auto_drop_retakes,
-        trim_clips=base_trims,
-        hf_rms_db_10ms=hf_rms,
-        aligned_clip_ids=aligned_clip_ids,
-    )
+    _build_kwargs: dict[str, Any] = {
+        "media": media,
+        "clips": planning_clips,
+        "rms_db_10ms": rms,
+        "discard_clip_ids": base_drop,
+        "confirm_keep_clip_ids": base_keep,
+        "add_discard_clip_ids": add_discard_clip_ids,
+        "remove_discard_clip_ids": remove_discard_clip_ids,
+        "add_confirm_keep_clip_ids": add_confirm_keep_clip_ids,
+        "confirm_drop_clip_ids": base_confirm_drop,
+        "confirm_verify_clip_ids": base_confirm_verify,
+        "discard_ranges": resolved_discard_ranges,
+        "aggressiveness": aggressiveness,
+        "cut_mode": cut_mode,
+        "cut_offset_ms": cut_offset_ms,
+        "handle_check": handle_check,
+        "max_pause_ms": max_pause_ms,
+        "min_silence_ms": min_silence_ms,
+        "pad_before_ms": pad_before_ms,
+        "pad_after_ms": pad_after_ms,
+        "crossfade_ms": crossfade_ms,
+        "auto_drop_hallucinations": auto_drop_hallucinations,
+        "auto_drop_retakes": auto_drop_retakes,
+        "trim_clips": base_trims,
+        "hf_rms_db_10ms": hf_rms,
+        "aligned_clip_ids": aligned_clip_ids,
+    }
+    build = _build_clip_plan(**_build_kwargs)
     build.plan = build.plan.model_copy(
-        update={"aligner_error": aligner_error}
+        update={
+            "aligner_error": aligner_error,
+            "skipped_tokenless_clip_ids": list(skipped_tokenless),
+        }
     )
+    if auto_apply_safe_actions:
+        build = planner_build._auto_apply_safe_actions(
+            build,
+            build_kwargs=_build_kwargs,
+            base_drop=list(base_drop),
+            base_trims=list(base_trims),
+        )
+        build.plan = build.plan.model_copy(
+            update={
+                "aligner_error": aligner_error,
+                "skipped_tokenless_clip_ids": list(
+                    skipped_tokenless
+                ),
+            }
+        )
     if inspect_long_gaps:
         build.plan = _probe_long_silent_gaps(
             build.plan,
@@ -592,25 +616,17 @@ def build_cut_plan(
             raise PlannerError(
                 "analysis_16k.wav required for verify_audio=True"
             )
-        from . import verify as verify_module
-
-        audio_16k = load_wav_16k_float32(wav_path)
-        source_noise_floor_db = estimate_noise_floor_db(rms)
-        source_hf_floor_db = estimate_hf_noise_floor_db(
-            compute_hf_rms_db_10ms(audio_16k)
-        )
-        build.plan.verify_summary = verify_module.run_read_only_verify(
-            build.plan,
-            build.clips or loaded_clips,
-            audio_16k,
+        build = planner_build._verify_plan_cached(
+            build,
             work,
-            language=verify_language,
-            model_size=verify_model_size,
-            asr_backend=verify_asr_backend,
-            hotwords=verify_hotwords,
-            source_noise_floor_db=source_noise_floor_db,
-            source_hf_floor_db=source_hf_floor_db,
-            model_factory=verify_model_factory,
+            rms,
+            loaded_clips,
+            force_verify=force_verify,
+            verify_language=verify_language,
+            verify_model_size=verify_model_size,
+            verify_asr_backend=verify_asr_backend,
+            verify_hotwords=verify_hotwords,
+            verify_model_factory=verify_model_factory,
         )
     if not dry_run:
         _write_outputs(

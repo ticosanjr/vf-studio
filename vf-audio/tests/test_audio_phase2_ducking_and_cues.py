@@ -1103,3 +1103,38 @@ def test_build_speech_intervals_from_envelope() -> None:
         transcript, audio_envelope=empty
     )
     assert fallback == [(0.0, 6.0)]
+
+
+def test_ducking_envelope_short_pause_no_pumping() -> None:
+    from vf_core.contracts import AudioEnvelope
+
+    # Speech 0-2s, short pause 0.6s, speech 2.6-5.7s, tail pause 0.3s.
+    bins = (
+        [-20.0] * 200
+        + [-60.0] * 60
+        + [-20.0] * 310
+        + [-60.0] * 30
+    )
+    envelope = AudioEnvelope(
+        noise_floor_db=-55.0, rms_db_10ms=bins
+    )
+    keyframes = build_ducking_keyframes(
+        0.0,
+        6.0,
+        [(0.0, 6.0)],
+        fps_num=30,
+        fps_den=1,
+        audio_envelope=envelope,
+    )
+    by_offset = {
+        int(item["frame_offset"]): float(item["db"])
+        for item in keyframes
+    }
+    # No return to base gain during the 0.6 s pause (frames 60-78).
+    for offset in range(60, 79):
+        if offset in by_offset:
+            assert by_offset[offset] == -30.0
+    # No rise in the last 0.40 s (frames >= 168).
+    for offset, db in by_offset.items():
+        if offset >= 168:
+            assert db == -30.0
