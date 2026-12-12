@@ -9,6 +9,7 @@ from vf_core.contracts import (
     EditedSentence,
     EditedTranscript,
     EditedWord,
+    write_json_atomic,
 )
 from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
 
@@ -1577,3 +1578,169 @@ def test_short_job_reuses_edited_format_aligned_words(
         align_words="auto",
     )
     assert result.reused_cut_alignments >= 1
+
+
+def test_embedded_ctc_words_reused_without_model(
+    tmp_path: Path,
+) -> None:
+    from vf_captions.aligner import align_transcript_ranges
+
+    words = [
+        EditedWord(
+            word=text,
+            edited_start_sec=start,
+            edited_end_sec=end,
+            source_start_sec=start,
+            source_end_sec=end,
+            timing_source="ctc",
+        )
+        for text, start, end in [
+            ("fala", 0.0, 0.5),
+            ("simulada", 0.5, 1.0),
+        ]
+    ]
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=2.0,
+        sentences=[
+            EditedSentence(
+                id=0,
+                edited_start_sec=0.0,
+                edited_end_sec=1.0,
+                source_start_sec=0.0,
+                source_end_sec=1.0,
+                text="fala simulada",
+                words=words,
+            )
+        ],
+    )
+
+    def exploding_loader(*_args, **_kwargs):
+        raise AssertionError("CTC model must not load for embedded reuse")
+
+    aligned, info = align_transcript_ranges(
+        transcript,
+        tmp_path / "missing.mp4",
+        [(0.0, 1.0)],
+        mode="auto",
+        model_loader=exploding_loader,
+    )
+    assert info["applied"] is True
+    assert info["reused_cut_alignments"] == 1
+    assert info["device_used"] == "embedded_ctc"
+    assert aligned.sentences[0].words[1].edited_start_sec == 0.5
+
+
+def test_clamp_chunks_with_envelope_db() -> None:
+    from vf_captions.aligner import clamp_chunks_to_edited_audio
+    from vf_captions.models import CaptionChunk, CaptionWordTiming
+    from vf_captions.presets import resolve_preset
+
+    preset = resolve_preset("editorial_gold", 1920, 1080)
+    chunk = CaptionChunk(
+        words=[
+            CaptionWordTiming(
+                text="final",
+                start_sec=1.0,
+                end_sec=4.5,
+                line_index=0,
+            )
+        ],
+        start_sec=1.0,
+        end_sec=4.5,
+        preset=preset,
+    )
+    envelope_db = [-20.0] * 120 + [-60.0] * 380
+    clamped, count = clamp_chunks_to_edited_audio(
+        [chunk],
+        np.zeros(0),
+        16000,
+        envelope_db=envelope_db,
+    )
+    assert count == 1
+    assert clamped[0].words[-1].end_sec <= 1.40
+    assert clamped[0].end_sec == clamped[0].words[-1].end_sec
+
+
+def test_generate_inherits_job_channel_profile(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import JobState as _JobState
+    from vf_core.envelope import BaseTimeline
+    from vf_core.kdenlive import (
+        KdenliveAsset,
+        KdenliveClipItem,
+        KdenliveProfile,
+        KdenliveTrackSpec,
+    )
+
+    from vf_captions.pipeline import generate_captions_project
+
+    work = tmp_path / "job"
+    work.mkdir(parents=True)
+    video = _make_mp4(work / "source.mp4")
+    clip = KdenliveClipItem(
+        asset_id="source",
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=60,
+        av_group_key="cut-1",
+    )
+    base = BaseTimeline(
+        source_video=str(video.resolve()),
+        edited_duration_sec=2.0,
+        profile=KdenliveProfile(
+            width=1080, height=1920, fps_num=30, fps_den=1
+        ),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(video.resolve()),
+                kind="video",
+                duration_frames=120,
+                width=320,
+                height=180,
+                fps_num=30,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=[clip]),
+            KdenliveTrackSpec(name="V1", kind="video", clips=[clip]),
+        ],
+    )
+    base_path = work / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    transcript = _transcript(
+        [("fala", 0.0, 0.5), ("simulada", 0.5, 1.0)],
+        sentence_start=0.0,
+        sentence_end=1.0,
+        duration=2.0,
+    )
+    transcript_path = work / "edited_transcript.json"
+    write_json_atomic(transcript_path, transcript)
+    job = _JobState(
+        job_id="cap-job",
+        project_dir=str(work),
+        source_video=str(video.resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_path.resolve()),
+        channel_profile="bernardes_ai",
+        completed_stages=["cut"],
+        manifests={},
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+    result = generate_captions_project(
+        output_dir=tmp_path / "out",
+        job_state_path=job_path,
+        caption_mode="full",
+        preset="auto",
+        align_words="off",
+    )
+    assert result.preset_used == "editorial_gold"

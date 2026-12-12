@@ -9,11 +9,13 @@ from pathlib import Path
 
 import numpy as np
 from vf_core.contracts import (
+    AudioEnvelope,
     EditedSentence,
     EditedTranscript,
     EditedWord,
     write_json_atomic,
 )
+from vf_core.transcript import sanitize_transcript_text
 from vf_core.workspace import write_text_atomic
 
 from .acoustic import estimate_noise_floor_db
@@ -60,7 +62,14 @@ def build_edited_transcript(
     *,
     language: str = "pt",
     edited_video: str = "",
+    aligned_clip_ids: Sequence[int] | None = None,
+    glossary: Sequence[str] | None = None,
 ) -> EditedTranscript:
+    aligned_ids = (
+        set(plan.aligned_clip_ids)
+        if aligned_clip_ids is None
+        else set(aligned_clip_ids)
+    )
     dropped = set(plan.dropped_clip_ids)
     kept = [
         clip
@@ -136,6 +145,11 @@ def build_edited_transcript(
                             if word.probability is not None
                             else 1.0
                         ),
+                        timing_source=(
+                            "ctc"
+                            if clip.clip_id in aligned_ids
+                            else "whisper"
+                        ),
                     )
                 )
                 last_word_end = edited_end
@@ -178,7 +192,7 @@ def build_edited_transcript(
             )
             sentence_id += 1
             last_sentence_end = sentence_end
-    return EditedTranscript(
+    transcript = EditedTranscript(
         origin="vf_cut",
         language=language,
         source_video=str(Path(plan.source_path).resolve()),
@@ -190,6 +204,115 @@ def build_edited_transcript(
         edited_duration_sec=duration,
         sentences=sentences,
     )
+    return sanitize_transcript_text(
+        transcript, glossary=tuple(glossary or ())
+    )
+
+
+def build_source_transcript(
+    plan: CutPlan,
+    clips: Sequence[AtomicClip],
+    *,
+    language: str = "pt",
+) -> EditedTranscript:
+    """Pre-decupagem transcript: every speech clip in source time."""
+    sentences: list[EditedSentence] = []
+    for clip in sorted(
+        (c for c in clips if c.kind == "speech"),
+        key=lambda item: item.start_sample,
+    ):
+        words = [
+            EditedWord(
+                word=word.text,
+                edited_start_sec=round(
+                    word.start_sample / SAMPLE_RATE, 6
+                ),
+                edited_end_sec=round(
+                    word.end_sample / SAMPLE_RATE, 6
+                ),
+                source_start_sec=round(
+                    word.start_sample / SAMPLE_RATE, 6
+                ),
+                source_end_sec=round(
+                    word.end_sample / SAMPLE_RATE, 6
+                ),
+                clip_id=str(clip.clip_id),
+                prob=(
+                    word.probability
+                    if word.probability is not None
+                    else 1.0
+                ),
+            )
+            for word in clip.words
+        ]
+        sentences.append(
+            EditedSentence(
+                id=len(sentences),
+                clip_id=str(clip.clip_id),
+                edited_start_sec=round(
+                    clip.start_sample / SAMPLE_RATE, 6
+                ),
+                edited_end_sec=round(
+                    clip.end_sample / SAMPLE_RATE, 6
+                ),
+                source_start_sec=round(
+                    clip.start_sample / SAMPLE_RATE, 6
+                ),
+                source_end_sec=round(
+                    clip.end_sample / SAMPLE_RATE, 6
+                ),
+                text=(
+                    " ".join(word.word for word in words)
+                    if words
+                    else clip.text.strip()
+                ),
+                words=words,
+            )
+        )
+    return EditedTranscript(
+        origin="vf_cut",
+        language=language,
+        source_video=str(Path(plan.source_path).resolve()),
+        fps_num=plan.media.fps_num,
+        fps_den=plan.media.fps_den,
+        width=plan.media.width,
+        height=plan.media.height,
+        edited_duration_sec=float(plan.media.duration_sec),
+        sentences=sentences,
+    )
+
+
+def build_edited_audio_envelope(
+    plan: CutPlan,
+    rms_db_10ms: np.ndarray,
+) -> AudioEnvelope:
+    """Map 10 ms RMS bins exactly over the kept plan segments."""
+    rms = np.asarray(rms_db_10ms, dtype=np.float64).ravel()
+    samples_per_bin = max(1, SAMPLE_RATE // 100)
+    bins: list[float] = []
+    for segment in sorted(
+        plan.segments, key=lambda item: item.timeline_in_frame
+    ):
+        start_bin = int(segment.audio_source_in_sample) // samples_per_bin
+        end_bin = int(
+            -(-int(segment.audio_source_out_sample) // samples_per_bin)
+        )
+        start_bin = max(0, min(start_bin, len(rms)))
+        end_bin = max(start_bin, min(end_bin, len(rms)))
+        bins.extend(
+            round(float(value), 3) for value in rms[start_bin:end_bin]
+        )
+    noise_floor = (
+        estimate_noise_floor_db(np.asarray(bins, dtype=np.float64))
+        if bins
+        else -55.0
+    )
+    return AudioEnvelope(
+        sample_rate=16000,
+        hop_ms=10,
+        noise_floor_db=round(float(noise_floor), 3),
+        rms_db_10ms=bins,
+    )
 
 
 def write_edited_transcript(
@@ -199,12 +322,14 @@ def write_edited_transcript(
     *,
     language: str = "pt",
     edited_video: str = "",
+    glossary: Sequence[str] | None = None,
 ) -> Path:
     transcript = build_edited_transcript(
         plan,
         clips,
         language=language,
         edited_video=edited_video,
+        glossary=glossary,
     )
     return write_json_atomic(
         Path(work_dir) / "edited_transcript.json",
@@ -457,6 +582,24 @@ def _mmss_d(seconds: float) -> str:
     return f"{minutes:02d}:{remaining_tenths / 10.0:04.1f}"
 
 
+def _manifest_glossary(work_dir: Path) -> list[str]:
+    import json as _json
+
+    manifest_path = Path(work_dir) / "manifest.json"
+    if not manifest_path.is_file():
+        return []
+    try:
+        payload = _json.loads(
+            manifest_path.read_text(encoding="utf-8-sig")
+        )
+    except (OSError, ValueError):
+        return []
+    raw = payload.get("glossary") if isinstance(payload, dict) else None
+    if not isinstance(raw, list):
+        return []
+    return [str(item) for item in raw if isinstance(item, str) and item]
+
+
 def _write_outputs(
     work_dir: Path,
     build: PlanBuild,
@@ -475,6 +618,7 @@ def _write_outputs(
         build.plan,
         build.clips,
         language=language,
+        glossary=_manifest_glossary(work_dir),
     )
     return plan_path, audit_path
 

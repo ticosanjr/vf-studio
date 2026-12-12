@@ -8,7 +8,13 @@ from pathlib import Path
 from typing import Any, Literal, TypeVar
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -36,6 +42,7 @@ class EditedWord(BaseModel):
     source_end_sec: float = Field(ge=0.0)
     clip_id: str = ""
     prob: float = Field(default=1.0, ge=0.0, le=1.0)
+    timing_source: Literal["whisper", "ctc"] = "whisper"
 
     @model_validator(mode="after")
     def _check_bounds(self) -> EditedWord:
@@ -137,11 +144,72 @@ class JobState(BaseModel):
     base_video: str = ""
     base_timeline_path: str = ""
     edited_transcript_path: str = ""
+    source_transcript_path: str = ""
+    audio_envelope_path: str = ""
+    scene_map_path: str = ""
+    channel_profile: str = ""
+    glossary: list[str] = Field(default_factory=list)
     cut_aligned_words_path: str = ""
     kdenlive_path: str = ""
     completed_stages: list[str] = Field(default_factory=list)
     skipped_stages: list[str] = Field(default_factory=list)
     manifests: dict[str, str] = Field(default_factory=dict)
+
+
+class AudioEnvelope(BaseModel):
+    """Edited-timeline RMS envelope shared via the JobState bus."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
+    sample_rate: int = 16000
+    hop_ms: int = 10
+    noise_floor_db: float = -55.0
+    rms_db_10ms: list[float] = Field(default_factory=list)
+
+
+def _resolve_bus_path(job: JobState, raw: str) -> Path:
+    path = Path(raw).expanduser()
+    if path.is_absolute():
+        return path
+    return Path(job.project_dir).expanduser() / path
+
+
+def load_audio_envelope(
+    source: JobState | Path | str,
+) -> AudioEnvelope | None:
+    """Load the edited audio envelope referenced by a job, if any.
+
+    Accepts a ``JobState``, a path to a job-state JSON or a direct
+    path to an envelope JSON. Returns ``None`` when the bus field is
+    empty or the file does not exist (never raises).
+    """
+    if isinstance(source, JobState):
+        if not source.audio_envelope_path:
+            return None
+        target = _resolve_bus_path(source, source.audio_envelope_path)
+        if not target.is_file():
+            return None
+        return read_json_model(target, AudioEnvelope)
+    path = Path(source).expanduser()
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if "audio_envelope_path" in payload or "job_id" in payload:
+        try:
+            job = JobState.model_validate(payload)
+        except ValidationError:
+            return None
+        return load_audio_envelope(job)
+    try:
+        return AudioEnvelope.model_validate(payload)
+    except ValidationError:
+        return None
 
 
 class ReviewItem(BaseModel):

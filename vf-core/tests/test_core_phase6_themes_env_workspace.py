@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.9.0"
+    assert vf_core.__version__ == "1.10.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -803,3 +803,96 @@ def test_clean_project_cache_retention_reason(tmp_path: Path) -> None:
         == "retained_referenced_or_processed_assets"
     )
     assert "assets/" in result["pool_vs_assets_note"]
+
+
+def _thumb_test_video(tmp_path: Path) -> Path:
+    from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+
+    output = tmp_path / "thumb_src.mp4"
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=640x360:rate=30:duration=4",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            str(output),
+        ],
+        timeout=60.0,
+        stage="thumb_test_video",
+    )
+    return output
+
+
+def test_extract_thumbnail_candidates(tmp_path: Path) -> None:
+    from PIL import Image
+
+    video = _thumb_test_video(tmp_path)
+    result = vf_core.extract_thumbnail_candidates(
+        video, tmp_path / "out", count=3
+    )
+    assert result["ok"] is True
+    assert len(result["thumbnails"]) == 3
+    sheet = Path(result["sheet_path"])
+    assert sheet.is_file()
+    for thumb in result["thumbnails"]:
+        with Image.open(thumb) as image:
+            assert image.size == (1920, 1080)
+
+
+def test_extract_thumbnail_candidates_short_video(
+    tmp_path: Path,
+) -> None:
+    from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+
+    output = tmp_path / "tiny.mp4"
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=320x180:r=30:d=1",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            str(output),
+        ],
+        timeout=60.0,
+        stage="thumb_tiny_video",
+    )
+    result = vf_core.extract_thumbnail_candidates(
+        output, tmp_path / "out", count=5
+    )
+    assert result["ok"] is True
+    assert 1 <= len(result["thumbnails"]) <= 5
+    assert Path(result["sheet_path"]).is_file()
+
+
+def test_dashboard_links_thumbnails_and_upload_md(
+    tmp_path: Path,
+) -> None:
+    thumbs = tmp_path / "thumbnails"
+    thumbs.mkdir(parents=True)
+    sheet = thumbs / "thumbnails_sheet.png"
+    sheet.write_bytes(b"png")
+    short_dir = tmp_path / "short_01"
+    short_dir.mkdir()
+    (short_dir / "SHORTS_UPLOAD.md").write_text(
+        "# titulo\n", encoding="utf-8"
+    )
+    dashboard = build_project_dashboard_html(tmp_path)
+    content = dashboard.read_text(encoding="utf-8")
+    assert "thumbnails_sheet.png" in content
+    assert "SHORTS_UPLOAD.md" in content

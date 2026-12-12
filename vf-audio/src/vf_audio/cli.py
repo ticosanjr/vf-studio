@@ -155,10 +155,10 @@ def main(argv: list[str] | None = None) -> int:
         "--crossfade", type=float, default=2.0, dest="crossfade_sec"
     )
     apply_parser.add_argument(
-        "--voice-polish", default="clean", dest="voice_polish"
+        "--voice-polish", default=None, dest="voice_polish"
     )
     apply_parser.add_argument(
-        "--ducking-mode", default="tight_adaptive", dest="ducking_mode"
+        "--ducking-mode", default=None, dest="ducking_mode"
     )
 
     cleanup_parser = subparsers.add_parser("cleanup-unused")

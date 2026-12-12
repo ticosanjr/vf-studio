@@ -95,9 +95,9 @@ class BrollPlacement(BaseModel):
     )
     candidate_id: str = ""
     local_path: str = ""
-    kind: BrollKind
-    start_sec: float = Field(ge=0.0)
-    end_sec: float = Field(gt=0.0)
+    kind: BrollKind = "video"
+    start_sec: float = Field(default=0.0, ge=0.0)
+    end_sec: float = Field(default=0.0, ge=0.0)
     source_in_sec: float = Field(default=0.0, ge=0.0)
     motion: KenBurnsMotion = "zoom_in"
     zoom_factor: float = Field(default=1.06, ge=1.0, le=1.18)
@@ -118,11 +118,18 @@ class BrollPlacement(BaseModel):
     anchor_word_sec: float | None = None
     covered_text: str = ""
     query: str = ""
+    anchor_phrase: str = ""
+    duration_sec: float = Field(default=0.0, ge=0.0)
     alternatives: list[dict[str, Any]] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check_bounds(self) -> BrollPlacement:
-        if self.end_sec <= self.start_sec:
+        if self.anchor_phrase:
+            # Bounds are resolved at apply time via locate_phrase;
+            # explicit bounds, when given, must still be valid.
+            if self.end_sec and self.end_sec <= self.start_sec:
+                raise ValueError("placement_invalid_bounds")
+        elif self.end_sec <= self.start_sec:
             raise ValueError("placement_invalid_bounds")
         if not self.local_path and not self.candidate_id:
             raise ValueError("missing_broll_local_path")

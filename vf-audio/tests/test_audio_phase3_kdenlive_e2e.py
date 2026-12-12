@@ -1168,3 +1168,54 @@ def test_apply_sfx_long_trimmed_to_peak_window(
     assert asset.duration_sec <= 1.5
     prepared_probe = probe_media(asset.path)
     assert prepared_probe.duration_sec <= 1.6
+
+
+def test_apply_inherits_profile_and_envelope_ducking(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import AudioEnvelope
+
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    job_path, _ass = _job(tmp_path, video, with_layers=True)
+    job = read_json_model(job_path, JobState)
+    envelope = AudioEnvelope(
+        noise_floor_db=-55.0,
+        rms_db_10ms=([-20.0] * 200 + [-60.0] * 200 + [-20.0] * 200),
+    )
+    env_path = Path(job.project_dir) / "edited_audio_envelope.json"
+    write_json_atomic(env_path, envelope)
+    job = job.model_copy(
+        update={
+            "channel_profile": "bernardes_ai",
+            "audio_envelope_path": str(env_path.resolve()),
+        }
+    )
+    write_json_atomic(job_path, job)
+    music_wav = _make_tone_wav(
+        tmp_path / "music.wav", seconds=8.0, freq=220
+    )
+    result = apply_audio_project(
+        output_dir=tmp_path / "out",
+        job_state_path=job_path,
+        music=[
+            {
+                "local_path": str(music_wav),
+                "start_sec": 0.0,
+                "end_sec": 6.0,
+                "loop": False,
+            }
+        ],
+        normalize_dialogue=False,
+    )
+    assert result.music_count == 1
+    manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    music_assets = [a for a in manifest.assets if a.kind == "music"]
+    assert music_assets
+    gains = {
+        float(kf["db"])
+        for kf in music_assets[0].meta["volume_keyframes"]
+        if isinstance(kf, dict) and "db" in kf
+    }
+    assert -18.0 in gains

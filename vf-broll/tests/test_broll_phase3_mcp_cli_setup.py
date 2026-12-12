@@ -158,6 +158,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
             assert {tool.name for tool in tools} == {
                 "broll_health",
                 "broll_suggest_slots",
+                "broll_locate_phrase",
                 "broll_search",
                 "broll_search_batch",
                 "broll_apply",
@@ -217,7 +218,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
 
     health, slots, search, applied = asyncio.run(_run())
     assert health["ok"] is True
-    assert health["version"] == "1.10.0"
+    assert health["version"] == "1.11.0"
     assert health["providers"]["openverse"]["configured"] is True
     assert health["providers"]["wikimedia"]["configured"] is True
     assert slots["ok"] is True
@@ -322,7 +323,7 @@ def test_cli_health_subprocess() -> None:
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["ok"] is True
-    assert payload["version"] == "1.10.0"
+    assert payload["version"] == "1.11.0"
     assert "providers" in payload
     assert "melt_ok" in payload
 
@@ -407,7 +408,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.10.0" in wrapper
+        assert "v1.11.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -415,8 +416,8 @@ def test_wrappers_agents_and_readme_contract() -> None:
         unified_install.lower()
     )
     assert "vf-broll" in unified_install.lower()
-    assert "v2.11.0" in unified_install
-    assert "v2.11.0" in unified_prepare
+    assert "v2.12.0" in unified_install
+    assert "v2.12.0" in unified_prepare
     assert "chcp 65001" in unified_install.lower()
     assert 'set "pythonutf8=1"' in unified_install.lower()
     assert 'set "pythonioencoding=utf-8"' in unified_install.lower()
@@ -463,3 +464,71 @@ def test_health_capability_summary_keyless_degradation(
     summary = payload["capability_summary"]
     assert summary["video_keyed_providers"] == ["pexels"]
     assert summary["video_degraded_keyless"] is False
+
+
+def test_broll_locate_phrase_impl(tmp_path: Path) -> None:
+    job_path, _transcript_path = _broll_job(tmp_path)
+    payload = mcp_server.broll_locate_phrase_impl(
+        str(job_path), "carros", max_matches=3
+    )
+    assert payload["ok"] is True
+    assert payload["count"] >= 1
+    assert payload["matches"][0]["start_sec"] == pytest.approx(6.75)
+
+
+def test_suggest_slots_inherits_profile_durations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_core.profiles import ChannelProfile
+
+    job_path, _transcript_path = _broll_job(tmp_path)
+    profile = ChannelProfile(
+        name="custom",
+        broll_min_duration_sec=9.0,
+        broll_max_duration_sec=10.0,
+    )
+    monkeypatch.setattr(
+        mcp_server, "resolve_job_profile", lambda _src=None: profile
+    )
+    payload = mcp_server.broll_suggest_slots_impl(
+        job_state_path=str(job_path),
+    )
+    assert payload["ok"] is True
+    durations = [
+        slot["end_sec"] - slot["start_sec"]
+        for slot in payload["slots"]
+    ]
+    assert durations
+    # Profile bounds (9-10 s) exceed the old 5.5 s ceiling.
+    assert max(durations) > 5.5
+
+
+def test_search_impl_inherits_profile_local_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_core.profiles import ChannelProfile
+
+    captured: dict[str, object] = {}
+    profile = ChannelProfile(
+        name="custom", local_broll_dir=str(tmp_path / "approved")
+    )
+    monkeypatch.setattr(
+        mcp_server, "resolve_job_profile", lambda _src=None: profile
+    )
+
+    def fake_search(_query, _out, **kwargs):
+        captured.update(kwargs)
+        return [], []
+
+    monkeypatch.setattr(mcp_server, "search_broll", fake_search)
+    payload = mcp_server.broll_search_impl(
+        "cidade",
+        str(tmp_path / "out"),
+        job_state_path=str(tmp_path / "job_state.json"),
+    )
+    assert payload["ok"] is True
+    assert captured["approved_dir"] == str(
+        tmp_path / "approved"
+    )

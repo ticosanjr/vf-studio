@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from vf_core.audio import read_wav_mono_float32
-from vf_core.contracts import EditedTranscript
+from vf_core.contracts import AudioEnvelope, EditedTranscript
 
 
 def build_speech_intervals(
@@ -92,6 +92,43 @@ def analyze_sfx_envelope(wav_path: Path) -> tuple[float, float]:
     peak_offset = max(0.0, peak_bin * bin_sec - trim_start)
     return round(float(leading), 6), round(float(peak_offset), 6)
 
+def _speech_intervals_from_envelope(
+    envelope: AudioEnvelope,
+    *,
+    clip_start_sec: float,
+    clip_end_sec: float,
+) -> list[tuple[float, float]]:
+    """Speech spans from edited RMS bins above the noise floor."""
+    hop_sec = max(1, int(envelope.hop_ms)) / 1000.0
+    threshold = float(envelope.noise_floor_db) + 12.0
+    raw: list[tuple[float, float]] = []
+    start: float | None = None
+    prev_end = 0.0
+    for index, db in enumerate(envelope.rms_db_10ms):
+        bin_start = index * hop_sec
+        bin_end = bin_start + hop_sec
+        if float(db) > threshold:
+            if start is None:
+                start = bin_start
+            prev_end = bin_end
+        elif start is not None:
+            raw.append((start, prev_end))
+            start = None
+    if start is not None:
+        raw.append((start, prev_end))
+    merged: list[tuple[float, float]] = []
+    for seg_start, seg_end in raw:
+        seg_start = max(seg_start, clip_start_sec)
+        seg_end = min(seg_end, clip_end_sec)
+        if seg_end <= seg_start:
+            continue
+        if merged and seg_start - merged[-1][1] < 0.25:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], seg_end))
+        else:
+            merged.append((seg_start, seg_end))
+    return merged
+
+
 def build_ducking_keyframes(
     clip_timeline_start_sec: float,
     clip_duration_sec: float,
@@ -105,6 +142,7 @@ def build_ducking_keyframes(
     ramp_up_sec: float = 0.45,
     ducking_mode: str = "standard",
     breath_points_sec: Sequence[float] = (),
+    audio_envelope: AudioEnvelope | None = None,
 ) -> list[dict[str, object]]:
     """Build strictly increasing MLT volume keyframes for one clip."""
     if fps_num <= 0 or fps_den <= 0:
@@ -115,9 +153,18 @@ def build_ducking_keyframes(
         1,
         int(round(clip_duration_sec * fps_num / fps_den)),
     )
+    effective_intervals = speech_intervals
+    if audio_envelope is not None and audio_envelope.rms_db_10ms:
+        envelope_intervals = _speech_intervals_from_envelope(
+            audio_envelope,
+            clip_start_sec=clip_timeline_start_sec,
+            clip_end_sec=clip_timeline_start_sec + clip_duration_sec,
+        )
+        if envelope_intervals:
+            effective_intervals = envelope_intervals
     relative = [
         (start - clip_timeline_start_sec, end - clip_timeline_start_sec)
-        for start, end in speech_intervals
+        for start, end in effective_intervals
     ]
     intervals = _merge_relative_intervals(
         relative,

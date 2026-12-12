@@ -1995,3 +1995,225 @@ def test_apply_records_query_provider_meta_and_guide(
         if isinstance(item, dict)
     ]
     assert 'B-roll [wikimedia] "typing keyboard"' in guide_comments
+
+
+def _anchor_transcript(video: Path) -> EditedTranscript:
+    specs = [
+        (0, "a inteligência artificial transforma tudo", 0.0, 4.0),
+        (1, "outra frase qualquer aqui", 5.0, 8.0),
+    ]
+    sentences = []
+    for sid, text, start, end in specs:
+        tokens = text.split()
+        step = (end - start) / len(tokens)
+        sentences.append(
+            EditedSentence(
+                id=sid,
+                edited_start_sec=start,
+                edited_end_sec=end,
+                source_start_sec=start,
+                source_end_sec=end,
+                text=text,
+                words=[
+                    EditedWord(
+                        word=token,
+                        edited_start_sec=start + i * step,
+                        edited_end_sec=start + (i + 1) * step,
+                        source_start_sec=start + i * step,
+                        source_end_sec=start + (i + 1) * step,
+                    )
+                    for i, token in enumerate(tokens)
+                ],
+            )
+        )
+    return EditedTranscript(
+        source_video=str(video.resolve()),
+        fps_num=FPS,
+        fps_den=1,
+        width=WIDTH,
+        height=HEIGHT,
+        edited_duration_sec=8.0,
+        sentences=sentences,
+    )
+
+
+def _anchor_job(tmp_path: Path, video: Path) -> Path:
+    work = tmp_path / "anchorjob"
+    work.mkdir(parents=True, exist_ok=True)
+    base_path = work / "base_timeline.json"
+    write_json_atomic(
+        base_path, _base_timeline(video, duration_sec=8.0)
+    )
+    transcript_path = work / "edited_transcript.json"
+    write_json_atomic(
+        transcript_path, _anchor_transcript(video)
+    )
+    job = JobState(
+        job_id="anchor-job",
+        project_dir=str(work),
+        source_video=str(video.resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_path.resolve()),
+        completed_stages=["cut"],
+        manifests={},
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+    return job_path
+
+
+def test_suggest_slots_skips_screen_recording(
+    tmp_path: Path,
+) -> None:
+    from vf_core.scene_map import SceneMap, SceneSegment
+
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=8.0, color="blue"
+    )
+    transcript = _anchor_transcript(video)
+    scene_map = SceneMap(
+        source_video=str(video.resolve()),
+        segments=[
+            SceneSegment(
+                start_sec=0.0,
+                end_sec=4.5,
+                is_screen_recording=True,
+            ),
+            SceneSegment(
+                start_sec=4.5,
+                end_sec=8.0,
+                is_screen_recording=False,
+            ),
+        ],
+    )
+    slots = suggest_broll_slots(
+        transcript,
+        density_sec=4.0,
+        scene_map=scene_map,
+        avoid_screen_recording=True,
+    )
+    assert slots
+    for slot in slots:
+        assert not (
+            slot.start_sec < 4.5 and slot.end_sec > 0.0
+        )
+    all_screen = SceneMap(
+        source_video=str(video.resolve()),
+        segments=[
+            SceneSegment(
+                start_sec=0.0,
+                end_sec=8.0,
+                is_screen_recording=True,
+            )
+        ],
+    )
+    assert (
+        suggest_broll_slots(
+            transcript,
+            density_sec=4.0,
+            scene_map=all_screen,
+            avoid_screen_recording=True,
+        )
+        == []
+    )
+
+
+def test_apply_anchor_phrase_resolves_position(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=8.0, color="blue"
+    )
+    job_path = _anchor_job(tmp_path, video)
+    image = _make_red_square_png(tmp_path / "img.png")
+    result = apply_broll_project(
+        output_dir=tmp_path / "out",
+        placements=[
+            BrollPlacement(
+                local_path=str(image),
+                kind="image",
+                anchor_phrase="inteligência artificial",
+                duration_sec=3.5,
+            )
+        ],
+        job_state_path=job_path,
+    )
+    assert result.placement_count == 1
+    manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    asset = manifest.assets[0]
+    assert asset.meta["anchor_phrase"] == "inteligência artificial"
+    assert abs(asset.start_sec - 0.5) < 1.0
+    assert abs(
+        asset.meta["anchor_resolved_sec"] - asset.start_sec
+    ) < 1.0
+    assert asset.duration_sec == pytest.approx(3.5, abs=0.05)
+
+
+def test_apply_anchor_phrase_not_found_fails_closed(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=8.0, color="blue"
+    )
+    job_path = _anchor_job(tmp_path, video)
+    image = _make_red_square_png(tmp_path / "img.png")
+    with pytest.raises(
+        ValueError, match="broll_anchor_phrase_not_found"
+    ):
+        apply_broll_project(
+            output_dir=tmp_path / "out",
+            placements=[
+                BrollPlacement(
+                    local_path=str(image),
+                    kind="image",
+                    anchor_phrase="frase que nao existe aqui",
+                    duration_sec=3.0,
+                )
+            ],
+            job_state_path=job_path,
+        )
+
+
+def test_apply_warns_over_screen_recording(
+    tmp_path: Path,
+) -> None:
+    from vf_core.scene_map import SceneMap, SceneSegment
+
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=8.0, color="blue"
+    )
+    job_path = _anchor_job(tmp_path, video)
+    job = read_json_model(job_path, JobState)
+    scene_map = SceneMap(
+        source_video=str(video.resolve()),
+        segments=[
+            SceneSegment(
+                start_sec=0.0,
+                end_sec=8.0,
+                is_screen_recording=True,
+            )
+        ],
+    )
+    scene_path = tmp_path / "anchorjob" / "scene_map.json"
+    write_json_atomic(scene_path, scene_map)
+    job = job.model_copy(
+        update={"scene_map_path": str(scene_path.resolve())}
+    )
+    write_json_atomic(job_path, job)
+    image = _make_red_square_png(tmp_path / "img.png")
+    result = apply_broll_project(
+        output_dir=tmp_path / "out",
+        placements=[
+            BrollPlacement(
+                local_path=str(image),
+                kind="image",
+                anchor_phrase="inteligência artificial",
+                duration_sec=2.0,
+            )
+        ],
+        job_state_path=job_path,
+    )
+    assert "broll_over_screen_recording" in result.warnings

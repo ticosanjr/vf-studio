@@ -1845,6 +1845,113 @@ def search_broll(
     return results, warnings
 
 
+def _candidates_html(
+    output: Path,
+    results_by_query: list[dict[str, Any]],
+) -> Path:
+    """Write an offline top-3-per-query candidate curation page."""
+    import html as _html
+
+    sections: list[str] = []
+    for entry in results_by_query:
+        items = list(entry.get("items") or [])[:3]
+        if not items:
+            continue
+        query = _html.escape(str(entry.get("query") or ""))
+        cards: list[str] = []
+        for item in items:
+            local = str(getattr(item, "local_path", "") or "")
+            local_path = Path(local).expanduser() if local else None
+            preview = ""
+            if local_path is not None and local_path.is_file():
+                try:
+                    uri = local_path.resolve().as_uri()
+                except (OSError, ValueError):
+                    uri = ""
+                if uri:
+                    if getattr(item, "kind", "") == "video":
+                        preview = (
+                            f'<video controls muted preload="metadata" '
+                            f'src="{_html.escape(uri, quote=True)}">'
+                            f"</video>"
+                        )
+                    else:
+                        preview = (
+                            f'<img loading="lazy" '
+                            f'src="{_html.escape(uri, quote=True)}" '
+                            f'alt="">'
+                        )
+            width = int(getattr(item, "width", 0) or 0)
+            height = int(getattr(item, "height", 0) or 0)
+            resolution = (
+                f"{width}x{height}" if width and height else "-"
+            )
+            duration = float(getattr(item, "duration_sec", 0.0) or 0.0)
+            duration_label = (
+                f"{duration:.1f}s" if duration > 0 else "-"
+            )
+            candidate_id = str(
+                getattr(item, "candidate_id", "") or ""
+            )
+            title_html = _html.escape(
+                str(getattr(item, "title", "") or "")
+            )
+            provider_html = _html.escape(
+                str(getattr(item, "provider", "") or "")
+            )
+            license_html = _html.escape(
+                str(getattr(item, "license", "") or "")
+            )
+            cards.append(
+                "<article>"
+                + preview
+                + f"<h3>{title_html}</h3>"
+                + "<dl>"
+                + f"<dt>Provedor</dt><dd>{provider_html}</dd>"
+                + f"<dt>Resolução</dt><dd>{resolution}</dd>"
+                + f"<dt>Duração</dt><dd>{duration_label}</dd>"
+                + f"<dt>Licença</dt><dd>{license_html}</dd>"
+                + "</dl>"
+                + '<code data-candidate-id="'
+                + _html.escape(candidate_id, quote=True)
+                + '">'
+                + _html.escape(candidate_id)
+                + "</code>"
+                + '<button type="button" '
+                + 'onclick="navigator.clipboard.writeText('
+                + "this.previousElementSibling.dataset.candidateId)"
+                + '">Copiar candidate_id</button>'
+                + "</article>"
+            )
+        sections.append(
+            f"<section><h2>Query: {query}</h2><div>"
+            + "".join(cards)
+            + "</div></section>"
+        )
+    document = (
+        '<!DOCTYPE html><html lang="pt-BR"><head>'
+        '<meta charset="utf-8">'
+        "<title>B-roll candidates</title>"
+        "<style>body{font-family:sans-serif;margin:2rem}"
+        "div{display:flex;gap:1rem;flex-wrap:wrap}"
+        "article{max-width:320px;border:1px solid #ccc;"
+        "border-radius:8px;padding:1rem}"
+        "img,video{max-width:100%;height:auto}</style>"
+        "</head><body><h1>Top candidatos por query</h1>"
+        + "".join(sections)
+        + "</body></html>"
+    )
+    target = output / "broll_candidates.html"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
+    try:
+        temporary.write_text(document, encoding="utf-8")
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
 def search_broll_batch(
     queries: Sequence[dict[str, Any] | str],
     output_dir: Path,
@@ -1977,6 +2084,8 @@ def search_broll_batch(
             }
         )
         all_warnings.extend(warnings)
+    if all_candidates:
+        _candidates_html(output, results_by_query)
     capped = _cap_batch_warnings(all_warnings)
     if len(set(all_warnings)) > 25:
         log_path = output / "cache" / "broll_warnings.json"

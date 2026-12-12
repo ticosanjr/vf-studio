@@ -20,6 +20,7 @@ from .mcp_server import (  # noqa: E402
     _analyze_impl,
     _export_impl,
     _health_impl,
+    _locate_phrase_impl,
     _plan_impl,
     _transcript_impl,
 )
@@ -90,6 +91,7 @@ def _build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--force", action="store_true")
     analyze.add_argument("--initial-prompt", default="")
     analyze.add_argument("--glossary", action="append", default=[])
+    analyze.add_argument("--channel-profile", default="")
     analyze.add_argument("--topic", default="")
     analyze.add_argument(
         "--asr-backend",
@@ -200,6 +202,13 @@ def _build_parser() -> argparse.ArgumentParser:
     export.add_argument("--filename-prefix", default="")
     export.add_argument("--no-auto-suffix", action="store_true")
     export.add_argument("--cleanup-analysis-wav", action="store_true")
+    export.add_argument("--channel-profile", default="")
+
+    locate = subparsers.add_parser("locate-phrase")
+    locate.add_argument("work_dir")
+    locate.add_argument("query")
+    locate.add_argument("--near-sec", type=float, default=None)
+    locate.add_argument("--max-matches", type=int, default=5)
     return parser
 
 
@@ -234,6 +243,14 @@ def main(argv: list[str] | None = None) -> int:
                 min_silence_ms=args.min_silence_ms,
                 silence_threshold_db=args.silence_threshold_db,
                 sample_only=args.sample_only,
+                channel_profile=args.channel_profile,
+            )
+        elif args.command == "locate-phrase":
+            payload = _locate_phrase_impl(
+                args.work_dir,
+                args.query,
+                near_sec=args.near_sec,
+                max_matches=args.max_matches,
             )
         elif args.command == "plan":
             payload = _plan_impl(
@@ -307,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
                 filename_prefix=args.filename_prefix,
                 auto_suffix_if_locked=not args.no_auto_suffix,
                 cleanup_analysis_wav=args.cleanup_analysis_wav,
+                channel_profile=args.channel_profile,
             )
     except Exception as exc:
         error_code = (

@@ -16,6 +16,7 @@ from .mcp_server import (  # noqa: E402
     broll_apply_review_impl,
     broll_cleanup_unused_impl,
     broll_health_impl,
+    broll_locate_phrase_impl,
     broll_render_impl,
     broll_search_batch_impl,
     broll_search_impl,
@@ -71,14 +72,20 @@ def main(argv: list[str] | None = None) -> int:
     slots_parser.add_argument(
         "--min-slot-duration",
         type=float,
-        default=2.5,
+        default=None,
         dest="min_slot_duration_sec",
     )
     slots_parser.add_argument(
         "--max-slot-duration",
         type=float,
-        default=5.5,
+        default=None,
         dest="max_slot_duration_sec",
+    )
+    slots_parser.add_argument(
+        "--avoid-screen-recording",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        dest="avoid_screen_recording",
     )
 
     search_parser = subparsers.add_parser("search")
@@ -108,6 +115,7 @@ def main(argv: list[str] | None = None) -> int:
         default="auto",
     )
     search_parser.add_argument("--approved-dir", default="")
+    search_parser.add_argument("--job-state", default="")
 
     batch_parser = subparsers.add_parser("search-batch")
     batch_parser.add_argument("--queries-file", required=True)
@@ -136,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         default="auto",
     )
     batch_parser.add_argument("--approved-dir", default="")
+    batch_parser.add_argument("--job-state", default="")
 
     apply_parser = subparsers.add_parser("apply")
     apply_parser.add_argument("--output-dir", required=True)
@@ -161,6 +170,18 @@ def main(argv: list[str] | None = None) -> int:
         choices=("auto", "cover", "blur_bg", "custom_bg"),
         default="auto",
     )
+    apply_parser.add_argument(
+        "--avoid-screen-recording",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        dest="avoid_screen_recording",
+    )
+
+    locate_parser = subparsers.add_parser("locate-phrase")
+    locate_parser.add_argument("job_state")
+    locate_parser.add_argument("query")
+    locate_parser.add_argument("--near-sec", type=float, default=None)
+    locate_parser.add_argument("--max-matches", type=int, default=5)
 
     review_parser = subparsers.add_parser("apply-review")
     review_parser.add_argument("--job-state", required=True)
@@ -220,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
                 variable_pacing=args.variable_pacing,
                 min_slot_duration_sec=args.min_slot_duration_sec,
                 max_slot_duration_sec=args.max_slot_duration_sec,
+                avoid_screen_recording=args.avoid_screen_recording,
             )
         )
     if args.command == "search":
@@ -242,6 +264,16 @@ def main(argv: list[str] | None = None) -> int:
                 shared_cache_dir=args.shared_cache_dir,
                 source_mode=args.source_mode,
                 approved_dir=args.approved_dir,
+                job_state_path=args.job_state,
+            )
+        )
+    if args.command == "locate-phrase":
+        return _print(
+            broll_locate_phrase_impl(
+                job_state_path=args.job_state,
+                query=args.query,
+                near_sec=args.near_sec,
+                max_matches=args.max_matches,
             )
         )
     if args.command == "search-batch":
@@ -286,6 +318,7 @@ def main(argv: list[str] | None = None) -> int:
                 shared_cache_dir=args.shared_cache_dir,
                 source_mode=args.source_mode,
                 approved_dir=args.approved_dir,
+                job_state_path=args.job_state,
             )
         )
     if args.command == "apply":
@@ -312,6 +345,7 @@ def main(argv: list[str] | None = None) -> int:
                 overrides_path=args.overrides,
                 background_image_path=args.background_image,
                 default_fit_mode=args.default_fit_mode,
+                avoid_screen_recording=args.avoid_screen_recording,
             )
         )
     if args.command == "render":

@@ -24,9 +24,11 @@ from vf_core.contracts import (
 )
 from vf_core.env import configure_clean_cli
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
+from vf_core.mcp_common import load_job_transcript, resolve_job_profile
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
-from vf_core.transcript import resolve_transcript
+from vf_core.scene_map import load_scene_map
+from vf_core.transcript import locate_phrase, resolve_transcript
 
 from . import __version__
 from .pipeline import (
@@ -62,6 +64,10 @@ _FIX_HINTS = {
         "manifests/broll.json no output_dir."
     ),
     "missing_broll_query": "Informe uma query curta para a busca.",
+    "broll_anchor_phrase_not_found": (
+        "A anchor_phrase não foi encontrada no transcript; "
+        "use broll_locate_phrase ou informe start_sec/end_sec."
+    ),
     "invalid_orientation": "Use landscape, portrait ou any.",
     "invalid_kind": "Use any, video ou image.",
     "transcript_not_found": (
@@ -105,6 +111,7 @@ def _error_code(exc: Exception) -> str:
         "broll_video_too_short",
         "broll_manifest_missing",
         "missing_broll_query",
+        "broll_anchor_phrase_not_found",
         "invalid_orientation",
         "invalid_kind",
         "transcript_not_found",
@@ -276,8 +283,9 @@ def broll_suggest_slots_impl(
     pair_video_and_image: bool = True,
     pre_roll_sec: float = 0.15,
     variable_pacing: bool = True,
-    min_slot_duration_sec: float = 2.5,
-    max_slot_duration_sec: float = 5.5,
+    min_slot_duration_sec: float | None = None,
+    max_slot_duration_sec: float | None = None,
+    avoid_screen_recording: bool = True,
 ) -> dict[str, Any]:
     """Suggest B-roll slots from the edited transcript."""
     transcript = _load_transcript(
@@ -285,6 +293,28 @@ def broll_suggest_slots_impl(
         video_path,
         transcript_path,
     )
+    profile = resolve_job_profile(job_state_path or None)
+    effective_min = (
+        min_slot_duration_sec
+        if min_slot_duration_sec is not None
+        else profile.broll_min_duration_sec
+    )
+    effective_max = (
+        max_slot_duration_sec
+        if max_slot_duration_sec is not None
+        else profile.broll_max_duration_sec
+    )
+    scene_map = None
+    job: JobState | None = None
+    if job_state_path:
+        try:
+            job = read_json_model(
+                Path(job_state_path).expanduser(), JobState
+            )
+        except Exception:  # noqa: BLE001 - transcript load already raised
+            job = None
+    if job is not None:
+        scene_map = load_scene_map(job)
     slots = suggest_broll_slots(
         transcript,
         max_slots=max_slots,
@@ -294,11 +324,22 @@ def broll_suggest_slots_impl(
         pair_video_and_image=pair_video_and_image,
         pre_roll_sec=pre_roll_sec,
         variable_pacing=variable_pacing,
-        min_slot_duration_sec=min_slot_duration_sec,
-        max_slot_duration_sec=max_slot_duration_sec,
+        min_slot_duration_sec=effective_min,
+        max_slot_duration_sec=effective_max,
+        scene_map=scene_map,
+        avoid_screen_recording=avoid_screen_recording,
     )
+    warnings: list[str] = []
+    if (
+        scene_map is not None
+        and scene_map.segments
+        and all(seg.is_screen_recording for seg in scene_map.segments)
+        and not slots
+    ):
+        warnings.append("broll_all_segments_screen_recording")
     return {
         "ok": True,
+        "warnings": warnings,
         "slots": [
             slot.model_dump(mode="json") for slot in slots
         ],
@@ -327,8 +368,9 @@ def broll_suggest_slots(
     pair_video_and_image: bool = True,
     pre_roll_sec: float = 0.15,
     variable_pacing: bool = True,
-    min_slot_duration_sec: float = 2.5,
-    max_slot_duration_sec: float = 5.5,
+    min_slot_duration_sec: float | None = None,
+    max_slot_duration_sec: float | None = None,
+    avoid_screen_recording: bool = True,
 ) -> dict[str, Any]:
     """Suggest B-roll slots from the edited transcript."""
     return broll_suggest_slots_impl(
@@ -344,6 +386,47 @@ def broll_suggest_slots(
         variable_pacing=variable_pacing,
         min_slot_duration_sec=min_slot_duration_sec,
         max_slot_duration_sec=max_slot_duration_sec,
+        avoid_screen_recording=avoid_screen_recording,
+    )
+
+
+@tool_guard
+def broll_locate_phrase_impl(
+    job_state_path: str,
+    query: str,
+    near_sec: float | None = None,
+    max_matches: int = 5,
+) -> dict[str, Any]:
+    """Locate a word/phrase in the job transcript exactly."""
+    transcript = load_job_transcript(job_state_path)
+    if transcript is None:
+        raise FileNotFoundError("transcript_not_found")
+    matches = locate_phrase(
+        transcript,
+        query,
+        near_sec=near_sec,
+        max_matches=max_matches,
+    )
+    return {
+        "ok": True,
+        "matches": [m.model_dump(mode="json") for m in matches],
+        "count": len(matches),
+    }
+
+
+@mcp.tool
+def broll_locate_phrase(
+    job_state_path: str,
+    query: str,
+    near_sec: float | None = None,
+    max_matches: int = 5,
+) -> dict[str, Any]:
+    """Locate a word/phrase in the job transcript exactly."""
+    return broll_locate_phrase_impl(
+        job_state_path=job_state_path,
+        query=query,
+        near_sec=near_sec,
+        max_matches=max_matches,
     )
 
 
@@ -365,8 +448,14 @@ def broll_search_impl(
     shared_cache_dir: str = "",
     source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
     approved_dir: str = "",
+    job_state_path: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid media."""
+    effective_approved = approved_dir
+    if not effective_approved and job_state_path:
+        effective_approved = resolve_job_profile(
+            job_state_path
+        ).local_broll_dir
     candidates, warnings = search_broll(
         query,
         Path(output_dir),
@@ -379,7 +468,7 @@ def broll_search_impl(
         use_cache=use_cache,
         shared_cache_dir=shared_cache_dir or None,
         source_mode=source_mode,
-        approved_dir=approved_dir or None,
+        approved_dir=effective_approved or None,
     )
     return {
         "ok": True,
@@ -413,6 +502,7 @@ def broll_search(
     shared_cache_dir: str = "",
     source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
     approved_dir: str = "",
+    job_state_path: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid media."""
     return broll_search_impl(
@@ -428,6 +518,7 @@ def broll_search(
         shared_cache_dir=shared_cache_dir,
         source_mode=source_mode,
         approved_dir=approved_dir,
+        job_state_path=job_state_path,
     )
 
 
@@ -449,6 +540,7 @@ def broll_search_batch_impl(
     shared_cache_dir: str = "",
     source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
     approved_dir: str = "",
+    job_state_path: str = "",
 ) -> dict[str, Any]:
     """Search several queries in batch sharing one HTTP client.
 
@@ -457,6 +549,11 @@ def broll_search_batch_impl(
     "limit": int, "orientation": str}``; circuit-breaker 429 por
     provedor e warnings do lote deduplicados (máx. 25).
     """
+    effective_approved = approved_dir
+    if not effective_approved and job_state_path:
+        effective_approved = resolve_job_profile(
+            job_state_path
+        ).local_broll_dir
     results_by_query, warnings = search_broll_batch(
         queries,
         Path(output_dir),
@@ -469,7 +566,7 @@ def broll_search_batch_impl(
         use_cache=use_cache,
         shared_cache_dir=shared_cache_dir or None,
         source_mode=source_mode,
-        approved_dir=approved_dir or None,
+        approved_dir=effective_approved or None,
     )
     _warnings_log = Path(output_dir) / "cache" / "broll_warnings.json"
     return {
@@ -488,6 +585,11 @@ def broll_search_batch_impl(
             for entry in results_by_query
         ],
         "query_count": len(results_by_query),
+        "candidates_html_path": (
+            str(Path(output_dir) / "broll_candidates.html")
+            if (Path(output_dir) / "broll_candidates.html").is_file()
+            else None
+        ),
         "warnings": warnings,
         "warnings_log_path": (
             str(_warnings_log)
@@ -516,6 +618,7 @@ def broll_search_batch(
     shared_cache_dir: str = "",
     source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
     approved_dir: str = "",
+    job_state_path: str = "",
 ) -> dict[str, Any]:
     """Search several queries in batch sharing one HTTP client."""
     return broll_search_batch_impl(
@@ -531,6 +634,7 @@ def broll_search_batch(
         shared_cache_dir=shared_cache_dir,
         source_mode=source_mode,
         approved_dir=approved_dir,
+        job_state_path=job_state_path,
     )
 
 
@@ -546,6 +650,7 @@ def broll_apply_impl(
     overrides_path: str = "",
     background_image_path: str = "",
     default_fit_mode: str = "auto",
+    avoid_screen_recording: bool = True,
 ) -> dict[str, Any]:
     """Apply approved B-roll placements to a cumulative Kdenlive project."""
     result = apply_broll_project(
@@ -565,6 +670,7 @@ def broll_apply_impl(
         overrides_path=Path(overrides_path) if overrides_path else None,
         background_image_path=background_image_path,
         default_fit_mode=default_fit_mode,
+        avoid_screen_recording=avoid_screen_recording,
     )
     return {"ok": True, **result.model_dump()}
 
@@ -581,6 +687,7 @@ def broll_apply(
     overrides_path: str = "",
     background_image_path: str = "",
     default_fit_mode: str = "auto",
+    avoid_screen_recording: bool = True,
 ) -> dict[str, Any]:
     """Apply approved B-roll placements to a cumulative Kdenlive project."""
     return broll_apply_impl(
@@ -594,6 +701,7 @@ def broll_apply(
         overrides_path=overrides_path,
         background_image_path=background_image_path,
         default_fit_mode=default_fit_mode,
+        avoid_screen_recording=avoid_screen_recording,
     )
 
 

@@ -10,6 +10,7 @@ from typing import Any
 
 from vf_core.contracts import EditedSentence, EditedTranscript, StageManifest
 from vf_core.envelope import BaseTimeline
+from vf_core.timeline_occupancy import TimelineOccupancy, subtract_windows
 
 from .models import AudioCueSuggestion, SfxCategory
 
@@ -264,6 +265,7 @@ def suggest_audio_cues(
     max_sfx: int = 10,
     min_sfx_gap_sec: float = 6.0,
     basic_only: bool = True,
+    occupancy: TimelineOccupancy | None = None,
 ) -> list[AudioCueSuggestion]:
     """Suggest one music bed plus spaced SFX cues from timeline signals.
 
@@ -338,7 +340,20 @@ def suggest_audio_cues(
                     ["editorial_turn"],
                 )
             )
-    v3_windows = _v3_suppression_windows(motion_manifest)
+    if occupancy is not None:
+        v3_windows = occupancy.intervals(tracks=("V3",))
+        if motion_manifest is not None:
+            allowed_windows = [
+                (float(asset.start_sec), float(asset.end_sec))
+                for asset in motion_manifest.assets
+                if asset.approved
+                and 15 <= int(asset.z_hint) <= 25
+                and (asset.meta or {}).get("allow_broll_overlap") is True
+            ]
+            if allowed_windows:
+                v3_windows = subtract_windows(v3_windows, allowed_windows)
+    else:
+        v3_windows = _v3_suppression_windows(motion_manifest)
     if broll_manifest is not None:
         for asset in broll_manifest.assets:
             if not asset.approved:

@@ -1095,3 +1095,110 @@ def test_screen_speaker_split_per_segment_crops(
     assert len(crops) == 2
     assert all(crop is not None for crop in crops)
     assert crops[0]["left"] != crops[1]["left"]
+
+
+def _ctc_transcript(video: Path) -> EditedTranscript:
+    words = [
+        EditedWord(
+            word=token,
+            edited_start_sec=2.0 + index,
+            edited_end_sec=3.0 + index,
+            source_start_sec=2.0 + index,
+            source_end_sec=3.0 + index,
+            timing_source="ctc",
+        )
+        for index, token in enumerate(["fala", "do", "short", "agora"])
+    ]
+    return EditedTranscript(
+        source_video=str(video.resolve()),
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=8.0,
+        sentences=[
+            EditedSentence(
+                id=0,
+                edited_start_sec=2.0,
+                edited_end_sec=6.0,
+                source_start_sec=2.0,
+                source_end_sec=6.0,
+                text="fala do short agora",
+                words=words,
+            )
+        ],
+    )
+
+
+def test_create_short_reuses_scene_map_without_opencv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_core.scene_map import SceneMap, SceneSegment
+
+    import vf_shorts.pipeline as pipeline_module
+
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    job_path = _job_multi_cut(tmp_path, video, cuts=2)
+    job = read_json_model(job_path, JobState)
+    transcript_path = Path(job.edited_transcript_path)
+    write_json_atomic(transcript_path, _ctc_transcript(video))
+    scene_map = SceneMap(
+        source_video=str(video.resolve()),
+        segments=[
+            SceneSegment(
+                start_sec=0.0,
+                end_sec=8.0,
+                cx=0.3,
+                cy=0.4,
+                bw=0.2,
+                bh=0.3,
+                has_face=True,
+            )
+        ],
+    )
+    scene_path = tmp_path / "job" / "scene_map.json"
+    write_json_atomic(scene_path, scene_map)
+    job = job.model_copy(
+        update={"scene_map_path": str(scene_path.resolve())}
+    )
+    write_json_atomic(job_path, job)
+    calls = {"count": 0}
+
+    def counting_tracker(*_args, **_kwargs):
+        calls["count"] += 1
+        raise AssertionError("tracker must not run with scene_map")
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "track_speaker_from_segments_detailed",
+        counting_tracker,
+    )
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=1.0,
+        end_sec=6.0,
+        job_state_path=job_path,
+        layout="full_face",
+        track_face=True,
+        short_name="short_scene",
+    )
+    assert calls["count"] == 0
+    assert result.tracking_method == "scene_map"
+    assert result.face_points >= 1
+    assert result.upload_md_path
+    upload_path = Path(result.upload_md_path)
+    assert upload_path.is_file()
+    assert "SHORTS_UPLOAD" not in upload_path.read_text(
+        encoding="utf-8"
+    )
+    sliced = read_json_model(
+        Path(result.edited_transcript_path), EditedTranscript
+    )
+    sliced_words = [
+        word
+        for sentence in sliced.sentences
+        for word in sentence.words
+    ]
+    assert sliced_words
+    assert all(w.timing_source == "ctc" for w in sliced_words)

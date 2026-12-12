@@ -43,11 +43,13 @@ from vf_core.ffmpeg import (
     run_ffmpeg_safe,
 )
 from vf_core.kdenlive import KdenliveProfile
+from vf_core.mcp_common import resolve_job_profile
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.progress import TaskProgress
 from vf_core.review import build_review_html
+from vf_core.scene_map import SceneMap, load_scene_map
 from vf_core.themes import load_brand_theme
-from vf_core.transcript import fold_text, resolve_transcript
+from vf_core.transcript import locate_phrase, resolve_transcript
 from vf_core.workspace import write_text_atomic
 
 from .camera_fx import build_camera_fx_keyframes
@@ -698,55 +700,6 @@ _ASSET_ID_PREFIXES: dict[str, str] = {
 _V3_KINDS = {"graphic", "perspective_25d", "web_scroll", "text_behind"}
 
 
-def _fold_tokens(text: str) -> list[str]:
-    tokens: list[str] = []
-    for raw in fold_text(text).split():
-        token = raw.strip(".,;:!?()[]{}'\"")
-        if token:
-            tokens.append(token)
-    return tokens
-
-
-def _find_anchor_start(
-    transcript: EditedTranscript,
-    anchor_text: str,
-    desired_start: float,
-) -> float | None:
-    """Start of the occurrence nearest ``desired_start`` (window ±25 s)."""
-    anchor_tokens = _fold_tokens(anchor_text)
-    if not anchor_tokens:
-        return None
-    candidates: list[float] = []
-    sentences = sorted(
-        transcript.sentences, key=lambda item: item.edited_start_sec
-    )
-    for sentence in sentences:
-        if sentence.words:
-            sequence: list[str] = []
-            starts: list[float] = []
-            for word in sentence.words:
-                for token in _fold_tokens(word.word):
-                    sequence.append(token)
-                    starts.append(float(word.edited_start_sec))
-        else:
-            sequence = _fold_tokens(sentence.text)
-            starts = [float(sentence.edited_start_sec)] * len(sequence)
-        width = len(anchor_tokens)
-        for index in range(0, len(sequence) - width + 1):
-            if sequence[index : index + width] == anchor_tokens:
-                candidates.append(starts[index])
-    if not candidates:
-        return None
-    if desired_start == 0:
-        return min(candidates)
-    nearby = [
-        start for start in candidates
-        if abs(start - desired_start) <= 25.0
-    ]
-    if not nearby:
-        return None
-    return min(nearby, key=lambda start: (abs(start - desired_start), start))
-
 
 _OVERLAY_KINDS = {"graphic", "perspective_25d", "text_behind"}
 
@@ -847,10 +800,25 @@ def _resolve_overlay_overlaps(
     return paired, dropped, warnings
 
 
+def _scene_segment_at(
+    scene_map: SceneMap | None,
+    at_sec: float,
+) -> Any | None:
+    if scene_map is None:
+        return None
+    for segment in scene_map.segments:
+        if segment.start_sec <= at_sec < segment.end_sec:
+            return segment
+    return None
+
+
 def _normalize_placements(
     parsed: list[MotionPlacement],
     transcript: EditedTranscript,
     edited_duration: float,
+    *,
+    profile_theme: str = "",
+    scene_map: SceneMap | None = None,
 ) -> tuple[list[MotionPlacement], list[str]]:
     """Derive ids, align ``anchor_text`` and enforce reading time."""
     warnings: list[str] = []
@@ -862,20 +830,68 @@ def _normalize_placements(
             prefix = _ASSET_ID_PREFIXES.get(placement.kind, "m")
             counters[placement.kind] = counters.get(placement.kind, 0) + 1
             update["asset_id"] = f"{prefix}{counters[placement.kind]:02d}"
+        if (
+            profile_theme
+            and placement.theme in ("", "default")
+            and not placement.theme_path
+        ):
+            update["theme"] = profile_theme
         if placement.anchor_text.strip():
-            aligned = _find_anchor_start(
+            matches = locate_phrase(
                 transcript,
                 placement.anchor_text,
-                float(placement.start_sec),
+                near_sec=float(placement.start_sec) or None,
+                window_sec=(
+                    25.0 if float(placement.start_sec) > 0 else None
+                ),
             )
-            if aligned is None:
+            if not matches:
                 warnings.append("motion_anchor_text_not_found")
             else:
-                duration = float(placement.end_sec - placement.start_sec)
+                aligned = float(matches[0].start_sec)
+                duration = float(
+                    placement.end_sec - placement.start_sec
+                )
+                if duration <= 0:
+                    duration = float(placement.duration_sec or 0.0)
+                if (
+                    duration <= 0
+                    and placement.kind == "graphic"
+                    and placement.template is not None
+                ):
+                    duration = compute_min_readable_duration(
+                        placement.template, placement.params
+                    )
+                if duration <= 0:
+                    duration = 3.5
                 new_end = min(edited_duration, aligned + duration)
                 if new_end > aligned:
                     update["start_sec"] = round(float(aligned), 6)
                     update["end_sec"] = round(float(new_end), 6)
+        if (
+            placement.kind == "graphic"
+            and placement.template in ("callout_box", "bullet_checklist")
+            and "position" not in (placement.params or {})
+        ):
+            start_for_side = float(
+                update.get("start_sec", placement.start_sec)
+            )
+            segment = _scene_segment_at(scene_map, start_for_side)
+            if segment is not None and segment.has_face:
+                if segment.cx < 0.45:
+                    side = "right"
+                elif segment.cx > 0.55:
+                    side = "left"
+                else:
+                    side = ""
+                if side:
+                    params = dict(placement.params or {})
+                    params["position"] = (
+                        f"top_{side}"
+                        if placement.template == "callout_box"
+                        else side
+                    )
+                    update["params"] = params
         staged.append(
             placement.model_copy(update=update) if update else placement
         )
@@ -979,8 +995,14 @@ def apply_motion_project(
     edited_duration = float(base.edited_duration_sec)
     if edited_duration <= 0:
         edited_duration = float(transcript.edited_duration_sec)
+    _profile = resolve_job_profile(job)
+    _scene_map = load_scene_map(job)
     parsed, _anchor_warnings = _normalize_placements(
-        parsed, transcript, edited_duration
+        parsed,
+        transcript,
+        edited_duration,
+        profile_theme=_profile.theme,
+        scene_map=_scene_map,
     )
     _planned_starts = [float(p.start_sec) for p in parsed]
     _paired_overlays, _dropped_overlay_idx, _overlay_warnings = (
@@ -1671,11 +1693,28 @@ def apply_motion_project(
                             )
                         presenter_probe = None
                         _seg0 = source_segments[0]
-                        _band_top, _band_bottom = detect_face_band_y(
-                            source_video,
-                            float(_seg0.get("source_start_sec", 0.0)),
-                            float(_seg0.get("source_end_sec", 0.0)),
+                        _scene_seg = _scene_segment_at(
+                            _scene_map, float(placement.start_sec)
                         )
+                        if (
+                            _scene_seg is not None
+                            and _scene_seg.has_face
+                            and _scene_seg.bh > 0
+                        ):
+                            _band_top = float(
+                                _scene_seg.cy - _scene_seg.bh / 2.0
+                            )
+                            _band_bottom = float(
+                                _scene_seg.cy + _scene_seg.bh / 2.0
+                            )
+                        else:
+                            _band_top, _band_bottom = detect_face_band_y(
+                                source_video,
+                                float(
+                                    _seg0.get("source_start_sec", 0.0)
+                                ),
+                                float(_seg0.get("source_end_sec", 0.0)),
+                            )
                         if _band_bottom > _band_top:
                             _band_center = (_band_top + _band_bottom) / 2.0
                             _sign_position = (

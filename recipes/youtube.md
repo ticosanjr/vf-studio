@@ -23,7 +23,11 @@ pasta raiz"*.
    `confirm_verify_clip_ids`/`confirm_keep_clip_ids` também são
    aceitos em merge, unidos aos `add_*`) com `align_scope="all_kept"`
     no plano final (popula o `aligned_words.json` completo para
-    `vf-captions`/`vf-shorts`) →
+    `vf-captions`/`vf-shorts`); passe `channel_profile` 1 vez no
+    analyze/export (herdado via `JobState`) e use `cut_locate_phrase`
+    para trims cirúrgicos sem paginar o JSON gigante →
+    `vf-core scene-map <job_state>` uma única vez após o export
+    (alimenta broll/motion/shorts) →
    export `targets=["kdenlive"]` (grava `stages/<stem>_cut.kdenlive` +
    `<stem>_final.kdenlive`). Guarde o `job_state_path`.
 2. **B-roll (`vf-broll`)**: `broll_health` →
@@ -32,7 +36,9 @@ pasta raiz"*.
    `broll_search_batch` em lote (`shared_cache_dir` persistente +
     `source_mode="auto"`: aprovados de `~/.vf-studio/approved/broll`
     primeiro, completa online só o necessário; guias preservam
-    `query`/`provider`) →
+    `query`/`provider`; confira o `broll_candidates.html` do lote
+    e posicione por frase com `anchor_phrase` + `duration_sec`
+    quando preferir não calcular tempos) →
    busque/aplique pelo menos 1 vídeo e 1 imagem para cada 45 segundos
    (variedade `zoom_in`/`zoom_out`/`pan_left`/`pan_right`/`tilt_up`/
    `diagonal_kb`/`slide_in_right`, cover-crop
@@ -49,7 +55,9 @@ pasta raiz"*.
    `motion_suggest_camera_fx` (só ênfases semânticas reais, desviando
    de B-roll e WebMs) → `motion_apply` direto (pelo menos 3 animações
    HTML distintas, ex.: `kpi_counter`, `line_chart`, `comparison_table`,
-   opcionalmente com `theme="bernardes_ai"`; placements com
+   opcionalmente com `theme="bernardes_ai"` (16 templates, incluindo
+    os técnicos `code_block`, `terminal_command`,
+    `architecture_flow` e `prompt_card`); placements com
    `anchor_text` exato da fala e `enforce_reading_time=True`, sem
    `motion_render_graphic` duplicado separadamente — `local_path` de
    `.webm` pré-renderizado com alfa é reusado sem re-renderizar) sem
@@ -106,6 +114,9 @@ pasta raiz"*.
    sheet de QA visual; depois
    `uv run --project <raiz>/vf-core vf-core youtube-pack <saida>
    --job-state <job_state_path>` (`YOUTUBE_UPLOAD.md`) e
+   `uv run --project <raiz>/vf-core vf-core extract-thumbnails
+   <saida>/<stem>_final.kdenlive <saida> --job-state <job_state_path>`
+   (thumbnails ranqueadas, linkadas no dashboard); depois
    `uv run --project <raiz>/vf-core
    vf-core dashboard <saida> --job-state <job_state_path>` (painel
    `dashboard.html`) e `uv run --project <raiz>/vf-core vf-core

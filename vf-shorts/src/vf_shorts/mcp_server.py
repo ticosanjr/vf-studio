@@ -20,6 +20,7 @@ from vf_core.contracts import (
     read_json_model,
 )
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
+from vf_core.mcp_common import load_job_transcript
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
 from vf_core.transcript import resolve_transcript
@@ -177,6 +178,10 @@ def _load_transcript(
     if not job_state_path and not video_path:
         raise ValueError("missing_short_input")
     if job_state_path:
+        if not transcript_path:
+            loaded = load_job_transcript(job_state_path)
+            if loaded is not None:
+                return loaded
         job_path = Path(job_state_path).expanduser()
         job = read_json_model(job_path, JobState)
         raw = transcript_path or job.edited_transcript_path

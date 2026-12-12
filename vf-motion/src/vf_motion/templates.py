@@ -99,6 +99,32 @@ html, body {
   display: inline-block; margin-right: 8px; }
 .donut-val { font-size: 52px; font-weight: 900; text-anchor: middle; }
 .donut-lab { font-size: 28px; opacity: 0.85; text-anchor: middle; }
+.code-head { display: flex; justify-content: space-between;
+  align-items: center; margin-bottom: 14px; }
+.code-title { font-size: 28px; font-weight: 800; }
+.code-lang { font-size: 26px; color: var(--vf-muted, #94A3B8);
+  font-family: ui-monospace, Consolas, monospace; }
+.code-body { font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 28px; line-height: 1.5; white-space: pre-wrap; }
+.code-line { padding: 2px 10px; border-radius: 8px; }
+.code-line.hl { background: var(--vf-accent, #38BDF8); color: #111111; }
+.code-no { display: inline-block; width: 44px;
+  color: var(--vf-muted, #94A3B8); }
+.term-cmd { font-family: ui-monospace, Consolas, monospace; font-size: 28px;
+  font-weight: 700; margin: 8px 0; }
+.term-mark { color: var(--vf-accent, #38BDF8); margin-right: 12px; }
+.term-out { font-family: ui-monospace, Consolas, monospace; font-size: 28px;
+  opacity: 0.92; margin: 6px 0; white-space: pre-wrap; }
+.term-out.first { color: var(--vf-accent-2, #22D3EE); }
+.flow-label { font-size: 30px; font-weight: 800; }
+.flow-sub { font-size: 26px; opacity: 0.85; }
+.prompt-label { display: inline-block; font-size: 26px; font-weight: 800;
+  letter-spacing: 3px; padding: 7px 14px; border-radius: 8px;
+  background: var(--vf-accent, #38BDF8); color: #111111; }
+.prompt-text { font-size: 36px; font-weight: 700; line-height: 1.3;
+  margin-top: 16px; }
+.prompt-badge { font-size: 26px; color: var(--vf-muted, #94A3B8);
+  margin-top: 12px; }
 """
 
 _COMMON_JS = """
@@ -755,6 +781,232 @@ def _bullet_checklist(
     return body, script
 
 
+def _code_lines(params: dict[str, Any]) -> list[str]:
+    lines = params.get("lines")
+    if isinstance(lines, list) and lines:
+        return [str(line) for line in lines]
+    code = str(params.get("code") or "")
+    return code.splitlines() or []
+
+
+def _code_block(
+    params: dict[str, Any], theme: BrandTheme | None = None
+) -> tuple[str, str]:
+    lines = _code_lines(params)
+    if not lines:
+        raise ValueError("invalid_template_param:code_block:lines")
+    try:
+        highlight = {
+            int(value)
+            for value in (params.get("highlight_lines") or [])
+        }
+    except (TypeError, ValueError):
+        highlight = set()
+    rows = ""
+    for index, line in enumerate(lines):
+        cls = "code-line hl" if (index + 1) in highlight else "code-line"
+        rows += (
+            f'<div class="{cls}" id="cl{index}">'
+            f'<span class="code-no">{index + 1}</span>'
+            + _esc(line)
+            + "</div>"
+        )
+    title = str(params.get("title") or "")
+    language = str(params.get("language") or "")
+    head = ""
+    if title or language:
+        head = (
+            '<div class="code-head">'
+            f'<span class="code-title">{_esc(title)}</span>'
+            f'<span class="code-lang">{_esc(language)}</span>'
+            "</div>"
+        )
+    body = (
+        '<div class="card wide-card" id="codeCard">'
+        + head
+        + f'<div class="code-body">{rows}</div>'
+        + "</div>"
+    )
+    script = (
+        "const N=" + json.dumps(len(lines)) + ";\n"
+        + "window.__vfSetTime = function(t) {"
+        + "for (var i = 0; i < N; i++) {"
+        + "var p = __vfEaseOut((t - i * 0.12) / 0.35);"
+        + "var el = document.getElementById('cl' + i);"
+        + "if (el) { el.style.opacity = String(p); }"
+        + "}"
+        + "var card = document.getElementById('codeCard');"
+        + "if (card) { card.style.opacity = String(__vfEaseOut(t / 0.4)); }"
+        + "};"
+    )
+    return body, script
+
+
+def _output_lines(params: dict[str, Any]) -> list[str]:
+    output = params.get("output")
+    if isinstance(output, list):
+        return [str(line) for line in output][:5]
+    if isinstance(output, str) and output.strip():
+        return output.splitlines()[:5]
+    return []
+
+
+def _terminal_command(
+    params: dict[str, Any], theme: BrandTheme | None = None
+) -> tuple[str, str]:
+    command = str(params.get("command") or "")
+    if not command.strip():
+        raise ValueError("missing_template_param:terminal_command:command")
+    accent = _accent_for(params, theme)
+    lines = _output_lines(params)
+    rows = ""
+    for index, line in enumerate(lines):
+        cls = "term-out first" if index == 0 else "term-out"
+        rows += f'<div class="{cls}" id="to{index}">' + _esc(line) + "</div>"
+    body = (
+        '<div class="card wide-card" id="termCard">'
+        '<div class="term-cmd"><span class="term-mark" '
+        f'style="color:{accent}">$</span>'
+        + _esc(command)
+        + "</div>"
+        + rows
+        + "</div>"
+    )
+    script = (
+        "const N=" + json.dumps(len(lines)) + ";\n"
+        + "window.__vfSetTime = function(t) {"
+        + "for (var i = 0; i < N; i++) {"
+        + "var p = __vfEaseOut((t - 0.3 - i * 0.18) / 0.35);"
+        + "var el = document.getElementById('to' + i);"
+        + "if (el) { el.style.opacity = String(p); }"
+        + "}"
+        + "var card = document.getElementById('termCard');"
+        + "if (card) { card.style.opacity = String(__vfEaseOut(t / 0.4)); }"
+        + "};"
+    )
+    return body, script
+
+
+def _architecture_flow(
+    params: dict[str, Any], theme: BrandTheme | None = None
+) -> tuple[str, str]:
+    nodes = params.get("nodes")
+    if (
+        not isinstance(nodes, list)
+        or not (2 <= len(nodes) <= 5)
+        or any(
+            not isinstance(node, dict) or "label" not in node
+            for node in nodes
+        )
+    ):
+        raise ValueError("invalid_template_param:architecture_flow:nodes")
+    accent = _accent_for(params, theme)
+    width_vb, height_vb = 1200, 300
+    box_w, box_h, gap = 190, 96, 44
+    total = len(nodes) * box_w + (len(nodes) - 1) * gap
+    start_x = max(20.0, (width_vb - total) / 2.0)
+    y = 60.0
+    parts = [
+        f'<svg viewBox="0 0 {width_vb} {height_vb}" width="100%" '
+        f'height="{height_vb}" aria-hidden="true">'
+    ]
+    for index, node in enumerate(nodes):
+        x = start_x + index * (box_w + gap)
+        parts.append(
+            f'<g id="fn{index}">'
+            f'<rect x="{x:.0f}" y="{y:.0f}" width="{box_w}" '
+            f'height="{box_h}" rx="16" fill="rgba(255,255,255,0.10)" '
+            f'stroke="{accent}" stroke-width="3"/>'
+            f'<text x="{x + box_w / 2:.0f}" y="{y + 44:.0f}" '
+            f'text-anchor="middle" class="flow-label" '
+            f'fill="#FFFFFF">{_esc(node.get("label", ""))}</text>'
+        )
+        sub = str(node.get("sub") or node.get("subtitle") or "")
+        if sub:
+            parts.append(
+                f'<text x="{x + box_w / 2:.0f}" y="{y + 76:.0f}" '
+                f'text-anchor="middle" class="flow-sub" '
+                f'fill="#CBD5E1">{_esc(sub)}</text>'
+            )
+        parts.append("</g>")
+        if index + 1 < len(nodes):
+            arrow_x1 = x + box_w
+            arrow_x2 = arrow_x1 + gap
+            mid_y = y + box_h / 2.0
+            parts.append(
+                f'<path id="fa{index}" d="M {arrow_x1:.0f} {mid_y:.0f} '
+                f'L {arrow_x2:.0f} {mid_y:.0f}" stroke="{accent}" '
+                f'stroke-width="4" fill="none" '
+                f'marker-end="url(#arrowHead)"/>'
+            )
+    parts.append(
+        '<defs><marker id="arrowHead" markerWidth="10" '
+        'markerHeight="10" refX="8" refY="3" orient="auto">'
+        f'<path d="M0,0 L8,3 L0,6 Z" fill="{accent}"/></marker></defs>'
+    )
+    parts.append("</svg>")
+    title = str(params.get("title") or "")
+    head = (
+        f'<div class="chart-title">{_esc(title)}</div>' if title else ""
+    )
+    body = (
+        '<div class="card wide-card" id="flowCard">'
+        + head
+        + "".join(parts)
+        + "</div>"
+    )
+    script = (
+        "const N=" + json.dumps(len(nodes)) + ";\n"
+        "window.__vfSetTime = function(t) {"
+        + "for (var i = 0; i < N; i++) {"
+        + "var p = __vfEaseOut((t - i * 0.22) / 0.4);"
+        + "var el = document.getElementById('fn' + i);"
+        + "if (el) { el.style.opacity = String(p); }"
+        + "var ar = document.getElementById('fa' + i);"
+        + "if (ar) { ar.style.opacity = String(p); }"
+        + "}"
+        + "var card = document.getElementById('flowCard');"
+        + "if (card) { card.style.opacity = String(__vfEaseOut(t / 0.4)); }"
+        + "};"
+    )
+    return body, script
+
+
+def _prompt_card(
+    params: dict[str, Any], theme: BrandTheme | None = None
+) -> tuple[str, str]:
+    prompt = str(params.get("prompt") or params.get("text") or "")
+    if not prompt.strip():
+        raise ValueError("missing_template_param:prompt_card:prompt")
+    accent = _accent_for(params, theme)
+    label = str(params.get("label") or "PROMPT")
+    badge = str(params.get("model") or params.get("badge") or "")
+    body = (
+        '<div class="card wide-card" id="promptCard">'
+        '<span class="prompt-label" style="background:' + accent + '">'
+        + _esc(label)
+        + '</span><div class="prompt-text">'
+        + _esc(prompt)
+        + "</div>"
+        + (
+            f'<div class="prompt-badge">{_esc(badge)}</div>'
+            if badge.strip()
+            else ""
+        )
+        + "</div>"
+    )
+    script = (
+        "window.__vfSetTime = function(t) {"
+        "var ease = __vfEaseOut(t / 0.45);"
+        "var pop = 0.94 + 0.06 * ease;"
+        "var el = document.getElementById('promptCard');"
+        "if (el) { el.style.opacity = String(ease);"
+        "el.style.transform = 'scale(' + pop + ')'; }"
+        "};"
+    )
+    return body, script
+
+
 _MIN_READABLE_FLOOR_SEC: dict[str, float] = {
     "lower_third": 4.5,
     "kpi_counter": 4.5,
@@ -766,6 +1018,10 @@ _MIN_READABLE_FLOOR_SEC: dict[str, float] = {
     "line_chart": 6.5,
     "donut_chart": 6.5,
     "bullet_checklist": 6.5,
+    "code_block": 6.5,
+    "terminal_command": 5.5,
+    "architecture_flow": 6.5,
+    "prompt_card": 5.5,
     "comparison_table": 7.5,
     "timeline_steps": 7.5,
 }
@@ -813,6 +1069,10 @@ TEMPLATE_SCREEN_ZONES: dict[str, str] = {
     "timeline_steps": "center",
     "quote_card": "center",
     "kinetic_title": "center",
+    "code_block": "center",
+    "terminal_command": "center",
+    "architecture_flow": "center",
+    "prompt_card": "center",
 }
 
 
@@ -869,6 +1129,14 @@ def render_template(
         body, script = _quote_card(values, brand_theme)
     elif template == "bullet_checklist":
         body, script = _bullet_checklist(values, brand_theme)
+    elif template == "code_block":
+        body, script = _code_block(values, brand_theme)
+    elif template == "terminal_command":
+        body, script = _terminal_command(values, brand_theme)
+    elif template == "architecture_flow":
+        body, script = _architecture_flow(values, brand_theme)
+    elif template == "prompt_card":
+        body, script = _prompt_card(values, brand_theme)
     else:
         raise ValueError("unknown_motion_template")
     return _document(
@@ -885,7 +1153,7 @@ render_template_html = render_template
 
 
 def list_templates() -> list[dict[str, Any]]:
-    """List the 12 templates with required params and examples."""
+    """List the 16 templates with required params and examples."""
     return [
         {
             "name": "kpi_counter",
@@ -1013,6 +1281,44 @@ def list_templates() -> list[dict[str, Any]]:
                 "title": "Checklist",
                 "position": "right",
                 "items": ["Item um", "Item dois"],
+            },
+        },
+        {
+            "name": "code_block",
+            "required": ["lines"],
+            "example_params": {
+                "title": "exemplo.py",
+                "language": "python",
+                "lines": ["print('ola')", "print('mundo')"],
+                "highlight_lines": [1],
+            },
+        },
+        {
+            "name": "terminal_command",
+            "required": ["command"],
+            "example_params": {
+                "command": "uv run pytest -q",
+                "output": ["156 passed"],
+            },
+        },
+        {
+            "name": "architecture_flow",
+            "required": ["nodes"],
+            "example_params": {
+                "title": "Pipeline",
+                "nodes": [
+                    {"label": "Captura"},
+                    {"label": "Transcreve"},
+                    {"label": "Publica"},
+                ],
+            },
+        },
+        {
+            "name": "prompt_card",
+            "required": ["prompt"],
+            "example_params": {
+                "prompt": "Explique o conceito em 3 linhas.",
+                "model": "modelo-x",
             },
         },
     ]

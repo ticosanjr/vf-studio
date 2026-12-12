@@ -25,6 +25,10 @@ MotionTemplateKind = Literal[
     "timeline_steps",
     "quote_card",
     "bullet_checklist",
+    "code_block",
+    "terminal_command",
+    "architecture_flow",
+    "prompt_card",
 ]
 TemplateKind = MotionTemplateKind
 ScreenZone = Literal[
@@ -140,6 +144,38 @@ def _validate_template_params(
             raise ValueError(
                 "invalid_template_param:bullet_checklist:items"
             )
+    elif template == "code_block":
+        lines = params.get("lines")
+        code = params.get("code")
+        has_lines = (
+            isinstance(lines, list)
+            and bool(lines)
+            and all(isinstance(line, str) for line in lines)
+        )
+        has_code = isinstance(code, str) and bool(code.strip())
+        if not (has_lines or has_code):
+            raise ValueError("invalid_template_param:code_block:lines")
+    elif template == "terminal_command":
+        _require_param(params, "command", template)
+    elif template == "architecture_flow":
+        nodes = params.get("nodes")
+        if (
+            not isinstance(nodes, list)
+            or not (2 <= len(nodes) <= 5)
+            or any(
+                not isinstance(node, dict) or "label" not in node
+                for node in nodes
+            )
+        ):
+            raise ValueError(
+                "invalid_template_param:architecture_flow:nodes"
+            )
+    elif template == "prompt_card":
+        if not (
+            str(params.get("prompt") or "").strip()
+            or str(params.get("text") or "").strip()
+        ):
+            raise ValueError("missing_template_param:prompt_card:prompt")
 
 
 class MotionGraphicSpec(BaseModel):
@@ -233,8 +269,8 @@ class MotionPlacement(BaseModel):
         default="", pattern=r"^[a-zA-Z0-9_-]{0,64}$"
     )
     kind: MotionPlacementKind
-    start_sec: float = Field(ge=0.0)
-    end_sec: float = Field(gt=0.0)
+    start_sec: float = Field(default=0.0, ge=0.0)
+    end_sec: float = Field(default=0.0, ge=0.0)
     local_path: str = ""
     anchor_text: str = ""
     enforce_reading_time: bool = True
@@ -267,7 +303,12 @@ class MotionPlacement(BaseModel):
 
     @model_validator(mode="after")
     def _check_placement(self) -> MotionPlacement:
-        if self.end_sec <= self.start_sec:
+        anchor_derived = (
+            not self.end_sec
+            and not self.start_sec
+            and bool(self.anchor_text.strip())
+        )
+        if not anchor_derived and self.end_sec <= self.start_sec:
             raise ValueError("placement_invalid_bounds")
         if self.kind == "graphic":
             is_webm = self.local_path.casefold().endswith(".webm")

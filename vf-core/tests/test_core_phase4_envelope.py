@@ -1699,3 +1699,155 @@ def test_envelope_broll_guide_shows_provider_and_query() -> None:
         [("broll", without_query)], [], profile
     )
     assert "B-roll [pexels]" in [g.comment for g in guides2]
+
+
+def test_timeline_occupancy_windows_and_subtraction(
+    tmp_path: Path,
+) -> None:
+    from vf_core.scene_map import SceneMap, SceneSegment
+    from vf_core.timeline_occupancy import (
+        TimelineOccupancy,
+        load_timeline_occupancy,
+        subtract_windows,
+    )
+
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"source")
+    broll_manifest = _manifest(
+        stage="broll",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="broll1",
+                stage="broll",
+                kind="video",
+                path=str(source),
+                start_sec=2.0,
+                end_sec=6.0,
+                duration_sec=4.0,
+                z_hint=10,
+            )
+        ],
+    )
+    motion_manifest = _manifest(
+        stage="motion",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="motion1",
+                stage="motion",
+                kind="video",
+                path=str(source),
+                start_sec=4.0,
+                end_sec=8.0,
+                duration_sec=4.0,
+                z_hint=20,
+            )
+        ],
+    )
+    scene_map = SceneMap(
+        source_video=str(source),
+        segments=[
+            SceneSegment(
+                start_sec=10.0,
+                end_sec=14.0,
+                is_screen_recording=True,
+            ),
+            SceneSegment(
+                start_sec=14.0,
+                end_sec=18.0,
+                is_screen_recording=False,
+            ),
+        ],
+    )
+    write_json_atomic(
+        tmp_path / "scene_map.json", scene_map
+    )
+    manifests = {
+        "broll": str(
+            _write_manifest(
+                tmp_path, "broll.json", broll_manifest
+            )
+        ),
+        "motion": str(
+            _write_manifest(
+                tmp_path, "motion.json", motion_manifest
+            )
+        ),
+    }
+    job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=None,
+        source_video=source,
+        manifests=manifests,
+    )
+    job = job.model_copy(
+        update={"scene_map_path": str(tmp_path / "scene_map.json")}
+    )
+    write_json_atomic(job_path, job)
+    occupancy = load_timeline_occupancy(job_path)
+    assert isinstance(occupancy, TimelineOccupancy)
+    tracks = {window.track for window in occupancy.windows}
+    assert tracks == {"V2", "V3", "screen_recording"}
+    assert occupancy.is_blocked(3.0, 4.0, tracks=("V2",))
+    assert occupancy.is_blocked(4.5, 5.0, tracks=("V3",))
+    assert occupancy.is_blocked(10.5, 11.0)
+    assert not occupancy.is_blocked(15.0, 16.0)
+    free = occupancy.free_segments(
+        0.0, 8.0, tracks=("V2",), min_duration_sec=1.0
+    )
+    assert free == [(0.0, 2.0), (6.0, 8.0)]
+    assert subtract_windows(
+        [(0.0, 10.0)], [(2.0, 4.0), (6.0, 7.0)]
+    ) == [(0.0, 2.0), (4.0, 6.0), (7.0, 10.0)]
+
+
+def test_scene_map_classify_rules() -> None:
+    from vf_core.scene_map import _classify_segment
+
+    in_corner, is_screen = _classify_segment(
+        cx=0.15, cy=0.2, bw=0.18, has_face=True, edge_density=0.0
+    )
+    assert in_corner is True
+    assert is_screen is True
+    in_corner, is_screen = _classify_segment(
+        cx=0.5, cy=0.4, bw=0.3, has_face=True, edge_density=0.2
+    )
+    assert in_corner is False
+    assert is_screen is False
+    in_corner, is_screen = _classify_segment(
+        cx=0.5, cy=0.5, bw=0.0, has_face=False, edge_density=0.25
+    )
+    assert is_screen is True
+    in_corner, is_screen = _classify_segment(
+        cx=0.5, cy=0.5, bw=0.0, has_face=False, edge_density=0.0
+    )
+    assert is_screen is False
+
+
+def test_build_scene_map_synthetic_video(tmp_path: Path) -> None:
+    from vf_core.scene_map import build_scene_map
+
+    base, _path = _base_timeline(tmp_path)
+    output = tmp_path / "scene_map.json"
+    try:
+        scene_map = build_scene_map(base, output)
+    except CoreMediaError as exc:
+        assert exc.code == "opencv_unavailable"
+        return
+    assert output.is_file()
+    assert len(scene_map.segments) >= 1
+    segment = scene_map.segments[0]
+    assert segment.end_sec > segment.start_sec
+
+
+def test_scene_map_load_none_cases(tmp_path: Path) -> None:
+    from vf_core.scene_map import load_scene_map
+
+    job = JobState(
+        job_id="job-scene",
+        project_dir=str(tmp_path),
+        source_video="/tmp/source.mp4",
+    )
+    assert load_scene_map(job) is None
+    assert load_scene_map(tmp_path / "missing.json") is None

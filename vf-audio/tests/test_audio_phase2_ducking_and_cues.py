@@ -1028,3 +1028,30 @@ def test_cues_bucket_tie_prefers_motion_over_broll() -> None:
     assert len(in_bucket) == 1
     assert in_bucket[0].start_sec == 13.0
     assert in_bucket[0].category == "hit"
+
+
+def test_ducking_keyframes_use_audio_envelope_pauses() -> None:
+    from vf_core.contracts import AudioEnvelope
+
+    bins = [-20.0] * 200 + [-60.0] * 200 + [-20.0] * 200
+    envelope = AudioEnvelope(noise_floor_db=-55.0, rms_db_10ms=bins)
+    with_envelope = build_ducking_keyframes(
+        0.0,
+        6.0,
+        [(0.0, 6.0)],
+        fps_num=30,
+        fps_den=1,
+        audio_envelope=envelope,
+    )
+    by_offset = {
+        int(item["frame_offset"]): float(item["db"])
+        for item in with_envelope
+    }
+    assert any(
+        db == -18.0 and offset >= 75
+        for offset, db in by_offset.items()
+    )
+    without = build_ducking_keyframes(
+        0.0, 6.0, [(0.0, 6.0)], fps_num=30, fps_den=1
+    )
+    assert all(float(item["db"]) == -30.0 for item in without[1:])

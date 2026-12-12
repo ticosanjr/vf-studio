@@ -20,6 +20,7 @@ from vf_core.contracts import (
     JobState,
     ReviewItem,
     StageManifest,
+    load_audio_envelope,
     read_json_model,
     validate_source_url,
     write_json_atomic,
@@ -35,6 +36,7 @@ from vf_core.envelope import (
 )
 from vf_core.ffmpeg import find_ffmpeg, probe_media, run_ffmpeg_safe
 from vf_core.kdenlive import KdenliveProfile
+from vf_core.mcp_common import resolve_job_profile
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.review import build_review_html
 from vf_core.transcript import resolve_transcript
@@ -362,8 +364,8 @@ def apply_audio_project(
     music_tracks: Sequence[MusicPlacement | dict[str, Any]] | None = None,
     crossfade_sec: float = 2.0,
     sfx: Sequence[SfxPlacement | dict[str, Any]] = (),
-    voice_polish: VoicePolishPreset = "clean",
-    ducking_mode: DuckingMode = "tight_adaptive",
+    voice_polish: VoicePolishPreset | None = None,
+    ducking_mode: DuckingMode | None = None,
     normalize_dialogue: bool = True,
     dialogue_target_lufs: float = -16.0,
     dialogue_mode: DialogueNormMode = "auto",
@@ -427,6 +429,12 @@ def apply_audio_project(
             video,
             Path(transcript_path) if transcript_path else None,
         )
+    channel_profile = resolve_job_profile(job)
+    if voice_polish is None:
+        voice_polish = channel_profile.voice_polish
+    if ducking_mode is None:
+        ducking_mode = channel_profile.ducking_mode
+    audio_envelope = load_audio_envelope(job)
     catalog_bases = [output, job_path.parent]
     if original_job_dir is not None:
         catalog_bases.append(original_job_dir)
@@ -631,6 +639,7 @@ def apply_audio_project(
                 duck_gain_db=float(placement.duck_gain_db),
                 ducking_mode=ducking_mode,
                 breath_points_sec=breath_points_sec,
+                audio_envelope=audio_envelope,
             )
             entries.append(
                 AssetEntry(

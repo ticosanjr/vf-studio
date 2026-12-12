@@ -68,6 +68,7 @@ class ShortCreateResult(BaseModel):
     tracking_method: str = ""
     speaker_cx_median: float = Field(default=0.5, ge=0.0, le=1.0)
     qa_sheet_path: str = ""
+    upload_md_path: str = ""
     segment_tracking: list[dict[str, Any]] = Field(
         default_factory=list
     )

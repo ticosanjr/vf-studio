@@ -473,6 +473,7 @@ def test_mcp_tools_templates_render_and_errors(tmp_path: Path) -> None:
                 "motion_apply",
                 "motion_render",
                 "motion_suggest_camera_fx",
+                "motion_locate_phrase",
             }
             templates = await client.call_tool("motion_templates", {})
             unknown = await client.call_tool(
@@ -488,7 +489,7 @@ def test_mcp_tools_templates_render_and_errors(tmp_path: Path) -> None:
 
     templates, unknown, health, _extra = asyncio.run(_run())
     assert templates["ok"] is True
-    assert templates["count"] == 12
+    assert templates["count"] == 16
     assert {item["name"] for item in templates["templates"]} == {
         "kpi_counter",
         "bar_chart",
@@ -502,6 +503,10 @@ def test_mcp_tools_templates_render_and_errors(tmp_path: Path) -> None:
         "timeline_steps",
         "quote_card",
         "bullet_checklist",
+        "code_block",
+        "terminal_command",
+        "architecture_flow",
+        "prompt_card",
     }
     assert unknown["ok"] is False
     assert unknown["error_code"] == "unknown_motion_template"
@@ -595,7 +600,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.9.0"
+    assert health_payload["version"] == "1.10.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -608,7 +613,7 @@ def test_cli_health_templates_subprocess() -> None:
     )
     assert templates.returncode == 0, templates.stderr
     templates_payload = json.loads(templates.stdout)
-    assert templates_payload["count"] == 12
+    assert templates_payload["count"] == 16
 
 
 def test_setup_local_preserves_vf_cut_and_agents(
@@ -681,7 +686,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.9.0" in wrapper
+        assert "v1.10.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -1960,3 +1965,145 @@ def test_apply_graphics_zero_overlap_and_item_fields(
     assert by_id["gfx_b"]["applied_start_sec"] >= (
         by_id["gfx_a"]["applied_start_sec"] + 0.30
     )
+
+
+def _normalize_transcript(video: Path) -> EditedTranscript:
+    words = [
+        EditedWord(
+            word=token,
+            edited_start_sec=2.0 + index,
+            edited_end_sec=3.0 + index,
+            source_start_sec=2.0 + index,
+            source_end_sec=3.0 + index,
+        )
+        for index, token in enumerate(["fala", "simulada", "agora"])
+    ]
+    return EditedTranscript(
+        source_video=str(video.resolve()),
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=6.0,
+        sentences=[
+            EditedSentence(
+                id=0,
+                edited_start_sec=2.0,
+                edited_end_sec=5.0,
+                source_start_sec=2.0,
+                source_end_sec=5.0,
+                text="fala simulada agora",
+                words=words,
+            )
+        ],
+    )
+
+
+def test_normalize_anchor_derives_bounds_and_side(
+    tmp_path: Path,
+) -> None:
+    from vf_core.scene_map import SceneMap, SceneSegment
+
+    from vf_motion.models import MotionPlacement as _MP
+    from vf_motion.pipeline import _normalize_placements
+
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"x")
+    transcript = _normalize_transcript(video)
+    scene_map = SceneMap(
+        source_video=str(video.resolve()),
+        segments=[
+            SceneSegment(
+                start_sec=0.0,
+                end_sec=6.0,
+                cx=0.25,
+                cy=0.4,
+                bw=0.2,
+                bh=0.3,
+                has_face=True,
+            )
+        ],
+    )
+    placement = _MP(
+        kind="graphic",
+        template="bullet_checklist",
+        anchor_text="simulada",
+        params={"title": "Check", "items": ["um"]},
+    )
+    normalized, warnings = _normalize_placements(
+        [placement],
+        transcript,
+        6.0,
+        profile_theme="bernardes_ai",
+        scene_map=scene_map,
+    )
+    assert warnings == []
+    item = normalized[0]
+    assert item.start_sec == 3.0
+    assert item.end_sec > item.start_sec
+    assert item.params["position"] == "right"
+    assert item.theme == "bernardes_ai"
+    explicit = _MP(
+        kind="graphic",
+        start_sec=1.0,
+        end_sec=3.0,
+        template="bullet_checklist",
+        theme="canal_principal",
+        params={
+            "title": "Check",
+            "items": ["um"],
+            "position": "left",
+        },
+    )
+    normalized2, _w2 = _normalize_placements(
+        [explicit],
+        transcript,
+        6.0,
+        profile_theme="bernardes_ai",
+        scene_map=scene_map,
+    )
+    assert normalized2[0].params["position"] == "left"
+    assert normalized2[0].theme == "canal_principal"
+
+
+def test_motion_locate_phrase_impl(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    payload = mcp_server.motion_locate_phrase_impl(
+        str(job_path), "simulada"
+    )
+    assert payload["ok"] is True
+    assert payload["count"] >= 1
+    assert payload["matches"][0]["start_sec"] == pytest.approx(3.0)
+
+
+@pytest.mark.integration
+def test_apply_prompt_card_anchor_e2e(tmp_path: Path) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    output = tmp_path / "motion out"
+    result = apply_motion_project(
+        output_dir=output,
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "prompt_main",
+                "kind": "graphic",
+                "template": "prompt_card",
+                "anchor_text": "simulada",
+                "params": {
+                    "prompt": "Resuma em uma frase.",
+                    "model": "modelo-x",
+                },
+            }
+        ],
+    )
+    assert result.placement_count == 1
+    manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    asset = manifest.assets[0]
+    assert asset.start_sec == pytest.approx(3.0)
+    assert asset.end_sec > asset.start_sec

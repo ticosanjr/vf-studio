@@ -344,6 +344,10 @@ def build_project_dashboard_html(
         path for path in kdenlives if path not in finals
     ]
     qa_sheets = links_for(["qa_contact_sheet.png", "*/qa_contact_sheet.png"])
+    thumb_sheets = links_for(["thumbnails/thumbnails_sheet.png"])
+    qa_sheets = qa_sheets + [
+        path for path in thumb_sheets if path not in qa_sheets
+    ]
     reviews = links_for(["review*.html"])
     shorts_dirs = sorted(
         path
@@ -379,6 +383,14 @@ def build_project_dashboard_html(
                 )
                 label = f'<a href="{href}">{label}</a>'
             suffix = ""
+            upload_md = directory / "SHORTS_UPLOAD.md"
+            if upload_md.is_file():
+                upload_href = html.escape(
+                    _relative_link(output, upload_md), quote=True
+                )
+                suffix = (
+                    f' — <a href="{upload_href}">SHORTS_UPLOAD.md</a>'
+                )
             if sheets:
                 sheet_href = html.escape(
                     _relative_link(output, sheets[0]), quote=True

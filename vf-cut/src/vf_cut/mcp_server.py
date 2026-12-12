@@ -30,9 +30,20 @@ from vf_core.contracts import (
     write_json_atomic,
 )
 from vf_core.envelope import canonical_final_kdenlive_path
+from vf_core.profiles import load_channel_profile
 from vf_core.progress import TaskProgress
+from vf_core.transcript import locate_phrase as _core_locate_phrase
 
-from . import __version__, aligner, nle, planner, recut, render, verify
+from . import (  # noqa: F401
+    __version__,
+    aligner,
+    nle,
+    planner,
+    planner_reports,
+    recut,
+    render,
+    verify,
+)
 from .asr import (
     build_hotwords,
     detect_cuda_available,
@@ -642,6 +653,7 @@ def _analyze_impl(
     vad_threshold: float = 0.30,
     progress_cb: ProgressCallback | None = None,
     sample_only: bool = False,
+    channel_profile: str = "",
 ) -> dict[str, object]:
     video = Path(video_path).resolve()
     if not video.is_file():
@@ -649,6 +661,15 @@ def _analyze_impl(
     work = Path(work_dir).resolve()
     work.mkdir(parents=True, exist_ok=True)
     glossary_terms = [term for term in (glossary or []) if term.strip()]
+    if channel_profile:
+        try:
+            profile = load_channel_profile(channel_profile)
+        except ValueError:
+            profile = None
+        if profile is not None:
+            for term in profile.default_glossary:
+                if term and term not in glossary_terms:
+                    glossary_terms.append(term)
     resolved_prompt = initial_prompt.strip()
     hotwords_used = build_hotwords(glossary_terms, topic)
     prompt_sha256 = hashlib.sha256(
@@ -956,6 +977,8 @@ def _analyze_impl(
             "speech_clip_count": speech_count,
             "non_speech_clip_count": len(clips_out) - speech_count,
             "editorial_counts": editorial_counts,
+            "glossary": glossary_terms,
+            "channel_profile": channel_profile,
         },
     )
 
@@ -1748,12 +1771,16 @@ def _bridge_export_artifacts(
     output: Path,
     plan: CutPlan,
     outputs: Sequence[dict[str, object]],
+    *,
+    channel_profile: str = "",
 ) -> dict[str, str]:
     work_transcript = work / "edited_transcript.json"
     result = {
         "edited_transcript_path": "",
         "base_timeline_path": "",
         "job_state_path": "",
+        "source_transcript_path": "",
+        "audio_envelope_path": "",
     }
     if not work_transcript.is_file():
         return result
@@ -1825,6 +1852,10 @@ def _bridge_export_artifacts(
     )
     write_json_atomic(out_transcript, transcript)
 
+    bus = _bridge_bus_artifacts(
+        work, output, plan, artifact_stem
+    )
+    effective_profile = channel_profile or bus["channel_profile"]
     aligned_words_path = work / "aligned_words.json"
     job = JobState(
         job_id=work.name or "job",
@@ -1833,6 +1864,10 @@ def _bridge_export_artifacts(
         base_video=str(primary_path) if primary_path is not None else "",
         base_timeline_path=str(out_base.resolve()),
         edited_transcript_path=str(out_transcript.resolve()),
+        source_transcript_path=bus["source_transcript_path"],
+        audio_envelope_path=bus["audio_envelope_path"],
+        channel_profile=effective_profile,
+        glossary=bus["glossary"],
         cut_aligned_words_path=(
             str(aligned_words_path.resolve())
             if aligned_words_path.is_file()
@@ -1847,7 +1882,215 @@ def _bridge_export_artifacts(
     result["edited_transcript_path"] = str(out_transcript.resolve())
     result["base_timeline_path"] = str(out_base.resolve())
     result["job_state_path"] = str(job_path.resolve())
+    result["source_transcript_path"] = bus["source_transcript_path"]
+    result["audio_envelope_path"] = bus["audio_envelope_path"]
     return result
+
+
+def _load_work_clips(work: Path) -> list[AtomicClip]:
+    transcript_path = work / "transcript.json"
+    if not transcript_path.is_file():
+        return []
+    try:
+        payload = json.loads(
+            transcript_path.read_text(encoding="utf-8-sig")
+        )
+    except (OSError, ValueError):
+        return []
+    raw_clips = payload.get("clips") if isinstance(payload, dict) else None
+    if not isinstance(raw_clips, list):
+        return []
+    clips: list[AtomicClip] = []
+    for item in raw_clips:
+        if isinstance(item, dict):
+            try:
+                clips.append(AtomicClip.model_validate(item))
+            except Exception:  # noqa: BLE001 - skip malformed clip
+                continue
+    return clips
+
+
+def _bridge_bus_artifacts(
+    work: Path,
+    output: Path,
+    plan: CutPlan,
+    artifact_stem: str,
+) -> dict[str, object]:
+    """Write source transcript + edited audio envelope artifacts."""
+    bus: dict[str, object] = {
+        "source_transcript_path": "",
+        "audio_envelope_path": "",
+        "channel_profile": "",
+        "glossary": [],
+    }
+    manifest_path = work / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(
+                manifest_path.read_text(encoding="utf-8-sig")
+            )
+        except (OSError, ValueError):
+            manifest = {}
+        if isinstance(manifest, dict):
+            if isinstance(manifest.get("channel_profile"), str):
+                bus["channel_profile"] = manifest["channel_profile"]
+            raw_glossary = manifest.get("glossary")
+            if isinstance(raw_glossary, list):
+                bus["glossary"] = [
+                    str(item)
+                    for item in raw_glossary
+                    if isinstance(item, str) and item
+                ]
+    clips = _load_work_clips(work)
+    if clips:
+        source_transcript = planner_reports.build_source_transcript(
+            plan, clips
+        )
+        out_source = (
+            output / f"{artifact_stem}_source_transcript.json"
+        )
+        write_json_atomic(out_source, source_transcript)
+        write_json_atomic(
+            work / "source_transcript.json", source_transcript
+        )
+        bus["source_transcript_path"] = str(out_source.resolve())
+    rms_path = work / "rms_10ms.npy"
+    if rms_path.is_file():
+        try:
+            rms = np.load(rms_path, allow_pickle=False)
+        except Exception:  # noqa: BLE001 - missing/corrupt rms is optional
+            rms = None
+        if rms is not None and len(rms) > 0:
+            envelope = planner_reports.build_edited_audio_envelope(
+                plan, rms
+            )
+            out_envelope = (
+                output / f"{artifact_stem}_audio_envelope.json"
+            )
+            write_json_atomic(out_envelope, envelope)
+            write_json_atomic(
+                work / "edited_audio_envelope.json", envelope
+            )
+            bus["audio_envelope_path"] = str(out_envelope.resolve())
+    return bus
+
+
+def _locate_phrase_impl(
+    work_dir: str,
+    query: str,
+    *,
+    near_sec: float | None = None,
+    max_matches: int = 5,
+) -> dict[str, object]:
+    """Locate a phrase in the pre-cut transcript with clip mapping."""
+    work = Path(work_dir).resolve()
+    clips = _load_work_clips(work)
+    if not clips:
+        return {"ok": True, "matches": [], "count": 0}
+    from vf_core.contracts import (
+        EditedSentence as _Sentence,
+    )
+    from vf_core.contracts import (
+        EditedTranscript as _Transcript,
+    )
+    from vf_core.contracts import (
+        EditedWord as _Word,
+    )
+
+    sentences: list[_Sentence] = []
+    offsets: list[tuple[AtomicClip, int]] = []
+    global_index = 0
+    for clip in sorted(
+        (c for c in clips if c.kind == "speech"),
+        key=lambda item: item.start_sample,
+    ):
+        offsets.append((clip, global_index))
+        words = [
+            _Word(
+                word=word.text,
+                edited_start_sec=word.start_sample / SAMPLE_RATE,
+                edited_end_sec=word.end_sample / SAMPLE_RATE,
+                source_start_sec=word.start_sample / SAMPLE_RATE,
+                source_end_sec=word.end_sample / SAMPLE_RATE,
+                clip_id=str(clip.clip_id),
+            )
+            for word in clip.words
+        ]
+        global_index += len(words)
+        sentences.append(
+            _Sentence(
+                id=len(sentences),
+                clip_id=str(clip.clip_id),
+                edited_start_sec=clip.start_sample / SAMPLE_RATE,
+                edited_end_sec=clip.end_sample / SAMPLE_RATE,
+                source_start_sec=clip.start_sample / SAMPLE_RATE,
+                source_end_sec=clip.end_sample / SAMPLE_RATE,
+                text=clip.text,
+                words=words,
+            )
+        )
+    media_payload: dict[str, object] = {}
+    media_path = work / "media.json"
+    if media_path.is_file():
+        try:
+            loaded = json.loads(
+                media_path.read_text(encoding="utf-8-sig")
+            )
+            if isinstance(loaded, dict):
+                media_payload = loaded
+        except (OSError, ValueError):
+            media_payload = {}
+    transcript = _Transcript(
+        source_video=str(media_payload.get("path") or "source"),
+        fps_num=int(media_payload.get("fps_num") or 30),
+        fps_den=int(media_payload.get("fps_den") or 1),
+        width=int(media_payload.get("width") or 640),
+        height=int(media_payload.get("height") or 360),
+        edited_duration_sec=(
+            sentences[-1].edited_end_sec if sentences else 0.0
+        ),
+        sentences=sentences,
+    )
+    matches = _core_locate_phrase(
+        transcript,
+        query,
+        near_sec=near_sec,
+        max_matches=max_matches,
+    )
+    payload_matches: list[dict[str, object]] = []
+    for match in matches:
+        clip = None
+        base = 0
+        for candidate, candidate_base in offsets:
+            end_index = candidate_base + len(candidate.words)
+            if candidate_base <= match.word_start_index < end_index:
+                clip = candidate
+                base = candidate_base
+                break
+        if clip is None:
+            continue
+        payload_matches.append(
+            {
+                "clip_id": clip.clip_id,
+                "word_start_index": match.word_start_index - base,
+                "word_end_index": match.word_end_index - base,
+                "matched_text": match.matched_text,
+                "source_start_sec": match.source_start_sec,
+                "source_end_sec": match.source_end_sec,
+                "sentence_id": match.sentence_id,
+                "numbered_words": [
+                    f"{index}: {word.text}"
+                    for index, word in enumerate(clip.words)
+                ],
+            }
+        )
+    return {
+        "ok": True,
+        "matches": payload_matches,
+        "count": len(payload_matches),
+    }
+
+
 
 
 def _export_impl(
@@ -1868,6 +2111,7 @@ def _export_impl(
     require_verify: bool = False,
     cleanup_analysis_wav: bool = False,
     progress_cb: ProgressCallback | None = None,
+    channel_profile: str = "",
 ) -> dict[str, object]:
     work = Path(work_dir).resolve()
     plan = _load_plan(work)
@@ -2180,6 +2424,7 @@ def _export_impl(
         output,
         plan,
         outputs,
+        channel_profile=channel_profile,
     )
     kdenlive_output = next(
         (
@@ -2540,6 +2785,7 @@ async def cut_analyze(
     non_speech_min_db: float = -24.0,
     vad_threshold: float = 0.30,
     sample_only: bool = False,
+    channel_profile: str = "",
     ctx: Context | None = None,
 ) -> dict[str, object]:
     """Extract media, detect atomic clips and transcribe only speech."""
@@ -2561,6 +2807,28 @@ async def cut_analyze(
         non_speech_min_db=non_speech_min_db,
         vad_threshold=vad_threshold,
         sample_only=sample_only,
+        channel_profile=channel_profile,
+    )
+
+
+@mcp.tool
+@tool_guard
+def cut_locate_phrase(
+    work_dir: str,
+    query: str,
+    near_sec: float | None = None,
+    max_matches: int = 5,
+) -> dict[str, object]:
+    """Locate a word/phrase in the pre-cut transcript.
+
+    Returns exact ``clip_id``/word indices plus ``numbered_words``
+    so trims can be built without paging the full transcript.
+    """
+    return _locate_phrase_impl(
+        work_dir,
+        query,
+        near_sec=near_sec,
+        max_matches=max_matches,
     )
 
 
@@ -2679,6 +2947,7 @@ async def cut_export(
     auto_suffix_if_locked: bool = True,
     require_verify: bool = True,
     cleanup_analysis_wav: bool = False,
+    channel_profile: str = "",
     ctx: Context | None = None,
 ) -> dict[str, object]:
     """Render MP4s and write/validate Resolve, Premiere, Kdenlive and Recut."""
@@ -2700,6 +2969,7 @@ async def cut_export(
         auto_suffix_if_locked=auto_suffix_if_locked,
         require_verify=require_verify,
         cleanup_analysis_wav=cleanup_analysis_wav,
+        channel_profile=channel_profile,
     )
 
 

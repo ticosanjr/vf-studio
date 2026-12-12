@@ -652,3 +652,112 @@ def test_concurrent_exports_bridge_and_check_html(
     text = result.read_text(encoding="utf-8")
     assert 'id="player"' in text
     assert "timeupdate" in text
+
+
+def test_export_publishes_bus_artifacts(tmp_path: Path, make_mp4) -> None:
+    source = make_mp4("bus_pub.mp4", seconds=1.0)
+    work, plan, _clips = _build_real_work(tmp_path, source)
+    output = tmp_path / "bus_out"
+    payload = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["kdenlive"],
+        False,
+        channel_profile="bernardes_ai",
+    )
+    assert payload["ok"] is True
+    job = read_json_model(
+        Path(str(payload["job_state_path"])), JobState
+    )
+    assert job.channel_profile == "bernardes_ai"
+    assert job.source_transcript_path
+    assert Path(job.source_transcript_path).is_file()
+    assert job.audio_envelope_path
+    assert Path(job.audio_envelope_path).is_file()
+    from vf_core.contracts import AudioEnvelope
+
+    envelope = read_json_model(
+        Path(job.audio_envelope_path), AudioEnvelope
+    )
+    expected_bins = int(round(plan.edited_duration_sec * 100))
+    assert abs(len(envelope.rms_db_10ms) - expected_bins) <= 2
+    source_transcript = read_json_model(
+        Path(job.source_transcript_path), EditedTranscript
+    )
+    assert {s.clip_id for s in source_transcript.sentences} >= {
+        "1",
+        "2",
+    }
+
+
+def test_build_edited_transcript_ctc_and_sanitize(
+    tmp_path: Path,
+) -> None:
+    info = _fake_media(tmp_path)
+    clips = [
+        _word_clip(1, "preco 5 .5 antropic", 0.1, 1.3),
+        _word_clip(2, "frase comum aqui", 1.5, 2.5),
+    ]
+    plan = planner.build_plan(
+        media=info,
+        clips=clips,
+        rms_db_10ms=np.full(400, -20.0, dtype=np.float64),
+    )
+    plan = plan.model_copy(update={"aligned_clip_ids": [1]})
+    edited = planner_reports.build_edited_transcript(
+        plan, clips, glossary=["Anthropic"]
+    )
+    by_clip = {}
+    for sentence in edited.sentences:
+        by_clip.setdefault(sentence.clip_id, []).extend(sentence.words)
+    assert by_clip["1"][0].timing_source == "ctc"
+    assert by_clip["2"][0].timing_source == "whisper"
+    texts1 = [word.word for word in by_clip["1"]]
+    assert "5.5" in texts1
+    assert "Anthropic" in texts1
+
+
+def test_build_source_transcript_preserves_dropped(
+    tmp_path: Path,
+) -> None:
+    info = _fake_media(tmp_path)
+    clips = [
+        _word_clip(1, "fica no corte", 0.1, 0.9),
+        _word_clip(2, "descartado totalmente", 1.1, 2.0),
+    ]
+    plan = planner.build_plan(
+        media=info,
+        clips=clips,
+        rms_db_10ms=np.full(400, -20.0, dtype=np.float64),
+        discard_clip_ids=[2],
+    )
+    source = planner_reports.build_source_transcript(plan, clips)
+    assert {s.clip_id for s in source.sentences} == {"1", "2"}
+    edited = planner_reports.build_edited_transcript(plan, clips)
+    assert {s.clip_id for s in edited.sentences} == {"1"}
+
+
+def test_locate_phrase_impl_maps_clip_and_words(
+    tmp_path: Path,
+) -> None:
+    info = _fake_media(tmp_path)
+    clips = [
+        _word_clip(1, "primeiro assunto", 0.1, 0.45),
+        _word_clip(2, "segundo topico importante", 0.5, 1.1),
+    ]
+    work = tmp_path / "work_locate"
+    _write_work_files(work, info, clips)
+    result = mcp_server._locate_phrase_impl(
+        str(work), "topico importante"
+    )
+    assert result["ok"] is True
+    assert result["count"] == 1
+    match = result["matches"][0]
+    assert match["clip_id"] == 2
+    assert match["word_start_index"] == 1
+    assert match["word_end_index"] == 2
+    assert match["numbered_words"][0].startswith("0: segundo")
+    missing = mcp_server._locate_phrase_impl(
+        str(work), "frase inexistente total"
+    )
+    assert missing == {"ok": True, "matches": [], "count": 0}

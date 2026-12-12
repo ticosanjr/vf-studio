@@ -15,6 +15,7 @@ from .mcp_server import (  # noqa: E402
     motion_apply_impl,
     motion_capture_web_scroll_impl,
     motion_health_impl,
+    motion_locate_phrase_impl,
     motion_render_graphic_impl,
     motion_render_impl,
     motion_suggest_camera_fx_impl,
@@ -47,6 +48,12 @@ def main(argv: list[str] | None = None) -> int:
         help="run a local rembg smoke test (never downloads weights)",
     )
     subparsers.add_parser("templates")
+
+    locate_parser = subparsers.add_parser("locate-phrase")
+    locate_parser.add_argument("job_state")
+    locate_parser.add_argument("query")
+    locate_parser.add_argument("--near-sec", type=float, default=None)
+    locate_parser.add_argument("--max-matches", type=int, default=5)
 
     camera_fx_parser = subparsers.add_parser("suggest-camera-fx")
     camera_fx_parser.add_argument("--job-state", default="")
@@ -141,6 +148,15 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.command == "templates":
         return _print(motion_templates_impl())
+    if args.command == "locate-phrase":
+        return _print(
+            motion_locate_phrase_impl(
+                job_state_path=args.job_state,
+                query=args.query,
+                near_sec=args.near_sec,
+                max_matches=args.max_matches,
+            )
+        )
     if args.command == "render-graphic":
         try:
             params = _read_json(args.params)

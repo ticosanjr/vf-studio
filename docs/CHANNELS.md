@@ -58,3 +58,13 @@ Nome desconhecido levanta `ValueError("unknown_channel_profile")`.
 Os JSONs são espelhos dos presets embutidos em
 `vf_core.profiles` (paridade verificada por teste) e podem ser
 copiados para `channel_profile.json` na pasta do projeto.
+
+## Herança via `JobState` (barramento)
+
+Passe `channel_profile` uma única vez (`cut_analyze`/`cut_export`);
+ele é gravado em `JobState.channel_profile` e herdado pelos MCPs
+seguintes sem repetição: `vf-broll` (durações de slot e
+`local_broll_dir`), `vf-audio` (`voice_polish`/`ducking_mode`),
+`vf-motion` (tema), `vf-captions` (preset/tema quando vazios) e
+`vf-shorts` (`speaker_x_hint`). Valor explícito na chamada sempre
+vence o perfil; job antigo sem o campo mantém os defaults.

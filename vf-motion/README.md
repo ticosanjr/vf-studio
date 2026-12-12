@@ -1,4 +1,4 @@
-# vf-motion v1.9.0
+# vf-motion v1.10.0
 
 Gráficos Web Animation com alfa real, perspectiva 2.5D e Texto Atrás do
 Apresentador, compilados cumulativamente no `.kdenlive` em modo
@@ -38,7 +38,7 @@ vf-motion render ./motion/projeto_motion.kdenlive ./motion/preview.mp4 --mode pr
 ## MCP (5 tools)
 
 - `motion_health` — FFmpeg, melt, NVENC, browser, Playwright e matte.
-- `motion_templates` — os 12 templates com parâmetros e exemplos.
+- `motion_templates` — os 16 templates com parâmetros e exemplos.
 - `motion_render_graphic` — gera um WebM VP9 transparente isolado.
 - `motion_apply` — gráficos V3, 2.5D e texto atrás (V3+V4) no envelope,
   com cache de WebMs por hash de conteúdo (re-render só quando
@@ -59,9 +59,10 @@ vf-motion render ./motion/projeto_motion.kdenlive ./motion/preview.mp4 --mode pr
 
 ## Efeitos
 
-- Gráficos (12 templates: os 6 clássicos + `line_chart`, `donut_chart`,
+- Gráficos (16 templates: os 6 clássicos + `line_chart`, `donut_chart`,
   `comparison_table`, `timeline_steps`, `quote_card`,
-  `bullet_checklist`): WebM VP9 `yuva420p` com alfa real, renderizado
+  `bullet_checklist`, `code_block`, `terminal_command`,
+  `architecture_flow`, `prompt_card`): WebM VP9 `yuva420p` com alfa real, renderizado
   frame a frame pelo relógio determinístico `__vfSetTime`, com tema de
   marca (`theme`/`theme_path` de `BrandTheme`) e sessão de browser
   reutilizada em applies com vários gráficos.

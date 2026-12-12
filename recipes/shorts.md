@@ -12,7 +12,9 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
    `vf-cut`) para obter `job_state_path`, `BaseTimeline` e
    `EditedTranscript`. No plano final do vídeo longo, use
    `align_scope="all_kept"` para o `aligned_words.json` propagado
-   aos Shorts cobrir todos os clipes mantidos.
+   aos Shorts cobrir todos os clipes mantidos. Com
+   `scene_map.json` no job (de `vf-core scene-map`), o tracking
+   reutiliza as medições de rosto/tela sem re-rodar OpenCV.
 2. `shorts_health` → `shorts_suggest_hooks(max_hooks=5)` e escolha
    **3 ganchos distintos** (se o vídeo for curto demais para 3 janelas sem
    sobreposição, avise explicitamente e gere quantas couberem).
@@ -49,7 +51,8 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
 
 ## Entrega
 
-Mostre os 3 caminhos `.kdenlive` (`short_01`, `short_02`, `short_03`)
+Mostre os 3 caminhos `.kdenlive` (`short_01`, `short_02`, `short_03`),
+seus `SHORTS_UPLOAD.md` (título/descrição/hashtags prontos)
 e os `qa_contact_sheet.png` de cada um,
 layout e janela de cada um, e só então pergunte se quer render opt-in via
 `shorts_render`. Nenhum `.mp4` é gerado automaticamente.

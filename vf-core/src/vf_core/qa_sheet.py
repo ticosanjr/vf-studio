@@ -15,9 +15,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, UnidentifiedImageError
 
-from .ffmpeg import CoreMediaError, find_ffmpeg, run_ffmpeg_safe
+from .ffmpeg import (
+    CoreMediaError,
+    find_ffmpeg,
+    probe_media,
+    run_ffmpeg_safe,
+)
 from .kdenlive import validate_kdenlive_file
 from .melt import _run_melt, find_melt
 
@@ -680,3 +685,364 @@ def _write_qa_report(
     report_path = output_dir / "qa_report.html"
     report_path.write_text(document, encoding="utf-8")
     return report_path
+
+
+def _laplacian_variance(gray: Any) -> float:
+    """Sharpness score without OpenCV (pure numpy Laplacian)."""
+    import numpy as _np
+
+    arr = _np.asarray(gray, dtype=_np.float64)
+    if arr.size < 9:
+        return 0.0
+    lap = (
+        -4.0 * arr[1:-1, 1:-1]
+        + arr[:-2, 1:-1]
+        + arr[2:, 1:-1]
+        + arr[1:-1, :-2]
+        + arr[1:-1, 2:]
+    )
+    return float(lap.var())
+
+
+def _thumbnail_score(image: Image.Image) -> float:
+    import numpy as _np
+
+    gray = image.convert("L")
+    sharpness = _laplacian_variance(_np.asarray(gray))
+    mean = float(_np.asarray(gray, dtype=_np.float64).mean())
+    # Balanced exposure: full credit inside [40, 215], linear decay.
+    if 40.0 <= mean <= 215.0:
+        exposure = 1.0
+    elif mean < 40.0:
+        exposure = max(0.0, mean / 40.0)
+    else:
+        exposure = max(0.0, (255.0 - mean) / 40.0)
+    score = float(_np.log1p(sharpness)) * (0.35 + 0.65 * exposure)
+    try:
+        import cv2 as _cv2  # noqa: PLC0415 - optional accel
+
+        cascade = _cv2.CascadeClassifier(
+            str(
+                Path(_cv2.data.haarcascades)
+                / "haarcascade_frontalface_default.xml"
+            )
+        )
+        faces = cascade.detectMultiScale(
+            _np.asarray(gray), scaleFactor=1.1, minNeighbors=5
+        )
+        if len(faces):
+            score += 2.0
+    except Exception:  # noqa: BLE001 - face term is optional
+        pass
+    return float(score)
+
+
+def _grab_frame_png(
+    source: Path,
+    at_sec: float,
+    dest_png: Path,
+    *,
+    timeout_sec: float = 60.0,
+) -> bool:
+    ffmpeg = find_ffmpeg()
+    try:
+        run_ffmpeg_safe(
+            [
+                ffmpeg,
+                "-y",
+                "-ss",
+                f"{max(0.0, float(at_sec)):.6f}",
+                "-i",
+                str(source),
+                "-frames:v",
+                "1",
+                str(dest_png),
+            ],
+            timeout=float(timeout_sec),
+            stage="vf_core_thumbnail_frame",
+        )
+    except CoreMediaError:
+        return False
+    return dest_png.is_file() and dest_png.stat().st_size > 0
+
+
+def _cover_1920x1080(image: Image.Image) -> Image.Image:
+    target_ratio = 16.0 / 9.0
+    width, height = image.size
+    ratio = width / max(1, height)
+    if ratio > target_ratio:
+        new_width = int(height * target_ratio)
+        left = (width - new_width) // 2
+        cropped = image.crop(
+            (left, 0, left + new_width, height)
+        )
+    else:
+        new_height = int(width / target_ratio)
+        top = (height - new_height) // 2
+        cropped = image.crop((0, top, width, top + new_height))
+    return cropped.resize(
+        (1920, 1080), Image.LANCZOS
+    )
+
+
+def extract_thumbnail_candidates(
+    video_or_kdenlive_path: Path,
+    output_dir: Path,
+    *,
+    job_state_path: Path | None = None,
+    count: int = 5,
+) -> dict[str, Any]:
+    """Extract scored 1920x1080 thumbnail candidates from a video.
+
+    Samples candidate frames (skipping B-roll/motion/screen windows
+    from the job bus when available), scores sharpness + balanced
+    exposure (+ frontal face when OpenCV exists), and writes the
+    top ``count`` PNGs plus a contact sheet. Never writes MP4.
+    """
+    source = Path(video_or_kdenlive_path).expanduser().resolve()
+    output = Path(output_dir).expanduser()
+    if not source.is_file():
+        return {
+            "ok": False,
+            "error_code": "thumbnail_source_not_found",
+            "thumbnails": [],
+            "sheet_path": "",
+        }
+    if source.suffix.casefold() == ".kdenlive":
+        return _extract_thumbnails_from_project(
+            source, output, count=int(count)
+        )
+    count = max(1, int(count))
+    try:
+        probe = probe_media(source)
+    except CoreMediaError as exc:
+        return {
+            "ok": False,
+            "error_code": exc.code,
+            "thumbnails": [],
+            "sheet_path": "",
+        }
+    duration = float(probe.duration_sec)
+    if duration <= 0:
+        return {
+            "ok": False,
+            "error_code": "thumbnail_no_frames",
+            "thumbnails": [],
+            "sheet_path": "",
+        }
+    blocked: list[tuple[float, float]] = []
+    if job_state_path is not None:
+        try:
+            from .timeline_occupancy import load_timeline_occupancy
+
+            occupancy = load_timeline_occupancy(
+                Path(job_state_path).expanduser()
+            )
+            blocked = occupancy.intervals(
+                tracks=("V2", "V3", "screen_recording")  # type: ignore[arg-type]
+            )
+        except Exception:  # noqa: BLE001 - blocking is best-effort
+            blocked = []
+    sample_total = min(count * 4, max(count, int(duration)))
+    if duration < 2.0:
+        sample_total = count
+    stamps: list[float] = []
+    for index in range(sample_total):
+        at = duration * (index + 0.5) / sample_total
+        if any(start <= at < end for start, end in blocked):
+            continue
+        stamps.append(round(float(at), 3))
+    if not stamps:
+        stamps = [
+            round(duration * (i + 0.5) / sample_total, 3)
+            for i in range(sample_total)
+        ]
+    thumbs_dir = output / "thumbnails"
+    thumbs_dir.mkdir(parents=True, exist_ok=True)
+    scored: list[tuple[float, float, Path]] = []
+    with tempfile.TemporaryDirectory(
+        prefix="vf_core_thumbs_"
+    ) as raw:
+        raw_dir = Path(raw)
+        for index, at in enumerate(stamps):
+            probe_png = raw_dir / f"cand{index:03d}.png"
+            if not _grab_frame_png(source, at, probe_png):
+                continue
+            try:
+                with Image.open(probe_png) as image:
+                    score = _thumbnail_score(image)
+            except (OSError, UnidentifiedImageError):
+                continue
+            scored.append((score, at, probe_png))
+        if not scored:
+            return {
+                "ok": False,
+                "error_code": "thumbnail_no_frames",
+                "thumbnails": [],
+                "sheet_path": "",
+            }
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        winners: list[tuple[float, Path]] = []
+        for _score, at, probe_png in scored:
+            if any(abs(at - chosen_at) < 1.0 for chosen_at, _ in winners):
+                continue
+            winners.append((at, probe_png))
+            if len(winners) >= count:
+                break
+        winners.sort(key=lambda item: item[0])
+        written: list[Path] = []
+        for position, (_at, probe_png) in enumerate(winners, start=1):
+            dest = thumbs_dir / f"thumb_{position:02d}.png"
+            try:
+                with Image.open(probe_png) as image:
+                    converted = _cover_1920x1080(
+                        image.convert("RGB")
+                    )
+                    converted.save(dest, format="PNG")
+            except (OSError, UnidentifiedImageError):
+                continue
+            written.append(dest)
+    if not written:
+        return {
+            "ok": False,
+            "error_code": "thumbnail_no_frames",
+            "thumbnails": [],
+            "sheet_path": "",
+        }
+    sheet = _write_thumbnail_sheet(written, thumbs_dir)
+    return {
+        "ok": True,
+        "thumbnails": [str(path.resolve()) for path in written],
+        "sheet_path": str(sheet.resolve()),
+    }
+
+
+def _write_thumbnail_sheet(
+    thumbs: list[Path],
+    thumbs_dir: Path,
+) -> Path:
+    cols = 2
+    cell_w, cell_h = 480, 270
+    rows = math.ceil(len(thumbs) / cols)
+    sheet = Image.new(
+        "RGB", (cols * cell_w, rows * cell_h), (15, 23, 42)
+    )
+    for index, thumb in enumerate(thumbs):
+        try:
+            with Image.open(thumb) as image:
+                resized = image.convert("RGB").resize(
+                    (cell_w, cell_h), Image.LANCZOS
+                )
+        except (OSError, UnidentifiedImageError):
+            continue
+        x = (index % cols) * cell_w
+        y = (index // cols) * cell_h
+        sheet.paste(resized, (x, y))
+    dest = thumbs_dir / "thumbnails_sheet.png"
+    sheet.save(dest, format="PNG")
+    return dest
+
+
+def _extract_thumbnails_from_project(
+    project: Path,
+    output: Path,
+    *,
+    count: int,
+) -> dict[str, Any]:
+    """Kdenlive variant: grab melt frames, then score like video."""
+    melt = find_melt()
+    if melt is None:
+        return {
+            "ok": False,
+            "error_code": "melt_not_found",
+            "thumbnails": [],
+            "sheet_path": "",
+        }
+    try:
+        _root, fps_num, fps_den, total_frames = _parse_project_timing(
+            project
+        )
+    except CoreMediaError as exc:
+        return {
+            "ok": False,
+            "error_code": exc.code,
+            "thumbnails": [],
+            "sheet_path": "",
+        }
+    fps = fps_num / fps_den if fps_den else 30.0
+    frames = _sample_frame_indices(
+        total_frames, max(1, count * 4)
+    )
+    if not frames:
+        return {
+            "ok": False,
+            "error_code": "thumbnail_no_frames",
+            "thumbnails": [],
+            "sheet_path": "",
+        }
+    thumbs_dir = output / "thumbnails"
+    thumbs_dir.mkdir(parents=True, exist_ok=True)
+    scored: list[tuple[float, int, Path]] = []
+    with tempfile.TemporaryDirectory(
+        prefix="vf_core_thumbs_proj_"
+    ) as raw:
+        raw_dir = Path(raw)
+        for index, frame in enumerate(frames):
+            probe_png = raw_dir / f"cand{index:03d}.png"
+            ok = _extract_frame_png(
+                melt, project, int(frame), probe_png, timeout_sec=60.0
+            )
+            if not ok:
+                ok = _fallback_frame_via_mkv(
+                    melt,
+                    project,
+                    int(frame),
+                    probe_png,
+                    timeout_sec=60.0,
+                    fps=fps,
+                )
+            if not ok:
+                continue
+            try:
+                with Image.open(probe_png) as image:
+                    score = _thumbnail_score(image)
+            except (OSError, UnidentifiedImageError):
+                continue
+            scored.append((score, int(frame), probe_png))
+        if not scored:
+            return {
+                "ok": False,
+                "error_code": "thumbnail_no_frames",
+                "thumbnails": [],
+                "sheet_path": "",
+            }
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        picked = scored[: max(1, int(count))]
+        picked.sort(key=lambda item: item[1])
+        written: list[Path] = []
+        for position, (_score, _frame, probe_png) in enumerate(
+            picked, start=1
+        ):
+            dest = thumbs_dir / f"thumb_{position:02d}.png"
+            try:
+                with Image.open(probe_png) as image:
+                    converted = _cover_1920x1080(
+                        image.convert("RGB")
+                    )
+                    converted.save(dest, format="PNG")
+            except (OSError, UnidentifiedImageError):
+                continue
+            written.append(dest)
+    if not written:
+        return {
+            "ok": False,
+            "error_code": "thumbnail_no_frames",
+            "thumbnails": [],
+            "sheet_path": "",
+        }
+    sheet = _write_thumbnail_sheet(written, thumbs_dir)
+    return {
+        "ok": True,
+        "thumbnails": [str(path.resolve()) for path in written],
+        "sheet_path": str(sheet.resolve()),
+    }

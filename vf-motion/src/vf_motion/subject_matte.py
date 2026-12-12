@@ -80,12 +80,9 @@ def _default_segment_fn(
             timeout=float(init_timeout_sec)
         )
     except TimeoutError as exc:
-        executor.shutdown(wait=False, cancel_futures=True)
         raise TimeoutError("matte_timeout") from exc
-    except BaseException:
+    finally:
         executor.shutdown(wait=False, cancel_futures=True)
-        raise
-    executor.shutdown(wait=False)
 
     def segment(frame_rgb: np.ndarray) -> np.ndarray:
         import rembg
@@ -385,14 +382,13 @@ def matte_health_check(
     try:
         alpha = executor.submit(_smoke).result(timeout=float(timeout_sec))
     except TimeoutError:
-        executor.shutdown(wait=False, cancel_futures=True)
         payload["smoke_error"] = "matte_timeout"
         return payload
     except Exception as exc:  # noqa: BLE001 - reported, not raised
-        executor.shutdown(wait=False, cancel_futures=True)
         payload["smoke_error"] = f"{type(exc).__name__}: {exc}"
         return payload
-    executor.shutdown(wait=False)
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
     payload["smoke_tested"] = True
     payload["ok"] = bool(alpha.size > 0)
     return payload

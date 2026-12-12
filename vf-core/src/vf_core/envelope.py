@@ -30,6 +30,7 @@ from .kdenlive import (
     KdenliveVolumeKeyframe,
     compile_kdenlive_project,
 )
+from .timeline_occupancy import subtract_windows
 
 
 class BaseTimeline(BaseModel):
@@ -1004,22 +1005,10 @@ def compile_envelope_kdenlive(
             if _video_z_band(_entry.z_hint) != "V2":
                 _filtered.append((_stage_name, _entry))
                 continue
-            _segments: list[tuple[float, float]] = [
-                (float(_entry.start_sec), float(_entry.end_sec))
-            ]
-            for _ws, _we in _v3_windows:
-                _remaining: list[tuple[float, float]] = []
-                for _seg_s, _seg_e in _segments:
-                    if _we <= _seg_s or _ws >= _seg_e:
-                        _remaining.append((_seg_s, _seg_e))
-                        continue
-                    if _ws > _seg_s:
-                        _remaining.append((_seg_s, min(_ws, _seg_e)))
-                    if _we < _seg_e:
-                        _remaining.append((max(_we, _seg_s), _seg_e))
-                _segments = _remaining
-                if not _segments:
-                    break
+            _segments = subtract_windows(
+                [(float(_entry.start_sec), float(_entry.end_sec))],
+                _v3_windows,
+            )
             if not any(
                 _entry.start_sec < _we and _entry.end_sec > _ws
                 for _ws, _we in _v3_windows

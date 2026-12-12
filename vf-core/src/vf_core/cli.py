@@ -11,16 +11,18 @@ from pathlib import Path
 
 from . import __version__
 from .browser import find_windows_browser
+from .contracts import JobState, read_json_model
 from .env import configure_clean_cli
 from .ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from .fonts import prepare_isolated_fonts_dir
 from .melt import find_melt, render_kdenlive_mp4
 from .nvenc import probe_nvenc
 from .profiles import list_channel_profiles
-from .qa_sheet import generate_qa_contact_sheet
+from .qa_sheet import extract_thumbnail_candidates, generate_qa_contact_sheet
 from .review import build_transcript_check_html
+from .scene_map import build_scene_map
 from .themes import list_brand_themes
-from .transcript import resolve_transcript
+from .transcript import locate_phrase, resolve_transcript
 from .validator import validate_final_project
 from .workspace import (
     build_project_dashboard_html,
@@ -293,6 +295,102 @@ def _profiles(args: argparse.Namespace) -> int:
     return 0
 
 
+def _locate_phrase(args: argparse.Namespace) -> int:
+    try:
+        matches = locate_phrase(
+            Path(args.source),
+            str(args.query),
+            near_sec=(
+                float(args.near_sec) if args.near_sec is not None else None
+            ),
+            max_matches=int(args.max_matches),
+        )
+        payload = {
+            "ok": True,
+            "count": len(matches),
+            "matches": [m.model_dump(mode="json") for m in matches],
+        }
+    except Exception as exc:  # noqa: BLE001 - CLI reports, never raises
+        payload = {
+            "ok": False,
+            "error_code": _error_code(exc),
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _scene_map(args: argparse.Namespace) -> int:
+    try:
+        from .envelope import _load_base_timeline
+
+        job_path = Path(args.job_state)
+        job = read_json_model(job_path, JobState)
+        base = _load_base_timeline(job, job_path)
+        if args.output:
+            output = Path(args.output)
+        elif job.scene_map_path:
+            raw = Path(job.scene_map_path).expanduser()
+            output = (
+                raw
+                if raw.is_absolute()
+                else job_path.parent / raw
+            )
+        else:
+            output = job_path.parent / "scene_map.json"
+        scene_map = build_scene_map(base, output)
+        payload = {
+            "ok": True,
+            "scene_map_path": str(output.resolve()),
+            "segment_count": len(scene_map.segments),
+            "screen_recording_count": sum(
+                1 for seg in scene_map.segments if seg.is_screen_recording
+            ),
+        }
+    except CoreMediaError as exc:
+        payload = {
+            "ok": False,
+            "error_code": exc.code,
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
+    except Exception as exc:  # noqa: BLE001 - CLI reports, never raises
+        payload = {
+            "ok": False,
+            "error_code": _error_code(exc),
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _extract_thumbnails(args: argparse.Namespace) -> int:
+    try:
+        payload = extract_thumbnail_candidates(
+            Path(args.source),
+            Path(args.output_dir),
+            job_state_path=(
+                Path(args.job_state) if args.job_state else None
+            ),
+            count=int(args.count),
+        )
+    except Exception as exc:  # noqa: BLE001 - CLI reports, never raises
+        payload = {
+            "ok": False,
+            "error_code": _error_code(exc),
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if payload.get("ok") is True else 1
+
+
 def _youtube_pack(args: argparse.Namespace) -> int:
     try:
         path = build_youtube_upload_md(
@@ -359,6 +457,22 @@ def main(argv: list[str] | None = None) -> int:
     clean_parser.add_argument("output_dir")
     clean_parser.add_argument("--dry-run", action="store_true")
 
+    locate_parser = subparsers.add_parser("locate-phrase")
+    locate_parser.add_argument("source")
+    locate_parser.add_argument("query")
+    locate_parser.add_argument("--near-sec", type=float, default=None)
+    locate_parser.add_argument("--max-matches", type=int, default=5)
+
+    scene_map_parser = subparsers.add_parser("scene-map")
+    scene_map_parser.add_argument("job_state")
+    scene_map_parser.add_argument("--output", default=None)
+
+    thumbs_parser = subparsers.add_parser("extract-thumbnails")
+    thumbs_parser.add_argument("source")
+    thumbs_parser.add_argument("output_dir")
+    thumbs_parser.add_argument("--job-state", default=None)
+    thumbs_parser.add_argument("--count", type=int, default=5)
+
     qa_parser = subparsers.add_parser("qa-sheet")
     qa_parser.add_argument("kdenlive")
     qa_parser.add_argument("--output-dir", required=True)
@@ -391,6 +505,12 @@ def main(argv: list[str] | None = None) -> int:
         return _clean_cache(args)
     if args.command == "qa-sheet":
         return _qa_sheet(args)
+    if args.command == "extract-thumbnails":
+        return _extract_thumbnails(args)
+    if args.command == "locate-phrase":
+        return _locate_phrase(args)
+    if args.command == "scene-map":
+        return _scene_map(args)
     return 2
 
 

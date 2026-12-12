@@ -40,10 +40,12 @@ from vf_core.ffmpeg import (
     run_ffmpeg_safe,
 )
 from vf_core.kdenlive import KdenliveProfile
+from vf_core.mcp_common import resolve_job_profile
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.progress import TaskProgress
 from vf_core.review import build_review_html
-from vf_core.transcript import resolve_transcript
+from vf_core.scene_map import load_scene_map
+from vf_core.transcript import locate_phrase, resolve_transcript
 from vf_core.validator import validate_final_project
 from vf_core.workspace import build_project_dashboard_html
 
@@ -592,6 +594,12 @@ def _asset_from_placement(
         "query": placement.query,
         "provider": placement.provider,
     }
+    if placement.anchor_phrase:
+        meta["anchor_phrase"] = placement.anchor_phrase
+        meta["anchor_resolved_sec"] = round(
+            float(placement.anchor_word_sec or placement.start_sec),
+            6,
+        )
     bg_entry: AssetEntry | None = None
     if placement.kind == "image":
         if fit_mode == "blur_bg":
@@ -1165,6 +1173,56 @@ def _resolve_v2_overlaps(
         warnings,
     )
 
+def _resolve_anchor_phrases(
+    placements: list[BrollPlacement],
+    transcript: EditedTranscript,
+) -> list[BrollPlacement]:
+    """Resolve ``anchor_phrase`` placements via ``locate_phrase``."""
+    resolved: list[BrollPlacement] = []
+    for placement in placements:
+        if not placement.anchor_phrase:
+            resolved.append(placement)
+            continue
+        matches = locate_phrase(
+            transcript,
+            placement.anchor_phrase,
+            near_sec=placement.start_sec or None,
+            window_sec=30.0,
+        )
+        explicit_ok = placement.end_sec > placement.start_sec > 0
+        if not matches:
+            if not explicit_ok:
+                raise ValueError("broll_anchor_phrase_not_found")
+            resolved.append(placement)
+            continue
+        match = matches[0]
+        sentence = next(
+            (
+                item
+                for item in transcript.sentences
+                if item.id == match.sentence_id
+            ),
+            None,
+        )
+        floor = (
+            float(sentence.edited_start_sec)
+            if sentence is not None
+            else float(match.start_sec)
+        )
+        start = max(floor, float(match.start_sec) - 0.15)
+        duration = float(placement.duration_sec or 3.2)
+        update: dict[str, Any] = {
+            "start_sec": round(start, 6),
+            "end_sec": round(start + duration, 6),
+            "anchor_word_sec": float(match.start_sec),
+            "covered_text": match.matched_text or placement.covered_text,
+        }
+        if not placement.anchor_word and match.matched_text:
+            update["anchor_word"] = match.matched_text.split()[0]
+        resolved.append(placement.model_copy(update=update))
+    return resolved
+
+
 def apply_broll_project(
     *,
     output_dir: Path,
@@ -1178,6 +1236,7 @@ def apply_broll_project(
     default_fit_mode: str = "auto",
     background_image_path: str = "",
     allow_duplicates: bool = False,
+    avoid_screen_recording: bool = True,
 ) -> BrollApplyResult:
     """Compile B-roll placements into a cumulative Kdenlive project."""
     configure_clean_cli()
@@ -1201,9 +1260,6 @@ def apply_broll_project(
         if not candidate_local.is_file():
             raise FileNotFoundError("broll_asset_missing")
     output.mkdir(parents=True, exist_ok=True)
-    if overrides_path is not None:
-        parsed = _apply_review_overrides(parsed, Path(overrides_path))
-    parsed, _overlap_warnings = _resolve_v2_overlaps(parsed)
     transcript: EditedTranscript | None
     if job_state_path is not None:
         job_path = _prepare_job_copy(Path(job_state_path), output)
@@ -1220,6 +1276,26 @@ def apply_broll_project(
             video,
             Path(transcript_path) if transcript_path else None,
         )
+    channel_profile = resolve_job_profile(job)
+    if transcript is not None:
+        parsed = _resolve_anchor_phrases(parsed, transcript)
+    if overrides_path is not None:
+        parsed = _apply_review_overrides(parsed, Path(overrides_path))
+    parsed, _overlap_warnings = _resolve_v2_overlaps(parsed)
+    if avoid_screen_recording:
+        scene_map = load_scene_map(job)
+        if scene_map is not None:
+            for segment in scene_map.segments:
+                if not segment.is_screen_recording:
+                    continue
+                for placement in parsed:
+                    if (
+                        placement.start_sec < segment.end_sec
+                        and placement.end_sec > segment.start_sec
+                    ):
+                        _overlap_warnings.append(
+                            "broll_over_screen_recording"
+                        )
     base = _load_base_timeline(job, job_path)
     profile = base.profile
     catalog = _load_broll_catalogs(output, job_path)
@@ -1242,6 +1318,13 @@ def apply_broll_project(
         local = Path(placement.local_path).expanduser()
         if not local.is_absolute():
             local = output / local
+        if not local.is_file() and channel_profile.local_broll_dir:
+            fallback = (
+                Path(channel_profile.local_broll_dir).expanduser()
+                / local.name
+            )
+            if fallback.is_file():
+                local = fallback
         if not local.is_file():
             raise FileNotFoundError("broll_asset_missing")
         resolved.append((placement, local.resolve()))

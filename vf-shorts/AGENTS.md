@@ -1,4 +1,4 @@
-# vf-shorts v1.7.0 — Shorts 9:16 Kdenlive-first
+# vf-shorts v1.8.0 — Shorts 9:16 Kdenlive-first
 
 Você opera o `vf-shorts` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -34,6 +34,8 @@ Short (`start_sec`/`end_sec`) ou gancho sugerido, layout (`full_face`,
      `compute_safe_face_crop` (100% da caixa facial dentro do crop);
    - `aligned_words.json` do `vf-cut` é fatiado para a pasta do Short e
      apontado em `JobState.cut_aligned_words_path` (reuso CTC nas legendas);
+   - `scene_map.json` do job é reutilizado no tracking (sem re-rodar
+     OpenCV) e cada Short ganha `SHORTS_UPLOAD.md` pronto para publicar;
    - `subtitle_ass_path` opcional embute o `.ass` 9:16 no envelope.
 4. Confira `kdenlive_path`, `job_state_path`, layout, janela e
    `face_points` no retorno.

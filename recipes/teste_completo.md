@@ -51,10 +51,22 @@ plano final, alinhando todos os clipes mantidos e populando o
 `add_*` falha fechado) → `cut_export(targets=["kdenlive"],
 output_dir="teste_completo_out")` (grava o cumulativo em
 `stages/<stem>_cut.kdenlive` e `<stem>_final.kdenlive`).
+Passe `channel_profile` uma única vez no `cut_analyze`/`cut_export`
+(gravado no `JobState` e herdado por todos os MCPs seguintes) e use
+`cut_locate_phrase` para achar `clip_id`/`word_index` exatos em trims
+cirúrgicos, sem paginar o JSON gigante.
 
 Confira a criação de `*_job_state.json`, `*_base_timeline.json` e
 `*_edited_transcript.json`, e `0` arquivos `.mp4` gerados nesta etapa.
 Guarde o `job_state_path` retornado: ele alimenta todas as etapas seguintes.
+Logo após o export, rode o mapa de cena uma única vez:
+
+```bash
+uv run --project <raiz>/vf-core vf-core scene-map <job_state_path>
+```
+
+Ele grava `scene_map.json` no barramento (rostos/tela por segmento),
+alimentando `vf-broll`, `vf-motion` e `vf-shorts` sem re-varrer o vídeo.
 
 ## Etapa 2 — `vf-broll` (B-roll denso + Ken Burns + `review.html`)
 
@@ -79,7 +91,10 @@ não preenche 16:9 usa `fit_mode="blur_bg"` no item — ou
 `default_fit_mode` no apply — em vez de distorcer) → `broll_apply` com o
 `job_state_path` atualizado e `generate_review_html=True`, enviando cada
 item por `candidate_id` puro (só `candidate_id` + `start_sec` +
-`end_sec` são obrigatórios; título, licença e créditos são herdados
+`end_sec` são obrigatórios — ou posicione por frase com
+`anchor_phrase` + `duration_sec`, resolvido via `locate_phrase`:
+escolha as palavras no texto limpo e confirme os tempos com
+`broll_locate_phrase`, sem matemática manual; título, licença e créditos são herdados
 do `broll_catalog.json` da busca; os guias Kdenlive preservam
 `query`/`provider` de cada item) e com
 `fade_in_sec`/`fade_out_sec` **dentro de cada item**, nunca como
@@ -91,7 +106,9 @@ em `broll_pool/` (nada de mídia solta na raiz da saída).
 não referenciados só acontece no fim (Etapa 7, após os Shorts), para
 não apagar originais que o `review.html` pode querer trocar.
 
-Confira o `review.html` (com a `anchor_word` destacada, as
+Confira o `broll_candidates.html` do lote (top-3 por query com
+preview, resolução e licença) para curadoria visual rápida, e o
+`review.html` (com a `anchor_word` destacada, as
 palavras cobertas e o seletor de mídia alternativa por card; clipes
 `slide_in_*` sem fade duplo), a
 contagem vídeo+imagem por janela de 45 s
@@ -260,6 +277,7 @@ Via CLI do `vf-core`, sem depender do binário no `PATH`:
 uv run --project <raiz>/vf-core vf-core validate-project teste_completo_out/<stem>_final.kdenlive --job-state <job_state_path> --summary
 uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/<stem>_final.kdenlive --output-dir teste_completo_out --job-state <job_state_path> --timeout 0
 uv run --project <raiz>/vf-core vf-core youtube-pack teste_completo_out --job-state <job_state_path>
+uv run --project <raiz>/vf-core vf-core extract-thumbnails teste_completo_out/<stem>_final.kdenlive teste_completo_out --job-state <job_state_path>
 uv run --project <raiz>/vf-core vf-core dashboard teste_completo_out --job-state <job_state_path>
 uv run --project <raiz>/vf-core vf-core clean-cache teste_completo_out
 ```

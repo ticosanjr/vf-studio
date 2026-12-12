@@ -10,6 +10,7 @@ from vf_core.contracts import (
     EditedTranscript,
     EditedWord,
 )
+from vf_core.scene_map import SceneMap
 from vf_core.transcript import fold_text
 
 from .models import BrollKind, BrollSlotSuggestion, KenBurnsMotion
@@ -987,6 +988,40 @@ def _legacy_slots(
     ]
 
 
+def _screen_windows(
+    scene_map: SceneMap | None,
+) -> list[tuple[float, float]]:
+    if scene_map is None:
+        return []
+    return [
+        (float(segment.start_sec), float(segment.end_sec))
+        for segment in scene_map.segments
+        if segment.is_screen_recording
+        and segment.end_sec > segment.start_sec
+    ]
+
+
+def _drop_screen_slots(
+    slots: list[BrollSlotSuggestion],
+    scene_map: SceneMap | None,
+    *,
+    avoid_screen_recording: bool,
+) -> list[BrollSlotSuggestion]:
+    if not avoid_screen_recording:
+        return slots
+    windows = _screen_windows(scene_map)
+    if not windows:
+        return slots
+    return [
+        slot
+        for slot in slots
+        if not any(
+            slot.start_sec < end and slot.end_sec > start
+            for start, end in windows
+        )
+    ]
+
+
 def suggest_broll_slots(
     transcript: EditedTranscript,
     *,
@@ -1000,6 +1035,8 @@ def suggest_broll_slots(
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
+    scene_map: SceneMap | None = None,
+    avoid_screen_recording: bool = True,
 ) -> list[BrollSlotSuggestion]:
     """Suggest deterministic B-roll windows from edited sentences.
 
@@ -1039,8 +1076,11 @@ def suggest_broll_slots(
             min_slot_duration_sec=min_slot_duration_sec,
             max_slot_duration_sec=max_slot_duration_sec,
         )
+        slots = _drop_screen_slots(
+            slots, scene_map, avoid_screen_recording=avoid_screen_recording
+        )
         return _truncate_balanced(slots, max_slots)
-    return _legacy_slots(
+    legacy = _legacy_slots(
         transcript,
         max_slots=max_slots,
         min_gap_sec=min_gap_sec,
@@ -1050,4 +1090,7 @@ def suggest_broll_slots(
         variable_pacing=variable_pacing,
         min_slot_duration_sec=min_slot_duration_sec,
         max_slot_duration_sec=max_slot_duration_sec,
+    )
+    return _drop_screen_slots(
+        legacy, scene_map, avoid_screen_recording=avoid_screen_recording
     )

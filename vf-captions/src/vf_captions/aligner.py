@@ -964,6 +964,7 @@ def clamp_chunks_to_edited_audio(
     sample_rate: int = 16000,
     *,
     tail_linger_sec: float = 0.14,
+    envelope_db: Sequence[float] | None = None,
 ) -> tuple[list[CaptionChunk], int]:
     """Pull chunk words out of trailing silence (edited clock).
 
@@ -975,22 +976,32 @@ def clamp_chunks_to_edited_audio(
     result = list(chunks)
     if not result:
         return result, 0
-    try:
-        audio = np.asarray(audio_16k, dtype=np.float64).reshape(-1)
-    except (TypeError, ValueError):
-        return result, 0
-    if audio.size == 0 or sample_rate <= 0:
-        return result, 0
-    bin_len = max(1, int(round(sample_rate * 0.010)))
-    usable = (audio.size // bin_len) * bin_len
-    if usable <= 0:
-        return result, 0
-    frames = audio[:usable].reshape(-1, bin_len)
-    rms = np.sqrt(np.mean(frames * frames, axis=1))
-    db = np.maximum(20.0 * np.log10(np.maximum(rms, 1e-9)), -120.0)
+    if envelope_db is not None:
+        db = np.asarray(envelope_db, dtype=np.float64).reshape(-1)
+        if db.size == 0:
+            return result, 0
+        bin_sec = 0.010
+    else:
+        try:
+            audio = np.asarray(
+                audio_16k, dtype=np.float64
+            ).reshape(-1)
+        except (TypeError, ValueError):
+            return result, 0
+        if audio.size == 0 or sample_rate <= 0:
+            return result, 0
+        bin_len = max(1, int(round(sample_rate * 0.010)))
+        usable = (audio.size // bin_len) * bin_len
+        if usable <= 0:
+            return result, 0
+        frames = audio[:usable].reshape(-1, bin_len)
+        rms = np.sqrt(np.mean(frames * frames, axis=1))
+        db = np.maximum(
+            20.0 * np.log10(np.maximum(rms, 1e-9)), -120.0
+        )
+        bin_sec = bin_len / float(sample_rate)
     floor_db = float(np.percentile(db, 10))
     threshold_db = floor_db + 8.0
-    bin_sec = bin_len / float(sample_rate)
     linger = min(float(tail_linger_sec), 0.14)
     clamped_chunks = 0
     for chunk in result:
@@ -1089,10 +1100,17 @@ def align_transcript_ranges(
     pool_index_cache: dict[int, dict[tuple[str, ...], list[int]]] = {}
     used_pool: set[int] = set()
     intersecting: list[int] = []
+    embedded_ctc: set[int] = set()
     for index, sentence in enumerate(transcript.sentences):
         if not sentence.words or not _sentence_intersects(sentence, windows):
             continue
         intersecting.append(index)
+        if all(
+            getattr(word, "timing_source", "whisper") == "ctc"
+            for word in sentence.words
+        ):
+            embedded_ctc.add(index)
+            continue
         window_start = max(
             0.0,
             sentence.source_start_sec - ALIGNER_PAD_SEC,
@@ -1128,7 +1146,19 @@ def align_transcript_ranges(
             )
         return transcript.model_copy(update={"sentences": sentences})
 
-    if pool and reused_spans and len(reused_spans) < len(intersecting):
+    if intersecting and embedded_ctc == set(intersecting):
+        return transcript.model_copy(
+            update={"sentences": sentences}
+        ), {
+            "applied": True,
+            "aligned_sentences": len(intersecting),
+            "reused_cut_alignments": len(intersecting),
+            "reuse_reason": "ok",
+            "reason": "reused_cut_alignments",
+            "device_used": "embedded_ctc",
+        }
+    total_reused = len(reused_spans) + len(embedded_ctc)
+    if pool and reused_spans and total_reused < len(intersecting):
         # Cache only covers part of the requested sentences (trimmed
         # clips): CTC/cache will complete the rest below.
         pool_reuse_reason = "cut_cache_only_covers_trimmed_clips"
@@ -1181,11 +1211,11 @@ def align_transcript_ranges(
             sentence, audio, sample_rate, window_start
         )
 
-    if pool and intersecting and len(reused_spans) == len(intersecting):
+    if pool and intersecting and total_reused == len(intersecting):
         return _apply_reused(), {
             "applied": True,
-            "aligned_sentences": len(reused_spans),
-            "reused_cut_alignments": len(reused_spans),
+            "aligned_sentences": len(intersecting),
+            "reused_cut_alignments": total_reused,
             "reuse_reason": "ok",
             "reason": "reused_cut_alignments",
             "device_used": "cut_cache",
@@ -1194,11 +1224,11 @@ def align_transcript_ranges(
     if not source.is_file():
         if mode == "ctc":
             raise FileNotFoundError("video_not_found")
-        if reused_spans:
+        if reused_spans or embedded_ctc:
             return _apply_reused(), {
                 "applied": True,
-                "aligned_sentences": len(reused_spans),
-                "reused_cut_alignments": len(reused_spans),
+                "aligned_sentences": total_reused,
+                "reused_cut_alignments": total_reused,
                 "reuse_reason": pool_reuse_reason,
                 "reason": "reused_cut_alignments",
                 "device_used": "cut_cache",
@@ -1211,11 +1241,11 @@ def align_transcript_ranges(
             "reason": "video_not_found",
         }
     if model_loader is None and not _dependencies_available():
-        if reused_spans and mode == "auto":
+        if (reused_spans or embedded_ctc) and mode == "auto":
             return _apply_reused(), {
                 "applied": True,
-                "aligned_sentences": len(reused_spans),
-                "reused_cut_alignments": len(reused_spans),
+                "aligned_sentences": total_reused,
+                "reused_cut_alignments": total_reused,
                 "reuse_reason": pool_reuse_reason,
                 "reason": "reused_cut_alignments",
                 "device_used": "cut_cache",
@@ -1271,6 +1301,12 @@ def align_transcript_ranges(
         window_end = sentence.source_end_sec + ALIGNER_PAD_SEC
         duration = window_end - window_start
         if duration <= 0:
+            continue
+        if index in embedded_ctc:
+            aligned += 1
+            reused_applied += 1
+            processed += 1
+            task_progress.update(processed, "ctc_align")
             continue
         reused = reused_spans.get(index)
         if reused is not None:

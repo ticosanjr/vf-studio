@@ -25,9 +25,10 @@ from vf_core.contracts import (
 )
 from vf_core.env import configure_clean_cli
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
+from vf_core.mcp_common import load_job_transcript
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
-from vf_core.transcript import resolve_transcript
+from vf_core.transcript import locate_phrase, resolve_transcript
 
 from . import __version__
 from .camera_fx import suggest_camera_fx
@@ -64,9 +65,10 @@ _FIX_HINTS = {
         "Use start_sec/end_sec dentro da duração do BaseTimeline."
     ),
     "unknown_motion_template": (
-        "Use um dos 12 templates: kpi_counter, bar_chart, lower_third, "
+        "Use um dos 16 templates: kpi_counter, bar_chart, lower_third, "
         "news_card, kinetic_title, callout_box, line_chart, donut_chart, "
-        "comparison_table, timeline_steps, quote_card, bullet_checklist."
+        "comparison_table, timeline_steps, quote_card, bullet_checklist, "
+        "code_block, terminal_command, architecture_flow, prompt_card."
     ),
     "browser_not_found": (
         "Instale Edge/Chrome local ou defina o browser do sistema."
@@ -270,15 +272,55 @@ def motion_health(
 
 @tool_guard
 def motion_templates_impl() -> dict[str, Any]:
-    """List the twelve Web Animation templates and example parameters."""
+    """List the sixteen Web Animation templates and example parameters."""
     templates = list_templates()
     return {"ok": True, "templates": templates, "count": len(templates)}
 
 
 @mcp.tool
 def motion_templates() -> dict[str, Any]:
-    """List the twelve Web Animation templates and example parameters."""
+    """List the sixteen Web Animation templates and example parameters."""
     return motion_templates_impl()
+
+
+@tool_guard
+def motion_locate_phrase_impl(
+    job_state_path: str,
+    query: str,
+    near_sec: float | None = None,
+    max_matches: int = 5,
+) -> dict[str, Any]:
+    """Locate a word/phrase in the job transcript exactly."""
+    transcript = load_job_transcript(job_state_path)
+    if transcript is None:
+        raise FileNotFoundError("transcript_not_found")
+    matches = locate_phrase(
+        transcript,
+        query,
+        near_sec=near_sec,
+        max_matches=max_matches,
+    )
+    return {
+        "ok": True,
+        "matches": [m.model_dump(mode="json") for m in matches],
+        "count": len(matches),
+    }
+
+
+@mcp.tool
+def motion_locate_phrase(
+    job_state_path: str,
+    query: str,
+    near_sec: float | None = None,
+    max_matches: int = 5,
+) -> dict[str, Any]:
+    """Locate a word/phrase in the job transcript exactly."""
+    return motion_locate_phrase_impl(
+        job_state_path=job_state_path,
+        query=query,
+        near_sec=near_sec,
+        max_matches=max_matches,
+    )
 
 
 @tool_guard

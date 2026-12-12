@@ -18,6 +18,7 @@ from vf_core.contracts import (
     EditedTranscript,
     JobState,
     StageManifest,
+    load_audio_envelope,
     read_json_model,
     write_json_atomic,
 )
@@ -33,6 +34,7 @@ from vf_core.envelope import (
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.profiles import load_channel_profile
 from vf_core.themes import load_brand_theme
+from vf_core.timeline_occupancy import load_timeline_occupancy
 from vf_core.transcript import resolve_transcript
 
 from .aligner import (
@@ -367,6 +369,23 @@ def _motion_bottom_windows(
         and asset.end_sec > asset.start_sec
     ]
 
+
+def _occupancy_windows(
+    job: JobState,
+    job_path: Path,
+    tracks: tuple[str, ...],
+    stage: str,
+) -> list[tuple[float, float]]:
+    """Occupied windows from the shared bus, manifest fallback."""
+    try:
+        occupancy = load_timeline_occupancy(job_path)
+    except Exception:  # noqa: BLE001 - best-effort bus read
+        occupancy = None
+    if occupancy is not None and occupancy.windows:
+        return occupancy.intervals(tracks=tracks)  # type: ignore[arg-type]
+    return _manifest_stage_windows(job, job_path, stage)
+
+
 def _manifest_stage_windows(
     job: JobState,
     job_path: Path,
@@ -491,11 +510,11 @@ def generate_captions_project(
             body_preset=preset,
             style_rotation=style_rotation,
             exclude_terms=exclude_terms,
-        blocked_windows=_manifest_stage_windows(
-            job, job_path, "motion"
+        blocked_windows=_occupancy_windows(
+            job, job_path, ("V3", "V4"), "motion"
         ),
-        soft_windows=_manifest_stage_windows(
-            job, job_path, "broll"
+        soft_windows=_occupancy_windows(
+            job, job_path, ("V2",), "broll"
         ),
         )
         if not selected_moments:
@@ -509,9 +528,12 @@ def generate_captions_project(
             for item in selected_moments
         ]
 
-    if channel_profile:
+    effective_channel_profile = channel_profile or str(
+        getattr(job, "channel_profile", "") or ""
+    )
+    if effective_channel_profile:
         _profile = load_channel_profile(
-            channel_profile, search_from=job_path.parent
+            effective_channel_profile, search_from=job_path.parent
         )
         if not theme:
             theme = _profile.theme
@@ -589,16 +611,22 @@ def generate_captions_project(
         smart_hygiene=effective_mode == "smart",
     )
     clamped_chunks_count = 0
-    edited_audio = _load_edited_audio_16k(
-        job,
-        job_path,
-        output,
-        needed_until_sec=(
-            max(chunk.end_sec for chunk in chunks) + 0.5
-            if chunks
-            else None
-        ),
+    has_dialogue_wav = any(
+        candidate.is_file()
+        for candidate in _dialogue_wav_candidates(job, job_path, output)
     )
+    edited_audio = None
+    if has_dialogue_wav:
+        edited_audio = _load_edited_audio_16k(
+            job,
+            job_path,
+            output,
+            needed_until_sec=(
+                max(chunk.end_sec for chunk in chunks) + 0.5
+                if chunks
+                else None
+            ),
+        )
     if edited_audio is not None:
         audio_16k, audio_sample_rate = edited_audio
         chunks, clamped_chunks_count = clamp_chunks_to_edited_audio(
@@ -607,6 +635,37 @@ def generate_captions_project(
             audio_sample_rate,
             tail_linger_sec=float(tail_linger_sec),
         )
+    else:
+        envelope = load_audio_envelope(job)
+        if envelope is not None and envelope.rms_db_10ms:
+            chunks, clamped_chunks_count = clamp_chunks_to_edited_audio(
+                chunks,
+                np.zeros(0),
+                16000,
+                tail_linger_sec=float(tail_linger_sec),
+                envelope_db=envelope.rms_db_10ms,
+            )
+        else:
+            edited_audio = _load_edited_audio_16k(
+                job,
+                job_path,
+                output,
+                needed_until_sec=(
+                    max(chunk.end_sec for chunk in chunks) + 0.5
+                    if chunks
+                    else None
+                ),
+            )
+            if edited_audio is not None:
+                audio_16k, audio_sample_rate = edited_audio
+                chunks, clamped_chunks_count = (
+                    clamp_chunks_to_edited_audio(
+                        chunks,
+                        audio_16k,
+                        audio_sample_rate,
+                        tail_linger_sec=float(tail_linger_sec),
+                    )
+                )
     collision_shifts = 0
     for _start, _end in _motion_bottom_windows(job, job_path):
         for chunk in chunks:

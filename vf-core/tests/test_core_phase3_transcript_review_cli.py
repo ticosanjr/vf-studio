@@ -412,7 +412,7 @@ def test_cli_health_and_check_transcript(
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.9.0"
+    assert health_payload["version"] == "1.10.0"
     assert health_payload["ffmpeg"]
     assert "melt_path" in health_payload
     assert "melt_ok" in health_payload
@@ -554,3 +554,218 @@ def test_compile_helper_is_importable_and_callable(
         tmp_path / "project.kdenlive",
     )
     assert output.is_file()
+
+
+def _word_at(text: str, start: float, end: float) -> EditedWord:
+    return EditedWord(
+        word=text,
+        edited_start_sec=start,
+        edited_end_sec=end,
+        source_start_sec=start + 10.0,
+        source_end_sec=end + 10.0,
+    )
+
+
+def _bus_transcript(video: Path) -> EditedTranscript:
+    s0 = EditedSentence(
+        id=0,
+        edited_start_sec=0.0,
+        edited_end_sec=3.0,
+        source_start_sec=10.0,
+        source_end_sec=13.0,
+        text="a inteligência artificial transforma o trabalho",
+        words=[
+            _word_at("a", 0.0, 0.3),
+            _word_at("inteligência", 0.3, 1.2),
+            _word_at("artificial", 1.2, 2.0),
+            _word_at("transforma", 2.0, 2.6),
+            _word_at("o", 2.6, 2.8),
+            _word_at("trabalho", 2.8, 3.0),
+        ],
+    )
+    s1 = EditedSentence(
+        id=1,
+        edited_start_sec=3.0,
+        edited_end_sec=5.0,
+        source_start_sec=13.0,
+        source_end_sec=15.0,
+        text="de novo a inteligência artificial aparece aqui",
+        words=[
+            _word_at("de", 3.0, 3.3),
+            _word_at("novo", 3.3, 3.7),
+            _word_at("a", 3.7, 3.9),
+            _word_at("inteligência", 3.9, 4.6),
+            _word_at("artificial", 4.6, 5.0),
+        ],
+    )
+    return EditedTranscript(
+        source_video=str(video.resolve()),
+        fps_num=30,
+        fps_den=1,
+        width=320,
+        height=180,
+        edited_duration_sec=5.0,
+        sentences=[s0, s1],
+    )
+
+
+def test_locate_phrase_single_and_phrase(tmp_path: Path) -> None:
+    from vf_core.transcript import locate_phrase
+
+    video = tmp_path / "source.mp4"
+    transcript = _bus_transcript(video)
+    single = locate_phrase(transcript, "transforma")
+    assert len(single) == 1
+    assert single[0].start_sec == 2.0
+    assert single[0].end_sec == 2.6
+    phrase = locate_phrase(
+        transcript, "inteligência artificial transforma o"
+    )
+    assert len(phrase) == 1
+    assert phrase[0].word_start_index == 1
+    assert phrase[0].word_end_index == 4
+    assert phrase[0].matched_text == (
+        "inteligência artificial transforma o"
+    )
+    assert phrase[0].source_start_sec == 10.3
+
+
+def test_locate_phrase_cross_sentence_and_near(tmp_path: Path) -> None:
+    from vf_core.transcript import locate_phrase
+
+    video = tmp_path / "source.mp4"
+    transcript = _bus_transcript(video)
+    cross = locate_phrase(transcript, "trabalho de novo")
+    assert len(cross) == 1
+    assert cross[0].start_sec == 2.8
+    assert cross[0].end_sec == 3.7
+    both = locate_phrase(transcript, "inteligência artificial")
+    assert len(both) == 2
+    near = locate_phrase(
+        transcript, "inteligência artificial", near_sec=4.5
+    )
+    assert near[0].start_sec == 3.9
+    folded = locate_phrase(transcript, "INTELIGENCIA artificial")
+    assert folded
+    assert folded[0].score == 1.0
+
+
+def test_locate_phrase_empty_and_missing(tmp_path: Path) -> None:
+    from vf_core.transcript import locate_phrase
+
+    video = tmp_path / "source.mp4"
+    transcript = _bus_transcript(video)
+    assert locate_phrase(transcript, "") == []
+    assert locate_phrase(transcript, "...") == []
+    assert locate_phrase(transcript, "xyzzy inexistente") == []
+
+
+def test_locate_phrase_from_job_state_path(tmp_path: Path) -> None:
+    from vf_core.contracts import JobState as _JobState
+    from vf_core.transcript import locate_phrase
+
+    video = tmp_path / "source.mp4"
+    transcript = _bus_transcript(video)
+    transcript_path = tmp_path / "edited_transcript.json"
+    write_json_atomic(transcript_path, transcript)
+    job = _JobState(
+        job_id="job-bus",
+        project_dir=str(tmp_path),
+        source_video=str(video.resolve()),
+        edited_transcript_path="edited_transcript.json",
+    )
+    job_path = tmp_path / "job_state.json"
+    write_json_atomic(job_path, job)
+    matches = locate_phrase(job_path, "transforma")
+    assert len(matches) == 1
+    assert matches[0].start_sec == 2.0
+    direct = locate_phrase(transcript_path, "transforma")
+    assert len(direct) == 1
+
+
+def test_render_compact_script_is_compact(tmp_path: Path) -> None:
+    from vf_core.transcript import render_compact_script
+
+    catchall = _bus_transcript(tmp_path / "source.mp4")
+    script = render_compact_script(catchall)
+    lines = script.splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith("[00:00]")
+    assert "inteligência artificial" in lines[0]
+    assert "0.3" not in script
+    plain = render_compact_script(
+        catchall, include_sentence_times=False
+    )
+    assert "[" not in plain
+
+
+def test_sanitize_transcript_text_fixes_decimals_and_glossary(
+    tmp_path: Path,
+) -> None:
+    from vf_core.transcript import sanitize_transcript_text
+
+    words = [
+        _word_at("o", 0.0, 0.2),
+        _word_at("preço", 0.2, 0.5),
+        _word_at("5", 0.5, 0.7),
+        _word_at(".5", 0.7, 0.9),
+        _word_at("e", 0.9, 1.0),
+        _word_at("2", 1.0, 1.2),
+        _word_at(",2%", 1.2, 1.5),
+        _word_at(",", 1.5, 1.6),
+        _word_at("disse", 1.6, 2.0),
+        _word_at("antropic", 2.0, 2.6),
+    ]
+    sentence = EditedSentence(
+        id=0,
+        edited_start_sec=0.0,
+        edited_end_sec=2.6,
+        source_start_sec=10.0,
+        source_end_sec=12.6,
+        text="o preço 5 .5 e 2 ,2% , disse antropic",
+        words=words,
+    )
+    original = EditedTranscript(
+        source_video=str(tmp_path / "source.mp4"),
+        fps_num=30,
+        fps_den=1,
+        width=320,
+        height=180,
+        edited_duration_sec=2.6,
+        sentences=[sentence],
+    )
+    cleaned = sanitize_transcript_text(
+        original, glossary=["Anthropic"]
+    )
+    texts = [
+        word.word for word in cleaned.sentences[0].words
+    ]
+    assert "5.5" in texts
+    assert "2,2%," in texts
+    assert "Anthropic" in texts
+    assert "," not in texts
+    assert cleaned.sentences[0].text == " ".join(texts)
+    assert len(cleaned.sentences) == 1
+    merged = cleaned.sentences[0].words[texts.index("5.5")]
+    assert merged.edited_start_sec == 0.5
+    assert merged.edited_end_sec == 0.9
+
+
+def test_cli_locate_phrase(tmp_path: Path) -> None:
+    from vf_core.cli import main as cli_main
+
+    video = tmp_path / "source.mp4"
+    transcript_path = tmp_path / "edited_transcript.json"
+    write_json_atomic(
+        transcript_path, _bus_transcript(video)
+    )
+    assert (
+        cli_main(
+            [
+                "locate-phrase",
+                str(transcript_path),
+                "transforma",
+            ]
+        )
+        == 0
+    )

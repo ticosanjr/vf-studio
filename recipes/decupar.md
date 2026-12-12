@@ -18,8 +18,12 @@ Digite `/decupar` ou peça *"decupa o vídeo na pasta raiz"*.
    `verify_passed == true`; `update_mode="replace"` para lista
    completa, `"merge"` apenas com `add_*` / `verify_audio=True`) →
    `cut_export(targets=["kdenlive"], output_dir="decupar_out")`.
+   Passe `channel_profile` 1 vez no analyze/export (herdado via
+   `JobState`) e use `cut_locate_phrase` para trims cirúrgicos.
 3. Confira `*_job_state.json`, `*_base_timeline.json`,
-   `*_edited_transcript.json` e `0` `.mp4` gerados.
+   `*_edited_transcript.json` e `0` `.mp4` gerados. Opcionalmente,
+   rode `vf-core scene-map <job_state>` 1 vez para alimentar as
+   etapas seguintes com o mapa de cena.
 
 ## Entrega
 

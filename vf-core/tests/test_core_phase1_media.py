@@ -494,3 +494,80 @@ def test_atomic_replace_retries_permission_error_on_target(
     assert warning is None
     assert target.read_bytes() == b"video"
     assert attempts["count"] == 3
+
+
+def test_job_state_bus_fields_default_retrocompat(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import JobState as _JobState
+
+    legacy = {
+        "schema_version": 1,
+        "job_id": "legacy",
+        "project_dir": str(tmp_path),
+        "source_video": "/tmp/source.mp4",
+        "base_video": "",
+        "base_timeline_path": "",
+        "edited_transcript_path": "",
+        "cut_aligned_words_path": "",
+        "kdenlive_path": "",
+        "completed_stages": ["cut"],
+        "skipped_stages": [],
+        "manifests": {},
+    }
+    job = _JobState.model_validate(legacy)
+    assert job.channel_profile == ""
+    assert job.source_transcript_path == ""
+    assert job.audio_envelope_path == ""
+    assert job.scene_map_path == ""
+    assert job.glossary == []
+    word = EditedWord(
+        word="ola",
+        edited_start_sec=0.0,
+        edited_end_sec=0.5,
+        source_start_sec=0.0,
+        source_end_sec=0.5,
+    )
+    assert word.timing_source == "whisper"
+
+
+def test_load_audio_envelope_roundtrip_and_none(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import (
+        AudioEnvelope as _AudioEnvelope,
+    )
+    from vf_core.contracts import (
+        load_audio_envelope as _load_env,
+    )
+
+    envelope = _AudioEnvelope(
+        rms_db_10ms=[-40.0, -30.0, -20.0],
+        noise_floor_db=-50.0,
+    )
+    env_path = tmp_path / "edited_audio_envelope.json"
+    write_json_atomic(env_path, envelope)
+    assert _load_env(env_path) == envelope
+    job = JobState(
+        job_id="job-env",
+        project_dir=str(tmp_path),
+        source_video="/tmp/source.mp4",
+        audio_envelope_path="edited_audio_envelope.json",
+    )
+    assert _load_env(job) == envelope
+    job_path = tmp_path / "job_state.json"
+    write_json_atomic(job_path, job)
+    assert _load_env(job_path) == envelope
+    empty = JobState(
+        job_id="job-empty",
+        project_dir=str(tmp_path),
+        source_video="/tmp/source.mp4",
+    )
+    assert _load_env(empty) is None
+    missing = JobState(
+        job_id="job-missing",
+        project_dir=str(tmp_path),
+        source_video="/tmp/source.mp4",
+        audio_envelope_path="nope.json",
+    )
+    assert _load_env(missing) is None

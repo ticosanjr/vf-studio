@@ -28,6 +28,7 @@ from vf_core.envelope import BaseTimeline, base_timeline_from_video
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
+from vf_core.timeline_occupancy import load_timeline_occupancy
 from vf_core.transcript import resolve_transcript
 
 from . import __version__
@@ -349,6 +350,9 @@ def audio_suggest_cues_impl(
         video_path,
         transcript_path,
     )
+    occupancy = (
+        load_timeline_occupancy(job_path) if job_path else None
+    )
     cues = suggest_audio_cues(
         transcript,
         base_timeline=_load_base_timeline(job, job_path, video_path),
@@ -358,6 +362,7 @@ def audio_suggest_cues_impl(
         max_sfx=max_sfx,
         min_sfx_gap_sec=min_sfx_gap_sec,
         basic_only=basic_only,
+        occupancy=occupancy,
     )
     return {
         "ok": True,
@@ -485,8 +490,8 @@ def audio_apply_impl(
     music_tracks: list[dict[str, Any]] | None = None,
     crossfade_sec: float = 2.0,
     sfx: list[dict[str, Any]] | None = None,
-    voice_polish: str = "clean",
-    ducking_mode: str = "tight_adaptive",
+    voice_polish: str | None = None,
+    ducking_mode: str | None = None,
     normalize_dialogue: bool = True,
     dialogue_target_lufs: float = -16.0,
     dialogue_mode: Literal["auto", "track_gain", "normalized_wav"] = "auto",
@@ -532,8 +537,8 @@ def audio_apply(
     music_tracks: list[MusicPlacement] | None = None,
     crossfade_sec: float = 2.0,
     sfx: list[SfxPlacement] | None = None,
-    voice_polish: str = "clean",
-    ducking_mode: str = "tight_adaptive",
+    voice_polish: str | None = None,
+    ducking_mode: str | None = None,
     normalize_dialogue: bool = True,
     dialogue_target_lufs: float = -16.0,
     dialogue_mode: Literal["auto", "track_gain", "normalized_wav"] = "auto",

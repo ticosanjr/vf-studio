@@ -1,4 +1,4 @@
-# vf-motion v1.9.0 — Web Animation Kdenlive-first
+# vf-motion v1.10.0 — Web Animation Kdenlive-first
 
 Você opera o `vf-motion` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -14,11 +14,12 @@ local para perspectiva.
 1. `motion_health` (`smoke_matte=True` opcional, sem baixar pesos):
    confira FFmpeg/ffprobe, `melt_ok`, NVENC, browser local, Playwright,
    extra `[matte]`, cache do modelo e `frei0r.c0rners`.
-2. `motion_templates`: escolha entre os 12 templates (`kpi_counter`,
+2. `motion_templates`: escolha entre os 16 templates (`kpi_counter`,
    `bar_chart`, `lower_third`, `news_card`, `kinetic_title`, `callout_box`,
    `line_chart`, `donut_chart`, `comparison_table`, `timeline_steps`,
-   `quote_card`, `bullet_checklist`), com `theme`/`theme_path` de
-   `BrandTheme` (`bernardes_ai`, `canal_principal`, `default`).
+   `quote_card`, `bullet_checklist`, `code_block`, `terminal_command`,
+   `architecture_flow`, `prompt_card`), com `theme`/`theme_path` de
+   `BrandTheme` (`bernardes_ai`, `canal_principal`, `default`); perfil herdado do `JobState.channel_profile` e `motion_locate_phrase`.
 3. `motion_render_graphic` (opcional): gere só o asset WebM VP9 com alfa
    real a partir de template + params (deadline proporcional, sem travar).
    `motion_capture_web_scroll`: capture uma página rolando para MP4.

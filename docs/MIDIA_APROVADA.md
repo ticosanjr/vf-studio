@@ -60,3 +60,9 @@ sobrevivem até os guias Kdenlive (`B-roll [provider] "query"`).
   bem-vindas e contam no match por nome).
 - Nada é baixado implicitamente para essas pastas: downloads novos
   continuam indo para os pools compartilhados de cada pacote.
+- Estruture as pastas e baixe o modelo do matte (opt-in, nunca
+  automático) com `baixar_assets.bat` na raiz do bundle ou
+  `uv run --project vf-core python tools/fetch_assets.py`:
+  `--init-approved` cria as três pastas com `LEIA-ME.txt`,
+  `--status` mostra contagens + cache do `u2net_human_seg.onnx` e
+  `--fetch-matte` baixa o modelo explicitamente.

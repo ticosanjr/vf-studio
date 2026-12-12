@@ -42,8 +42,10 @@ from vf_core.kdenlive import (
     KdenliveTrackSpec,
     KdenliveTransformKeyframe,
 )
+from vf_core.mcp_common import resolve_job_profile
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.qa_sheet import generate_qa_contact_sheet
+from vf_core.scene_map import SceneMap, load_scene_map
 from vf_core.transcript import resolve_transcript
 
 from .face_tracker import (
@@ -789,6 +791,93 @@ def _sanitize_name(raw: str) -> str:
     return cleaned or "short_01"
 
 
+def _points_from_scene_map(
+    scene_map: SceneMap,
+    *,
+    start_sec: float,
+    end_sec: float,
+) -> tuple[list[FaceTrackPoint], list[dict[str, Any]]]:
+    """Face points reusing scene-map measurements (no OpenCV pass)."""
+    points: list[FaceTrackPoint] = []
+    tracking: list[dict[str, Any]] = []
+    for index, segment in enumerate(scene_map.segments):
+        overlap_start = max(float(segment.start_sec), float(start_sec))
+        overlap_end = min(float(segment.end_sec), float(end_sec))
+        if overlap_end <= overlap_start:
+            continue
+        midpoint = (overlap_start + overlap_end) / 2.0
+        tracking.append(
+            {
+                "segment_index": index,
+                "start_sec": round(overlap_start - float(start_sec), 6),
+                "end_sec": round(overlap_end - float(start_sec), 6),
+                "tracking_method": "scene_map",
+                "reason": "scene_map_reuse",
+                "frames_decoded": 1 if segment.has_face else 0,
+                "mean_luma": 0.0,
+            }
+        )
+        if not segment.has_face:
+            continue
+        points.append(
+            FaceTrackPoint(
+                time_sec=round(midpoint - float(start_sec), 6),
+                cx=float(segment.cx),
+                cy=float(segment.cy),
+                bw=float(segment.bw),
+                bh=float(segment.bh),
+                in_corner=bool(segment.in_corner),
+                detected=True,
+            )
+        )
+    return points, tracking
+
+
+def _write_shorts_upload_md(
+    short_dir: Path,
+    *,
+    short_name: str,
+    layout: str,
+    start_sec: float,
+    end_sec: float,
+    duration_sec: float,
+    transcript: EditedTranscript,
+) -> Path:
+    """Write publication-ready upload notes for one Short."""
+    sentences = [
+        " ".join(sentence.text.split())
+        for sentence in transcript.sentences
+        if sentence.text.strip()
+    ]
+    title = (sentences[0][:80] if sentences else short_name).strip()
+    description = " ".join(sentences)[:300].strip()
+    words: dict[str, int] = {}
+    for sentence in transcript.sentences:
+        for word in sentence.words:
+            token = word.word.strip(".,;:!?").casefold()
+            if len(token) >= 4 and token.isalpha():
+                words[token] = words.get(token, 0) + 1
+    hashtags = ["#shorts"]
+    for token, _count in sorted(
+        words.items(), key=lambda item: (-item[1], item[0])
+    )[:4]:
+        tag = "#" + token
+        if tag not in hashtags:
+            hashtags.append(tag)
+    body = (
+        f"# {title or short_name}\n\n"
+        + f"{description}\n\n"
+        + f"- Layout: {layout}\n"
+        + f"- Janela editada: {float(start_sec):.1f}s–{float(end_sec):.1f}s\n"
+        + f"- Duração: {float(duration_sec):.1f}s\n\n"
+        + " ".join(hashtags)
+        + "\n"
+    )
+    target = short_dir / "SHORTS_UPLOAD.md"
+    target.write_text(body, encoding="utf-8")
+    return target
+
+
 def create_short_project(
     *,
     output_dir: Path,
@@ -874,6 +963,12 @@ def create_short_project(
         )
         source_video = video
 
+    scene_map_obj: SceneMap | None = None
+    if original_job is not None:
+        _job_profile = resolve_job_profile(original_job)
+        if speaker_x_hint is None and _job_profile.speaker_x_hint is not None:
+            speaker_x_hint = float(_job_profile.speaker_x_hint)
+        scene_map_obj = load_scene_map(original_job)
     edited_duration = float(base.edited_duration_sec)
     if edited_duration <= 0:
         edited_duration = float(transcript.edited_duration_sec)
@@ -938,18 +1033,31 @@ def create_short_project(
             )
         )
     elif track_face:
-        source_segments = map_edited_window_to_source(
-            base,
-            float(start_sec),
-            float(end_sec),
-        )
-        points, tracking_method, segment_tracking = (
-            track_speaker_from_segments_detailed(
-                source_video,
-                source_segments,
-                progress_dir=output / clean_name_early / "work",
+        scene_points: list[FaceTrackPoint] = []
+        scene_tracking: list[dict[str, Any]] = []
+        if scene_map_obj is not None:
+            scene_points, scene_tracking = _points_from_scene_map(
+                scene_map_obj,
+                start_sec=float(start_sec),
+                end_sec=float(end_sec),
             )
-        )
+        if scene_points:
+            points = scene_points
+            tracking_method = "scene_map"
+            segment_tracking = scene_tracking
+        else:
+            source_segments = map_edited_window_to_source(
+                base,
+                float(start_sec),
+                float(end_sec),
+            )
+            points, tracking_method, segment_tracking = (
+                track_speaker_from_segments_detailed(
+                    source_video,
+                    source_segments,
+                    progress_dir=output / clean_name_early / "work",
+                )
+            )
     if tracking_method == "centered_fallback":
         short_warnings.append("face_tracking_fallback_centered")
     if points:
@@ -1479,10 +1587,24 @@ def create_short_project(
         base_timeline_path=str(base_path.resolve()),
         edited_transcript_path=str(transcript_out.resolve()),
         cut_aligned_words_path=aligned_words_path,
+        channel_profile=(
+            str(original_job.channel_profile or "")
+            if original_job is not None
+            else ""
+        ),
         completed_stages=completed,
         manifests=manifests,
     )
     write_json_atomic(job_path_out, job)
+    upload_md_path = _write_shorts_upload_md(
+        short_dir,
+        short_name=clean_name,
+        layout=layout,
+        start_sec=float(start_sec),
+        end_sec=float(end_sec),
+        duration_sec=short_duration,
+        transcript=sliced_transcript,
+    )
     compile_envelope_kdenlive(job_path_out, kdenlive_path)
     qa_sheet_path_str = ""
     if generate_qa_sheet:
@@ -1524,6 +1646,7 @@ def create_short_project(
         tracking_method=tracking_method,
         speaker_cx_median=speaker_cx_median,
         qa_sheet_path=qa_sheet_path_str,
+        upload_md_path=str(upload_md_path.resolve()),
         segment_tracking=segment_tracking,
         warnings=short_warnings,
     )

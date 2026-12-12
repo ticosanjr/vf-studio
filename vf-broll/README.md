@@ -1,4 +1,4 @@
-# vf-broll v1.10.0
+# vf-broll v1.11.0
 
 Busca de B-roll free, revisão e compilação Kdenlive-first (`2b`, sem MP4
 intermediário), com Ken Burns via `qtblend`.
@@ -40,7 +40,12 @@ vf-broll render ./broll/projeto_broll.kdenlive ./broll/preview.mp4 --mode previe
 
 `apply` **não** gera MP4. `render` é sempre opt-in e usa `melt`.
 
-## MCP (8 tools)
+## MCP (9 tools)
+
+`broll_locate_phrase` localiza palavras/frases no transcript do job;
+`anchor_phrase` + `duration_sec` posicionam placements por frase,
+slots evitam gravação de tela (`scene_map`) e o lote gera
+`broll_candidates.html` para curadoria visual.
 
 - `broll_health` — FFmpeg, melt, NVENC, provedores, versões e
   `capability_summary` (avisa vídeo keyless degradado sem chaves).

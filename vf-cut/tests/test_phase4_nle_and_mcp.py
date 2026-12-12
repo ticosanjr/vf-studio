@@ -222,6 +222,7 @@ def test_tools_are_registered() -> None:
         "cut_plan",
         "cut_export",
         "cut_health",
+        "cut_locate_phrase",
     }
     assert "video_path" in tools["cut_analyze"].parameters["properties"]
     assert "work_dir" in tools["cut_transcript"].parameters["properties"]

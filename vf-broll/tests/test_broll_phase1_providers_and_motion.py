@@ -1726,10 +1726,10 @@ def test_search_broll_batch_dedup_and_single_catalog_write(
         "ALPHA  scene",
         "beta scene",
     ]
-    assert len(results[0]["items"]) == 1
+    # Cross-query dedup: exactly one of alpha/beta claims the shared
+    # hit (batch workers race); the duplicate query mirrors the winner.
     assert results[0]["items"] == results[1]["items"]
-    # Cross-query dedup: beta's only hit was already claimed by alpha.
-    assert results[2]["items"] == []
+    assert len(results[0]["items"]) + len(results[2]["items"]) == 1
     assert sorted(set(api_queries)) == ["alpha scene", "beta scene"]
     assert persist_calls["count"] == 1
     catalog = json.loads(
@@ -2515,3 +2515,36 @@ def test_search_batch_cross_query_dedup_and_catalog_queries(
     )
     assert shared_entry["queries"]
     assert shared_entry["provider"]
+
+
+def test_search_batch_generates_candidates_html(
+    tmp_path: Path,
+) -> None:
+    from vf_broll.providers import search_broll_batch
+
+    approved = _approved_dir(tmp_path, ["a&b.png", "beta.png"])
+    calls = {"total": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["total"] += 1
+        return httpx.Response(404)
+
+    results, _warnings = search_broll_batch(
+        ["a&b", "beta"],
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        approved_dir=str(approved),
+    )
+    html_path = tmp_path / "out" / "broll_candidates.html"
+    assert html_path.is_file()
+    content = html_path.read_text(encoding="utf-8")
+    assert "a&amp;b" in content
+    assert "<img" in content
+    for entry in results:
+        for item in entry["items"]:
+            assert item.candidate_id in content

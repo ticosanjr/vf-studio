@@ -1598,3 +1598,76 @@ def test_build_cut_plan_dry_run_reports_cached_alignments(
     )
     assert plan.aligned_clip_ids == [1]
     assert calls["count"] == 0
+
+
+def test_analyze_impl_merges_channel_profile_glossary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json as _json
+
+    info = _fake_media(tmp_path)
+    work = tmp_path / "work_profile"
+    clips = [_word_clip(1, "frase qualquer", 0.0, 1.0)]
+    _write_work_files(work, info, clips)
+    captured: dict[str, object] = {}
+
+    def fake_transcribe(*_args, **kwargs):
+        captured["glossary"] = list(kwargs.get("glossary") or [])
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            clips=clips,
+            language="pt",
+            language_probability=1.0,
+            duration_sec=4.0,
+            model_size="large-v3",
+            model_used="large-v3",
+            device_used="cpu",
+            device_requested="auto",
+            cuda_fallback_reason="",
+            compute_type="int8",
+            editorial_counts={},
+        )
+
+    monkeypatch.setattr(
+        mcp_server, "transcribe_clips", fake_transcribe
+    )
+    monkeypatch.setattr(
+        mcp_server,
+        "ensure_analysis_assets",
+        lambda *_a, **_k: SimpleNamespace(
+            media=info,
+            wav_path=work / "analysis_16k.wav",
+            rms_path=work / "rms_10ms.npy",
+            analysis_json=work / "analysis.json",
+            input_lufs=-16.0,
+            applied_gain_db=0.0,
+            output_lufs=-16.0,
+        ),
+    )
+    import wave as _wav
+
+    (work / "analysis.json").write_text("{}", encoding="utf-8")
+    with _wav.open(str(work / "analysis_16k.wav"), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(bytes([0, 0]) * 16000)
+    result = mcp_server._analyze_impl(
+        str(Path(info.path)),
+        str(work),
+        "pt",
+        "large-v3",
+        True,
+        glossary=["TermoProprio"],
+        channel_profile="canal_principal",
+    )
+    assert result["ok"] is True
+    assert "Bernardes AI" in captured["glossary"]
+    assert "TermoProprio" in captured["glossary"]
+    manifest = _json.loads(
+        (work / "manifest.json").read_text(encoding="utf-8-sig")
+    )
+    assert manifest["channel_profile"] == "canal_principal"
+    assert "Bernardes AI" in manifest["glossary"]

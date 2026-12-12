@@ -851,7 +851,7 @@ def test_no_template_font_below_readable_floor() -> None:
     import re as _re
 
     all_params = {**_VALID_PARAMS, **_NEW_TEMPLATE_PARAMS}
-    assert len(all_params) == 12
+    assert len(all_params) == 16
     for name, params in all_params.items():
         html_content = render_template(
             name,  # type: ignore[arg-type]
@@ -1035,12 +1035,34 @@ _NEW_TEMPLATE_PARAMS: dict[str, dict] = {
         "position": "right",
         "items": ["Item um", "Item dois"],
     },
+    "code_block": {
+        "title": "exemplo.py",
+        "language": "python",
+        "lines": ["print('ola')", "print('mundo')"],
+        "highlight_lines": [1],
+    },
+    "terminal_command": {
+        "command": "uv run pytest -q",
+        "output": ["156 passed"],
+    },
+    "architecture_flow": {
+        "title": "Pipeline",
+        "nodes": [
+            {"label": "Captura"},
+            {"label": "Transcreve"},
+            {"label": "Publica"},
+        ],
+    },
+    "prompt_card": {
+        "prompt": "Explique o conceito em 3 linhas.",
+        "model": "modelo-x",
+    },
 }
 
 
 def test_twelve_templates_listed_and_rendered() -> None:
     listed = {item["name"]: item for item in list_templates()}
-    assert len(listed) == 12
+    assert len(listed) == 16
     for name, params in _NEW_TEMPLATE_PARAMS.items():
         html_content = render_template(
             name,  # type: ignore[arg-type]
@@ -1639,3 +1661,47 @@ def test_real_render_lower_third_and_quote_have_alpha(
         )
         assert probe.has_video
         assert probe_webm_has_alpha(out) is True
+
+
+def test_technical_templates_render_and_escape() -> None:
+    code_html = render_template(
+        "code_block",
+        {
+            "language": "python",
+            "lines": ["<script>alert(1)</script>", "a & b"],
+            "highlight_lines": [1],
+        },
+    )
+    assert "&lt;script&gt;" in code_html
+    assert "<script>alert" not in code_html
+    assert "code-line hl" in code_html
+    flow_html = render_template(
+        "architecture_flow",
+        {"nodes": [{"label": "A"}, {"label": "B"}, {"label": "C"}]},
+    )
+    assert "flow-label" in flow_html
+    assert flow_html.count("fn0") >= 1
+    with pytest.raises(
+        ValueError, match="architecture_flow:nodes"
+    ):
+        render_template("architecture_flow", {"nodes": []})
+
+
+def test_terminal_command_webm_has_alpha(tmp_path: Path) -> None:
+    html_content = render_template(
+        "terminal_command",
+        {"command": "uv run pytest -q", "output": ["156 passed"]},
+        width=320,
+        height=180,
+        duration_sec=1.0,
+    )
+    output = tmp_path / "terminal.webm"
+    render_html_alpha_webm(
+        html_content,
+        output,
+        width=320,
+        height=180,
+        fps=30,
+        duration_sec=1.0,
+    )
+    assert probe_webm_has_alpha(output) is True
