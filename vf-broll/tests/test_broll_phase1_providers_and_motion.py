@@ -2106,3 +2106,127 @@ def test_search_broll_shared_cache_dir_across_outputs(
     )
     assert second[0].candidate_id == first[0].candidate_id
     assert calls.get("api", 0) == calls_after_first
+
+
+def test_search_broll_shared_downloads_cache_single_http(
+    tmp_path: Path,
+) -> None:
+    image_bytes = _png_bytes(800, 600)
+    calls = {"cdn": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://api.openverse.org/v1/images/"):
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-dl-1",
+                            "title": "Cidade",
+                            "license": "cc0",
+                            "url": "https://cdn.test/city.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/city"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        }
+                    ]
+                },
+            )
+        if url.startswith("https://cdn.test/"):
+            calls["cdn"] += 1
+            return httpx.Response(200, content=image_bytes)
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    shared = tmp_path / "shared"
+    first, _w1 = search_broll(
+        "cidade",
+        tmp_path / "out1",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+        use_cache=False,
+        shared_cache_dir=str(shared),
+    )
+    assert len(first) == 1
+    assert calls["cdn"] == 1
+    assert list((shared / "downloads").glob("*"))
+    second, _w2 = search_broll(
+        "cidade",
+        tmp_path / "out2",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+        use_cache=False,
+        shared_cache_dir=str(shared),
+    )
+    assert len(second) == 1
+    assert calls["cdn"] == 1
+    assert second[0].local_path.startswith(
+        str((tmp_path / "out2").resolve())
+    )
+    assert Path(second[0].local_path).is_file()
+
+
+def test_search_broll_image_ranking_prefers_higher_resolution(
+    tmp_path: Path,
+) -> None:
+    small_bytes = _png_bytes(1024, 576)
+    big_bytes = _png_bytes(1920, 1080)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://api.openverse.org/v1/images/"):
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-small",
+                            "title": "cidade pequena",
+                            "license": "cc0",
+                            "url": "https://cdn.test/small.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/small"
+                            ),
+                            "width": 1024,
+                            "height": 576,
+                        },
+                        {
+                            "id": "ov-big",
+                            "title": "cidade grande",
+                            "license": "cc0",
+                            "url": "https://cdn.test/big.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/big"
+                            ),
+                            "width": 1920,
+                            "height": 1080,
+                        },
+                    ]
+                },
+            )
+        if url.endswith("small.png"):
+            return httpx.Response(200, content=small_bytes)
+        if url.endswith("big.png"):
+            return httpx.Response(200, content=big_bytes)
+        return httpx.Response(404)
+
+    candidates, _warnings = search_broll(
+        "cidade",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=2,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+    )
+    assert [c.width for c in candidates] == [1920, 1024]

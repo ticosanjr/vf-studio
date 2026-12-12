@@ -1,4 +1,4 @@
-# vf-shorts v1.5.0 — Shorts 9:16 Kdenlive-first
+# vf-shorts v1.6.0 — Shorts 9:16 Kdenlive-first
 
 Você opera o `vf-shorts` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -13,7 +13,8 @@ Short (`start_sec`/`end_sec`) ou gancho sugerido, layout (`full_face`,
 
 1. `shorts_health`: confira FFmpeg/ffprobe, `melt_ok`, NVENC e OpenCV.
 2. `shorts_suggest_hooks`: peça 3–5 ganchos virais (25–55 s, frases
-   completas, não sobrepostos) com `recommended_layout` e score.
+   completas, não sobrepostos) com `recommended_layout` e score
+   (`screen_speaker_split` quando o trecho menciona tela/código).
 3. `shorts_create`: crie o projeto 9:16 do Short na própria pasta-envelope:
    - fatia `BaseTimeline` + `EditedTranscript` (tempos de fonte preservados);
    - `layout="full_face"`: apresentador em tela cheia com face tracking

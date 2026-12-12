@@ -130,6 +130,12 @@ def _run_melt(
             stderr_file.close()
         except Exception:
             pass
+    # stderr_file was closed in the finally above (Windows-safe
+    # unlink/read); close again defensively before touching the path.
+    try:
+        stderr_file.close()
+    except Exception:  # noqa: BLE001 - already closed in finally
+        pass
     stderr_text = ""
     try:
         if stderr_path.is_file():

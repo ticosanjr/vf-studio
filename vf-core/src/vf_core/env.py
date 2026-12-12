@@ -190,8 +190,13 @@ def _fill_from_user_env(loaded: list[str]) -> list[str]:
     if not user_path.is_file():
         return loaded
     for key, value in _parse_env_file(user_path).items():
-        if os.environ.get(key) or key in loaded:
+        # Fill absent *and empty* values (an empty local KEY= must
+        # not shadow a real user value); never overwrite non-empty.
+        if os.environ.get(key):
+            continue
+        if not value:
             continue
         os.environ[key] = value
-        loaded.append(key)
+        if key not in loaded:
+            loaded.append(key)
     return loaded

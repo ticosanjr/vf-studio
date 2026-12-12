@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-import os
-import re
-import shutil
-import sys
 from pathlib import Path
 from typing import Any
 
 from vf_core.setup_local import (
     SetupError,
+    build_mcp_uv_command,
+    default_global_config_dirs,
+    find_package_guide,
+    find_package_project_root,
     mcp_setup_cli,
     register_mcp_package,
 )
@@ -30,55 +30,19 @@ _GUIDE_FILENAME = "VF_SHORTS_GUIDE.md"
 
 
 def _global_config_dirs() -> list[Path]:
-    roots = [(Path.home() / ".config" / "opencode").resolve()]
-    appdata = os.environ.get("APPDATA")
-    if appdata:
-        roots.append((Path(appdata) / "opencode").resolve())
-    return roots
+    return default_global_config_dirs()
 
 
 def _project_root() -> Path | None:
-    for parent in Path(__file__).resolve().parents:
-        pyproject = parent / "pyproject.toml"
-        if not pyproject.is_file():
-            continue
-        try:
-            text = pyproject.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        if re.search(r'^name\s*=\s*"vf-shorts"', text, re.MULTILINE):
-            return parent
-    return None
+    return find_package_project_root(Path(__file__), "vf-shorts")
 
 
 def _mcp_command() -> list[str]:
-    root = _project_root()
-    if root is not None and shutil.which("uv") is not None:
-        return [
-            "uv",
-            "run",
-            "--project",
-            str(root),
-            "vf-shorts-mcp",
-        ]
-    return [
-        str(Path(sys.executable).resolve()),
-        "-m",
-        "vf_shorts.mcp_server",
-    ]
+    return build_mcp_uv_command(_project_root(), "vf-shorts-mcp")
 
 
 def _guide_source() -> Path:
-    repository_guide = Path(__file__).resolve().parents[2] / "AGENTS.md"
-    if repository_guide.is_file():
-        return repository_guide
-    packaged_guide = Path(__file__).resolve().parent / "AGENTS.md"
-    if packaged_guide.is_file():
-        return packaged_guide
-    raise SetupError(
-        "AGENTS.md not found; reinstall vf-shorts with its package "
-        "data"
-    )
+    return find_package_guide(Path(__file__))
 
 
 def run(

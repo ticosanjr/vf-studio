@@ -14,6 +14,7 @@ from vf_core.contracts import (
     EditedWord,
     write_json_atomic,
 )
+from vf_core.workspace import write_text_atomic
 
 from .acoustic import estimate_noise_floor_db
 from .models import (
@@ -464,11 +465,11 @@ def _write_outputs(
 ) -> tuple[Path, Path]:
     plan_path = work_dir / "cut_plan.json"
     audit_path = work_dir / "cut_audit.md"
-    plan_path.write_text(
+    write_text_atomic(
+        plan_path,
         build.plan.model_dump_json(indent=2) + "\n",
-        encoding="utf-8",
     )
-    audit_path.write_text(_render_audit(build), encoding="utf-8")
+    write_text_atomic(audit_path, _render_audit(build))
     write_edited_transcript(
         work_dir,
         build.plan,
@@ -666,9 +667,9 @@ def _write_clip_review_artifacts(
     else:
         lines.append("Nenhum corte arriscado.")
     lines.append("")
-    (work_dir / "review_script.md").write_text(
+    write_text_atomic(
+        work_dir / "review_script.md",
         "\n".join(lines),
-        encoding="utf-8",
     )
 
     ordered = sorted(clips, key=lambda item: item.start_sample)
@@ -710,9 +711,9 @@ def _write_clip_review_artifacts(
             f"{reason} | {clip.text or '[sem texto]'} | "
             f"{next_text} |"
         )
-    (work_dir / "dropped_clips_diff.md").write_text(
+    write_text_atomic(
+        work_dir / "dropped_clips_diff.md",
         "\n".join(diff_lines) + "\n",
-        encoding="utf-8",
     )
 
 

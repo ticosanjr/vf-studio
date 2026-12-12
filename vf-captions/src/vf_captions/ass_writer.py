@@ -85,6 +85,7 @@ def _active_word_events(
     animate: bool = True,
 ) -> list[tuple[float, float, str, str]]:
     events: list[tuple[float, float, str, str]] = []
+    last_end_cs = 0
     for chunk in chunks:
         lines = _line_groups(chunk)
         previous_end = chunk.start_sec
@@ -109,6 +110,12 @@ def _active_word_events(
                 end = max(start + 0.01, raw_end)
             if end <= start:
                 end = start + 0.01
+            # Inter-chunk monotonicity at centisecond level: never
+            # start before the previous event's quantized end.
+            start_cs = max(int(round(start * 100)), last_end_cs)
+            end_cs = max(int(round(end * 100)), start_cs + 1)
+            start, end = start_cs / 100, end_cs / 100
+            last_end_cs = end_cs
             rendered_lines: list[str] = []
             for line in lines:
                 parts: list[str] = []
@@ -162,6 +169,7 @@ def _karaoke_events(
     animate: bool = True,
 ) -> list[tuple[float, float, str, str]]:
     events: list[tuple[float, float, str, str]] = []
+    last_end_cs = 0
     for chunk in chunks:
         lines: list[str] = []
         for line in _line_groups(chunk):
@@ -177,10 +185,15 @@ def _karaoke_events(
             event_text = "{\\fad(50,30)}" + event_text
         if chunk.avoid_bottom_overlap:
             event_text = "{\\an8}" + event_text
+        ev_start = chunk.start_sec
+        ev_end = max(chunk.end_sec, chunk.start_sec + 0.01)
+        start_cs = max(int(round(ev_start * 100)), last_end_cs)
+        end_cs = max(int(round(ev_end * 100)), start_cs + 1)
+        last_end_cs = end_cs
         events.append(
             (
-                chunk.start_sec,
-                max(chunk.end_sec, chunk.start_sec + 0.01),
+                start_cs / 100,
+                end_cs / 100,
                 chunk.preset.name,
                 event_text,
             )

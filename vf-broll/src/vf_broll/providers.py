@@ -6,6 +6,7 @@ import html
 import json
 import os
 import re
+import shutil
 import threading
 import time
 import unicodedata
@@ -258,6 +259,19 @@ def _relevance_score(query: str, title: str) -> float:
     title_tokens = set(_fold_tokens(title))
     matched = len(query_tokens & title_tokens)
     return matched / len(query_tokens)
+
+
+def _resolution_bonus(width: int) -> float:
+    """Deterministic image-resolution ranking bonus (tie-break)."""
+    if width <= 0:
+        return 0.0
+    if width >= 1920:
+        return 0.15
+    if width >= 1280:
+        return 0.07
+    if width < 900:
+        return -0.10
+    return 0.0
 
 
 def _license_version_from_text(raw: object) -> str:
@@ -900,6 +914,53 @@ def _download_with_limit(
     return total
 
 
+def _shared_downloads_dir(
+    output_dir: Path,
+    shared_cache_dir: str | Path | None,
+) -> Path | None:
+    """Shared downloads dir when a shared cache is active."""
+    if shared_cache_dir is None and not os.environ.get(
+        "VF_STUDIO_CACHE_DIR", ""
+    ).strip():
+        return None
+    return (
+        resolve_shared_cache_dir(output_dir, shared_cache_dir)
+        / "downloads"
+    )
+
+
+def _cached_download_file(
+    downloads_dir: Path | None,
+    filename: str,
+) -> Path | None:
+    if downloads_dir is None:
+        return None
+    candidate = downloads_dir / filename
+    try:
+        if candidate.is_file() and candidate.stat().st_size > 0:
+            return candidate
+    except OSError:
+        return None
+    return None
+
+
+def _store_in_download_cache(
+    downloads_dir: Path | None,
+    filename: str,
+    prepared: Path,
+) -> None:
+    if downloads_dir is None:
+        return
+    downloads_dir.mkdir(parents=True, exist_ok=True)
+    dest = downloads_dir / filename
+    temporary = downloads_dir / f".{filename}.{uuid4().hex}.tmp"
+    try:
+        shutil.copyfile(prepared, temporary)
+        os.replace(temporary, dest)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _validated_candidate(
     candidate: BrollCandidate,
     destination_dir: Path,
@@ -907,6 +968,7 @@ def _validated_candidate(
     *,
     min_long_side: int,
     orientation: Orientation,
+    downloads_dir: Path | None = None,
 ) -> BrollCandidate:
     if candidate.provider == "local":
         local = Path(candidate.local_path or candidate.download_url)
@@ -938,12 +1000,18 @@ def _validated_candidate(
         f"{destination.name}.tmp.{uuid4().hex}"
     )
     try:
-        _download_with_limit(
-            client,
-            candidate.download_url,
-            temporary,
-            is_video=candidate.kind == "video",
+        cached = _cached_download_file(
+            downloads_dir, destination.name
         )
+        if cached is not None:
+            shutil.copyfile(cached, temporary)
+        else:
+            _download_with_limit(
+                client,
+                candidate.download_url,
+                temporary,
+                is_video=candidate.kind == "video",
+            )
         if candidate.kind == "image":
             width, height = _validate_image_file(
                 temporary,
@@ -974,7 +1042,7 @@ def _validated_candidate(
             if not _orientation_matches(width, height, orientation):
                 raise ValueError("asset_orientation_mismatch")
             temporary.replace(destination)
-        return candidate.model_copy(
+        validated = candidate.model_copy(
             update={
                 "local_path": str(destination.resolve()),
                 "width": width,
@@ -982,6 +1050,10 @@ def _validated_candidate(
                 "duration_sec": duration,
             }
         )
+        _store_in_download_cache(
+            downloads_dir, destination.name, destination
+        )
+        return validated
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -993,15 +1065,20 @@ def download_candidate(
     transport: httpx.BaseTransport | None = None,
     min_long_side: int = MIN_LONG_SIDE,
     orientation: Orientation = "any",
+    shared_cache_dir: str | Path | None = None,
 ) -> BrollCandidate:
     """Download and validate one candidate into ``destination_dir``."""
+    dest_dir = Path(destination_dir)
     with _build_client(transport) as client:
         return _validated_candidate(
             candidate,
-            Path(destination_dir),
+            dest_dir,
             client,
             min_long_side=min_long_side,
             orientation=orientation,
+            downloads_dir=_shared_downloads_dir(
+                dest_dir, shared_cache_dir
+            ),
         )
 
 
@@ -1466,8 +1543,10 @@ def search_broll(
                 if current_kind == "image":
                     candidates = sorted(
                         candidates,
-                        key=lambda item: item.width >= 1280,
-                        reverse=True,
+                        key=lambda item: -(
+                            item.relevance_score
+                            + _resolution_bonus(item.width)
+                        ),
                     )
             for candidate in candidates:
                 if len(results) >= limit:
@@ -1479,6 +1558,9 @@ def search_broll(
                         client,
                         min_long_side=min_long_side,
                         orientation=orientation,
+                        downloads_dir=_shared_downloads_dir(
+                            output, shared_cache_dir
+                        ),
                     )
                 except (
                     httpx.HTTPError,

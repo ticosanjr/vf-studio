@@ -1523,3 +1523,69 @@ def test_suggest_camera_fx_snaps_to_v1_cut() -> None:
     )
     assert suggestions
     assert suggestions[0].start_sec == pytest.approx(10.0)
+
+
+def test_snap_to_v1_boundaries_rejects_blocked_and_shrink() -> None:
+    from types import SimpleNamespace
+
+    from vf_motion.camera_fx import _snap_to_v1_boundaries
+    from vf_motion.models import CameraFxSuggestion
+
+    def _clip(start_frame: int, duration: int):
+        return SimpleNamespace(
+            timeline_in_frame=start_frame,
+            duration_frames=duration,
+        )
+
+    base = SimpleNamespace(
+        profile=SimpleNamespace(fps_num=30, fps_den=1),
+        tracks=[
+            SimpleNamespace(
+                kind="video",
+                clips=[_clip(0, 300), _clip(300, 300)],
+            )
+        ],
+    )
+    blocked = [
+        CameraFxSuggestion(
+            start_sec=10.15, end_sec=12.0, effect="punch_in"
+        )
+    ]
+    snapped = _snap_to_v1_boundaries(
+        blocked, base, blocked_windows=[(9.5, 10.5)], duration_sec=20.0
+    )
+    # Snapping start to the 10.0 cut would intersect the blocked
+    # window, so the original edge is kept.
+    assert snapped[0].start_sec == pytest.approx(10.15)
+
+    shrinking = [
+        CameraFxSuggestion(
+            start_sec=9.9, end_sec=10.4, effect="punch_in"
+        )
+    ]
+    snapped2 = _snap_to_v1_boundaries(
+        shrinking, base, blocked_windows=[], duration_sec=20.0
+    )
+    # Either snap would shrink below 1.0 s: keep original edges.
+    assert snapped2[0].start_sec == pytest.approx(9.9)
+    assert snapped2[0].end_sec == pytest.approx(10.4)
+
+    beyond = [
+        CameraFxSuggestion(
+            start_sec=18.0, end_sec=19.9, effect="punch_in"
+        )
+    ]
+    snapped3 = _snap_to_v1_boundaries(
+        beyond, base, blocked_windows=[], duration_sec=19.95
+    )
+    assert snapped3[0].end_sec == pytest.approx(19.9)
+
+    free = [
+        CameraFxSuggestion(
+            start_sec=10.15, end_sec=12.0, effect="punch_in"
+        )
+    ]
+    snapped4 = _snap_to_v1_boundaries(
+        free, base, blocked_windows=[], duration_sec=20.0
+    )
+    assert snapped4[0].start_sec == pytest.approx(10.0)

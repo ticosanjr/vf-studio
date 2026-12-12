@@ -161,11 +161,21 @@ def _configured_values(
     env_path: Path,
     fallback_path: Path | None = None,
 ) -> dict[str, str]:
+    # Runtime precedence: workspace .env > ~/.vf-studio/.env.
+    # Here env_path is the persistent/explicit file and
+    # fallback_path is the local workspace .env, so the local
+    # values merge last (empty values never shadow real ones).
     values: dict[str, str] = {}
-    if fallback_path is not None and fallback_path.is_file():
-        values.update(_parse_env_file(fallback_path))
-    if env_path.is_file():
-        values.update(_parse_env_file(env_path))
+
+    def _merge(path: Path) -> None:
+        if path.is_file():
+            for key, value in _parse_env_file(path).items():
+                if value:
+                    values[key] = value
+
+    _merge(env_path)
+    if fallback_path is not None:
+        _merge(fallback_path)
     for spec in API_SPECS:
         env_key = str(spec["env_key"])
         if not values.get(env_key) and os.environ.get(env_key):
@@ -302,6 +312,22 @@ def _upsert_both(
     if mirror_path is not None and mirror_path != env_path:
         upsert_env_key(mirror_path, key, value)
 
+def _clear_key(
+    env_path: Path,
+    mirror_path: Path | None,
+    key: str,
+) -> None:
+    """Clear a key in the primary file and mirrored local .env.
+
+    The mirror is only written when it actually contains the key,
+    so an unset never creates stray ``KEY=`` lines locally.
+    """
+    upsert_env_key(env_path, key, "")
+    if mirror_path is None or mirror_path == env_path:
+        return
+    if mirror_path.is_file() and _parse_env_file(mirror_path).get(key):
+        upsert_env_key(mirror_path, key, "")
+
 def interactive_menu(
     env_path: Path,
     *,
@@ -398,7 +424,7 @@ def interactive_menu(
             print_fn("Valor mantido.")
             continue
         if normalised.casefold() == "limpar":
-            _upsert_both(env_path, mirror_path, str(spec["env_key"]), "")
+            _clear_key(env_path, mirror_path, str(spec["env_key"]))
             print_fn(f"{spec['env_key']} removida.")
             continue
         _upsert_both(env_path, mirror_path, str(spec["env_key"]), normalised)
@@ -504,7 +530,7 @@ def main(
         if spec is None:
             print("Erro: chave não suportada para --unset.")
             return 1
-        _upsert_both(env_path, mirror_path, str(spec["env_key"]), "")
+        _clear_key(env_path, mirror_path, str(spec["env_key"]))
         print(f"{spec['env_key']} removida de {env_path}.")
         return 0
 

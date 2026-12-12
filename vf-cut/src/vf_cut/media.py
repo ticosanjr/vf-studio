@@ -17,8 +17,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 import numpy as np
+from vf_core.workspace import write_text_atomic
 
 from .acoustic import find_valley_midpoint
 from .models import MediaInfo
@@ -289,12 +291,10 @@ def _ffmpeg_timeout(duration_sec: float | None) -> int:
 
 
 def _write_json_atomic(path: Path, payload: object) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(
+    write_text_atomic(
+        path,
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
     )
-    os.replace(temporary, path)
 
 
 def _analysis_cache_payload(
@@ -769,7 +769,7 @@ def extract_analysis_wav(
 
     if duration_sec is None:
         duration_sec = probe_media(source).duration_sec
-    temporary = output.with_name(f".{output.stem}.tmp{output.suffix}")
+    temporary = output.with_name(f".{output.stem}.{uuid4().hex}.tmp{output.suffix}")
     ffmpeg = find_ffmpeg()
     try:
         _run(
@@ -1056,7 +1056,7 @@ def normalize_analysis_wav_linear(
     )
     gain_db = max(-12.0, min(20.0, target_lufs - input_lufs))
     ffmpeg = find_ffmpeg()
-    temporary = output.with_name(f".{output.stem}.tmp{output.suffix}")
+    temporary = output.with_name(f".{output.stem}.{uuid4().hex}.tmp{output.suffix}")
     try:
         _run(
             [
@@ -1114,39 +1114,9 @@ def normalize_loudness_single_pass(
     output.parent.mkdir(parents=True, exist_ok=True)
 
     ffmpeg = find_ffmpeg()
-    temporary = output.with_name(f".{output.stem}.tmp{output.suffix}")
-    _run(
-        [
-            ffmpeg,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            str(source),
-            "-af",
-            (
-                f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra}"
-                ":linear=false,aresample=48000"
-            ),
-            "-c:a",
-            "pcm_s24le",
-            "-ar",
-            "48000",
-            str(temporary),
-        ],
-        timeout=_ffmpeg_timeout(source.stat().st_size / 96_000.0),
-    )
-
-    measured = measure_loudness(
-        temporary,
-        target_lufs=target_lufs,
-        true_peak=true_peak,
-        lra=lra,
-    )
-    correction = target_lufs - measured
-    if abs(correction) > 1.0:
-        corrected = output.with_name(f".{output.stem}.corrected{output.suffix}")
+    corrected_path: Path | None = None
+    try:
+        temporary = output.with_name(f".{output.stem}.{uuid4().hex}.tmp{output.suffix}")
         _run(
             [
                 ffmpeg,
@@ -1155,28 +1125,65 @@ def normalize_loudness_single_pass(
                 "error",
                 "-y",
                 "-i",
-                str(temporary),
+                str(source),
                 "-af",
-                f"volume={correction:.3f}dB,aresample=48000",
+                (
+                    f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra}"
+                    ":linear=false,aresample=48000"
+                ),
                 "-c:a",
                 "pcm_s24le",
                 "-ar",
                 "48000",
-                str(corrected),
+                str(temporary),
             ],
             timeout=_ffmpeg_timeout(source.stat().st_size / 96_000.0),
         )
-        temporary.unlink(missing_ok=True)
-        temporary = corrected
+
         measured = measure_loudness(
             temporary,
             target_lufs=target_lufs,
             true_peak=true_peak,
             lra=lra,
         )
+        correction = target_lufs - measured
+        if abs(correction) > 1.0:
+            corrected = output.with_name(f".{output.stem}.{uuid4().hex}.corrected{output.suffix}")
+            corrected_path = corrected
+            _run(
+                [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-i",
+                    str(temporary),
+                    "-af",
+                    f"volume={correction:.3f}dB,aresample=48000",
+                    "-c:a",
+                    "pcm_s24le",
+                    "-ar",
+                    "48000",
+                    str(corrected),
+                ],
+                timeout=_ffmpeg_timeout(source.stat().st_size / 96_000.0),
+            )
+            temporary.unlink(missing_ok=True)
+            temporary = corrected
+            measured = measure_loudness(
+                temporary,
+                target_lufs=target_lufs,
+                true_peak=true_peak,
+                lra=lra,
+            )
 
-    os.replace(temporary, output)
-    return measured
+        os.replace(temporary, output)
+        return measured
+    finally:
+        temporary.unlink(missing_ok=True)
+        if corrected_path is not None:
+            corrected_path.unlink(missing_ok=True)
 
 
 def normalize_loudness_2pass(
@@ -1211,41 +1218,15 @@ def normalize_loudness_2pass(
         raise MediaError(f"loudnorm payload missing keys: {sorted(missing)}")
 
     ffmpeg = find_ffmpeg()
-    temporary = output.with_name(f".{output.stem}.tmp.wav")
-    filter_graph = (
-        f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra}:"
-        f"measured_I={first['input_i']}:measured_TP={first['input_tp']}:"
-        f"measured_LRA={first['input_lra']}:measured_thresh={first['input_thresh']}:"
-        f"offset={first['target_offset']}:linear=true,aresample=48000"
-    )
-    _run(
-        [
-            ffmpeg,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            str(source),
-            "-af",
-            filter_graph,
-            "-c:a",
-            "pcm_s24le",
-            "-ar",
-            "48000",
-            str(temporary),
-        ]
-    )
-
-    measured = measure_loudness(
-        temporary,
-        target_lufs=target_lufs,
-        true_peak=true_peak,
-        lra=lra,
-    )
-    correction = target_lufs - measured
-    if abs(correction) > 0.7:
-        corrected = output.with_name(f".{output.stem}.corrected.wav")
+    corrected_path: Path | None = None
+    try:
+        temporary = output.with_name(f".{output.stem}.{uuid4().hex}.tmp.wav")
+        filter_graph = (
+            f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra}:"
+            f"measured_I={first['input_i']}:measured_TP={first['input_tp']}:"
+            f"measured_LRA={first['input_lra']}:measured_thresh={first['input_thresh']}:"
+            f"offset={first['target_offset']}:linear=true,aresample=48000"
+        )
         _run(
             [
                 ffmpeg,
@@ -1254,24 +1235,57 @@ def normalize_loudness_2pass(
                 "error",
                 "-y",
                 "-i",
-                str(temporary),
+                str(source),
                 "-af",
-                f"volume={correction:.3f}dB,aresample=48000",
+                filter_graph,
                 "-c:a",
                 "pcm_s24le",
                 "-ar",
                 "48000",
-                str(corrected),
+                str(temporary),
             ]
         )
-        temporary.unlink(missing_ok=True)
-        temporary = corrected
+
         measured = measure_loudness(
             temporary,
             target_lufs=target_lufs,
             true_peak=true_peak,
             lra=lra,
         )
+        correction = target_lufs - measured
+        if abs(correction) > 0.7:
+            corrected = output.with_name(f".{output.stem}.{uuid4().hex}.corrected.wav")
+            corrected_path = corrected
+            _run(
+                [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-i",
+                    str(temporary),
+                    "-af",
+                    f"volume={correction:.3f}dB,aresample=48000",
+                    "-c:a",
+                    "pcm_s24le",
+                    "-ar",
+                    "48000",
+                    str(corrected),
+                ]
+            )
+            temporary.unlink(missing_ok=True)
+            temporary = corrected
+            measured = measure_loudness(
+                temporary,
+                target_lufs=target_lufs,
+                true_peak=true_peak,
+                lra=lra,
+            )
 
-    temporary.replace(output)
-    return measured
+        temporary.replace(output)
+        return measured
+    finally:
+        temporary.unlink(missing_ok=True)
+        if corrected_path is not None:
+            corrected_path.unlink(missing_ok=True)

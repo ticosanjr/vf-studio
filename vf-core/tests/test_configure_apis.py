@@ -317,3 +317,55 @@ def test_main_without_env_file_persists_to_user_env(
     assert "PIXABAY_API_KEY=abcd1234secret" in (
         workspace / ".env"
     ).read_text(encoding="utf-8")
+
+
+def test_configured_values_local_wins_over_user(tmp_path: Path) -> None:
+    user_env = tmp_path / "user.env"
+    local_env = tmp_path / "local.env"
+    user_env.write_text(
+        "PIXABAY_API_KEY=user_key\nFREESOUND_API_KEY=fs_user\n",
+        encoding="utf-8",
+    )
+    local_env.write_text(
+        "PIXABAY_API_KEY=local_key\n", encoding="utf-8"
+    )
+    values = configure_apis._configured_values(user_env, local_env)
+    # Runtime precedence: workspace .env > persistent user .env.
+    assert values["PIXABAY_API_KEY"] == "local_key"
+    assert values["FREESOUND_API_KEY"] == "fs_user"
+
+
+def test_main_unset_clears_user_and_local_mirror_only_if_present(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / ".env").write_text(
+        "PIXABAY_API_KEY=local_secret\nOUTRA=1\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(workspace)
+    rc = configure_apis.main(["--set", "PIXABAY_API_KEY=abcd1234secret"])
+    assert rc == 0
+    rc = configure_apis.main(["--unset", "PIXABAY_API_KEY"])
+    assert rc == 0
+    user_env = home / ".vf-studio" / ".env"
+    assert "abcd1234secret" not in user_env.read_text(encoding="utf-8")
+    local_text = (workspace / ".env").read_text(encoding="utf-8")
+    assert "local_secret" not in local_text
+    assert "OUTRA=1" in local_text
+
+    # Unset when the mirror does not contain the key must not
+    # create a stray KEY= line locally.
+    workspace2 = tmp_path / "ws2"
+    workspace2.mkdir()
+    (workspace2 / ".env").write_text("OUTRA=2\n", encoding="utf-8")
+    monkeypatch.chdir(workspace2)
+    rc = configure_apis.main(["--unset", "PIXABAY_API_KEY"])
+    assert rc == 0
+    assert "PIXABAY_API_KEY" not in (workspace2 / ".env").read_text(
+        encoding="utf-8"
+    )

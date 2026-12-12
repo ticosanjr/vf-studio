@@ -100,7 +100,13 @@ def load_channel_profile(
     """
     wanted = str(name or "default").strip() or "default"
     if profile_path is not None:
-        return _load_profile_file(Path(profile_path).expanduser())
+        explicit = Path(profile_path).expanduser()
+        if not explicit.is_absolute() and search_from is not None:
+            base = Path(search_from).expanduser()
+            if base.is_file():
+                base = base.parent
+            explicit = base / explicit
+        return _load_profile_file(explicit)
     if search_from is not None:
         local = (
             Path(search_from).expanduser() / "channel_profile.json"

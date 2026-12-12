@@ -847,3 +847,184 @@ def test_suggest_cues_visual_manifests_only_basic_at_visual_starts() -> None:
     assert 10.0 in starts and 60.0 in starts
     assert all(cue.start_sec >= 0.5 for cue in sfx)
     assert all(cue.reason != "uniform_distribution" for cue in sfx)
+
+
+def test_tight_adaptive_no_pumping_on_short_pauses() -> None:
+    keyframes = build_ducking_keyframes(
+        0.0,
+        12.0,
+        [(0.0, 3.0), (3.25, 6.0), (6.25, 9.0)],
+        fps_num=30,
+        fps_den=1,
+        ducking_mode="tight_adaptive",
+    )
+    # Pauses of 0.25 s never rise back to base gain (-18 dB).
+    between = [
+        item
+        for item in keyframes
+        if 90 < int(item["frame_offset"]) < 270  # type: ignore[arg-type]
+    ]
+    assert all(float(item["db"]) == -30.0 for item in between)  # type: ignore[arg-type]
+    base_frames = [
+        int(item["frame_offset"])  # type: ignore[arg-type]
+        for item in keyframes
+        if float(item["db"]) == -18.0  # type: ignore[arg-type]
+    ]
+    assert base_frames == [284]  # only after the final interval
+
+
+def test_tight_adaptive_breath_smooth_envelope() -> None:
+    keyframes = build_ducking_keyframes(
+        0.0,
+        30.0,
+        [(0.0, 25.0)],
+        fps_num=30,
+        fps_den=1,
+        ducking_mode="tight_adaptive",
+        breath_points_sec=[10.0],
+    )
+    by_frame = {
+        int(item["frame_offset"]): float(item["db"])  # type: ignore[arg-type]
+        for item in keyframes
+    }
+    # Elevated plateau at duck+4.5 = -25.5 around the breath point,
+    # with duck-level points 0.35 s before/after the ramps.
+    assert by_frame[300] == -25.5
+    assert by_frame[312] == -25.5
+    assert by_frame[290] == -30.0 or by_frame[289] == -30.0
+    assert by_frame[322] == -30.0 or by_frame[323] == -30.0
+    # No single-frame jump: consecutive keyframe deltas near the
+    # breath are the ramp steps, never duck->elevated in one frame.
+    frames_sorted = sorted(by_frame)
+    for prev, cur in zip(frames_sorted, frames_sorted[1:], strict=False):
+        if 280 <= cur <= 330:
+            assert abs(by_frame[cur] - by_frame[prev]) <= 4.5
+
+
+def test_cues_skip_broll_suppressed_by_motion_v3() -> None:
+    from vf_audio.cues import suggest_audio_cues
+
+    transcript = _transcript(
+        [_sentence(0, 0.0, 4.0, "frase generica inicial aqui")],
+        duration=100.0,
+    )
+    broll = StageManifest(
+        stage="broll",
+        base_video="/tmp/x.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="b_suppressed",
+                stage="broll",
+                kind="video",
+                path="/tmp/b.mp4",
+                start_sec=10.0,
+                end_sec=13.0,
+                duration_sec=3.0,
+                z_hint=10,
+                approved=True,
+            ),
+            AssetEntry(
+                asset_id="b_kept",
+                stage="broll",
+                kind="video",
+                path="/tmp/b2.mp4",
+                start_sec=30.0,
+                end_sec=34.0,
+                duration_sec=4.0,
+                z_hint=10,
+                approved=True,
+            ),
+        ],
+        created_at_utc="2026-01-01T00:00:00Z",
+    )
+    motion = StageManifest(
+        stage="motion",
+        base_video="/tmp/x.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="m1",
+                stage="motion",
+                kind="video",
+                path="/tmp/m.webm",
+                start_sec=9.0,
+                end_sec=15.0,
+                duration_sec=6.0,
+                z_hint=20,
+                approved=True,
+                meta={"template": "kpi_counter"},
+            )
+        ],
+        created_at_utc="2026-01-01T00:00:00Z",
+    )
+    cues = suggest_audio_cues(
+        transcript,
+        broll_manifest=broll,
+        motion_manifest=motion,
+        max_sfx=10,
+        min_sfx_gap_sec=1.0,
+    )
+    sfx_starts = {cue.start_sec for cue in cues if cue.kind == "sfx"}
+    assert 10.0 not in sfx_starts
+    assert 30.0 in sfx_starts
+    assert 9.0 in sfx_starts
+
+
+def test_cues_bucket_tie_prefers_motion_over_broll() -> None:
+    from vf_audio.cues import suggest_audio_cues
+
+    transcript = _transcript(
+        [_sentence(0, 0.0, 4.0, "frase generica inicial aqui")],
+        duration=100.0,
+    )
+    broll = StageManifest(
+        stage="broll",
+        base_video="/tmp/x.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="b1",
+                stage="broll",
+                kind="video",
+                path="/tmp/b.mp4",
+                start_sec=10.0,
+                end_sec=12.0,
+                duration_sec=2.0,
+                z_hint=10,
+                approved=True,
+            )
+        ],
+        created_at_utc="2026-01-01T00:00:00Z",
+    )
+    motion = StageManifest(
+        stage="motion",
+        base_video="/tmp/x.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="m1",
+                stage="motion",
+                kind="video",
+                path="/tmp/m.webm",
+                start_sec=13.0,
+                end_sec=15.0,
+                duration_sec=2.0,
+                z_hint=20,
+                approved=True,
+                meta={"template": "kpi_counter"},
+            )
+        ],
+        created_at_utc="2026-01-01T00:00:00Z",
+    )
+    cues = suggest_audio_cues(
+        transcript,
+        broll_manifest=broll,
+        motion_manifest=motion,
+        max_sfx=10,
+        min_sfx_gap_sec=1.0,
+    )
+    in_bucket = [
+        cue
+        for cue in cues
+        if cue.kind == "sfx" and 10.0 <= cue.start_sec < 20.0
+    ]
+    assert len(in_bucket) == 1
+    assert in_bucket[0].start_sec == 13.0
+    assert in_bucket[0].category == "hit"

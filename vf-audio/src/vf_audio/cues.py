@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -209,6 +210,50 @@ def _captions_plan_anchors(
     return anchors
 
 
+def _v3_suppression_windows(
+    motion_manifest: StageManifest | None,
+) -> list[tuple[float, float]]:
+    """Approved V3 (z 15..25) windows that suppress B-roll."""
+    if motion_manifest is None:
+        return []
+    windows: list[tuple[float, float]] = []
+    for asset in motion_manifest.assets:
+        if not asset.approved:
+            continue
+        if not (15 <= int(asset.z_hint) <= 25):
+            continue
+        if (asset.meta or {}).get("allow_broll_overlap") is True:
+            continue
+        windows.append((float(asset.start_sec), float(asset.end_sec)))
+    return sorted(windows)
+
+
+def _free_segment_start(
+    start: float,
+    end: float,
+    windows: Sequence[tuple[float, float]],
+) -> float | None:
+    """Start of the largest free segment >= 2.0 s, or None."""
+    segments: list[tuple[float, float]] = [(start, end)]
+    for win_start, win_end in windows:
+        remaining: list[tuple[float, float]] = []
+        for seg_start, seg_end in segments:
+            if win_end <= seg_start or win_start >= seg_end:
+                remaining.append((seg_start, seg_end))
+                continue
+            if win_start > seg_start:
+                remaining.append((seg_start, min(win_start, seg_end)))
+            if win_end < seg_end:
+                remaining.append((max(win_end, seg_start), seg_end))
+        segments = remaining
+        if not segments:
+            break
+    kept = [seg for seg in segments if seg[1] - seg[0] >= 2.0]
+    if not kept:
+        return None
+    return max(kept, key=lambda seg: seg[1] - seg[0])[0]
+
+
 def suggest_audio_cues(
     transcript: EditedTranscript,
     *,
@@ -293,13 +338,19 @@ def suggest_audio_cues(
                     ["editorial_turn"],
                 )
             )
+    v3_windows = _v3_suppression_windows(motion_manifest)
     if broll_manifest is not None:
         for asset in broll_manifest.assets:
             if not asset.approved:
                 continue
+            anchor_start = _free_segment_start(
+                float(asset.start_sec), float(asset.end_sec), v3_windows
+            )
+            if anchor_start is None:
+                continue
             anchors.append(
                 (
-                    float(asset.start_sec),
+                    float(anchor_start),
                     4.0,
                     "whoosh",
                     "broll_transition",
@@ -383,7 +434,17 @@ def suggest_audio_cues(
             if bucket_start <= anchor[0] < bucket_end
             or (bucket == max_sfx - 1 and anchor[0] == bucket_end)
         ]
-        in_bucket.sort(key=lambda item: (-item[1], item[0]))
+        def _bucket_rank(item: tuple) -> int:
+            reason = str(item[3])
+            if reason.startswith("motion_"):
+                return 0
+            if reason == "broll_transition":
+                return 1
+            return 2
+
+        in_bucket.sort(
+            key=lambda item: (-item[1], _bucket_rank(item), item[0])
+        )
         chosen: tuple[float, float, SfxCategory, str, list[str]] | None = None
         for anchor in in_bucket:
             if accepted and (

@@ -319,15 +319,22 @@ def atomic_replace_with_lock_fallback(
             target.with_name(f"{target.stem}_{index}{target.suffix}")
             for index in range(2, 100)
         )
-    for candidate in candidates:
-        try:
-            os.replace(source, candidate)
+    delays = (0.02, 0.05, 0.10, 0.20, 0.40)
+    for candidate_index, candidate in enumerate(candidates):
+        # The real target gets a Windows-lock retry before falling
+        # back to suffixed names; suffixed candidates try once.
+        max_attempts = len(delays) + 1 if candidate_index == 0 else 1
+        for attempt in range(max_attempts):
+            try:
+                os.replace(source, candidate)
+            except PermissionError:
+                if attempt + 1 < max_attempts:
+                    time.sleep(delays[attempt])
+                    continue
+                break
             if candidate == target:
                 return candidate, None
             return candidate, "output_file_locked_used_suffix"
-        except PermissionError:
-            if not auto_suffix_if_locked:
-                break
     raise CoreMediaError(
         "output file is locked; close it in the player before "
         "exporting again",
@@ -424,9 +431,20 @@ def probe_webm_has_alpha(path: str | Path) -> bool:
         if not tag_ok:
             return False
         ffmpeg = find_ffmpeg()
+        decode_kwargs: dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "capture_output": True,
+            "timeout": 15.0,
+            "check": False,
+        }
+        if sys.platform == "win32":
+            decode_kwargs["creationflags"] = getattr(
+                subprocess, "CREATE_NO_WINDOW", 0
+            )
         decoded = subprocess.run(
             [
                 ffmpeg,
+                "-nostdin",
                 "-v",
                 "error",
                 "-c:v",
@@ -441,9 +459,7 @@ def probe_webm_has_alpha(path: str | Path) -> bool:
                 "rgba",
                 "-",
             ],
-            capture_output=True,
-            timeout=60,
-            check=False,
+            **decode_kwargs,
         )
         if decoded.returncode != 0:
             return False

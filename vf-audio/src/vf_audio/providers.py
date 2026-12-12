@@ -6,6 +6,7 @@ import html
 import json
 import os
 import re
+import shutil
 import time
 import unicodedata
 from collections.abc import Sequence
@@ -961,15 +962,91 @@ def _audio_suffix(url: str) -> str:
     return suffix if suffix in AUDIO_EXTENSIONS else ".mp3"
 
 
+def _shared_downloads_dir(
+    output_dir: Path,
+    shared_cache_dir: str | Path | None,
+) -> Path | None:
+    """Shared downloads dir when a shared cache is active."""
+    if shared_cache_dir is None and not os.environ.get(
+        "VF_STUDIO_CACHE_DIR", ""
+    ).strip():
+        return None
+    return (
+        resolve_shared_cache_dir(output_dir, shared_cache_dir)
+        / "downloads"
+    )
+
+
+def _cached_download(
+    downloads_dir: Path | None,
+    safe_id: str,
+) -> Path | None:
+    """First non-empty cached download for ``safe_id``, if any."""
+    if downloads_dir is None or not downloads_dir.is_dir():
+        return None
+    for candidate in sorted(downloads_dir.glob(f"{safe_id}.*")):
+        try:
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _store_in_download_cache(
+    downloads_dir: Path | None,
+    safe_id: str,
+    prepared_wav: Path,
+) -> None:
+    if downloads_dir is None:
+        return
+    downloads_dir.mkdir(parents=True, exist_ok=True)
+    dest = downloads_dir / f"{safe_id}.wav"
+    temporary = downloads_dir / f".{safe_id}.{uuid4().hex}.tmp"
+    try:
+        shutil.copyfile(prepared_wav, temporary)
+        os.replace(temporary, dest)
+    finally:
+        temporary.unlink(missing_ok=True)
+
 def _download_prepared(
     candidate: AudioCandidate,
     output_dir: Path,
     client: httpx.Client,
+    *,
+    downloads_dir: Path | None = None,
 ) -> AudioCandidate:
     pool_dir = Path(output_dir) / "audio_pool"
     pool_dir.mkdir(parents=True, exist_ok=True)
     stem = _safe_stem(candidate.candidate_id)
     dest = pool_dir / f"{stem}.wav"
+    cached = _cached_download(downloads_dir, stem)
+    if cached is not None:
+        try:
+            shutil.copyfile(cached, dest)
+            probe = probe_media(dest)
+        except (OSError, CoreMediaError):
+            dest.unlink(missing_ok=True)
+        else:
+            if (
+                candidate.kind == "sfx"
+                and probe.duration_sec > MAX_SFX_DURATION_SEC
+            ):
+                dest.unlink(missing_ok=True)
+            elif (
+                candidate.kind == "music"
+                and probe.duration_sec < MIN_MUSIC_DURATION_SEC
+            ):
+                dest.unlink(missing_ok=True)
+            else:
+                return candidate.model_copy(
+                    update={
+                        "local_path": str(dest.resolve()),
+                        "duration_sec": probe.duration_sec,
+                        "sample_rate": probe.sample_rate,
+                        "channels": probe.channels,
+                    }
+                )
     raw_temp = pool_dir / (
         f".{stem}.tmp.{uuid4().hex}{_audio_suffix(candidate.download_url)}"
     )
@@ -1002,7 +1079,7 @@ def _download_prepared(
             and probe.duration_sec > MAX_SFX_DURATION_SEC
         ):
             raise ValueError("asset_above_max_duration")
-        return candidate.model_copy(
+        validated = candidate.model_copy(
             update={
                 "local_path": str(dest.resolve()),
                 "duration_sec": probe.duration_sec,
@@ -1010,6 +1087,8 @@ def _download_prepared(
                 "channels": probe.channels,
             }
         )
+        _store_in_download_cache(downloads_dir, stem, dest)
+        return validated
     except Exception:
         dest.unlink(missing_ok=True)
         raise
@@ -1495,6 +1574,9 @@ def search_audio(
                         candidate,
                         output,
                         client,
+                        downloads_dir=_shared_downloads_dir(
+                            output, shared_cache_dir
+                        ),
                     )
                 except (
                     httpx.HTTPError,

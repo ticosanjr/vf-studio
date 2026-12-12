@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import threading
@@ -47,6 +48,7 @@ from vf_core.progress import TaskProgress
 from vf_core.review import build_review_html
 from vf_core.themes import load_brand_theme
 from vf_core.transcript import fold_text, resolve_transcript
+from vf_core.workspace import write_text_atomic
 
 from .camera_fx import build_camera_fx_keyframes
 from .models import (
@@ -415,11 +417,63 @@ def _polish_perspective_image(
     canvas.save(dest, format="PNG")
     return dest
 
+def _webm_cache_digest(
+    placement: MotionPlacement,
+    *,
+    duration_sec: float,
+    bottom_safe_px: int,
+    profile: KdenliveProfile,
+) -> str:
+    """Short SHA-256 digest of everything determining the render."""
+    theme = load_brand_theme(
+        placement.theme or "default",
+        theme_path=placement.theme_path or None,
+    )
+    payload = {
+        "template": placement.template,
+        "params": json.dumps(
+            placement.params,
+            sort_keys=True,
+            ensure_ascii=False,
+            default=str,
+        ),
+        "duration_sec": round(float(duration_sec), 3),
+        "theme": theme.model_dump(mode="json"),
+        "bottom_safe_px": int(bottom_safe_px),
+        "width": int(profile.width),
+        "height": int(profile.height),
+        "fps_num": int(profile.fps_num),
+        "fps_den": int(profile.fps_den),
+    }
+    raw = json.dumps(
+        payload, sort_keys=True, ensure_ascii=False, default=str
+    ).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _webm_cache_hit(
+    assets_dir: Path,
+    uid: str,
+    digest: str,
+) -> bool:
+    dest = assets_dir / f"{uid}.webm"
+    hash_path = assets_dir / f".{uid}.hash"
+    if not dest.is_file() or not hash_path.is_file():
+        return False
+    try:
+        if hash_path.read_text(encoding="utf-8").strip() != digest:
+            return False
+    except OSError:
+        return False
+    return probe_webm_has_alpha(dest)
+
+
 def _html_render_jobs(
     resolved: Sequence[tuple[MotionPlacement, Path | None]],
     uids: Sequence[str],
     assets_dir: Path,
     bottom_safe_by_index: dict[int, int] | None = None,
+    cached_indices: frozenset[int] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Independent HTML renders (graphic + text_behind signs)."""
     jobs: list[dict[str, Any]] = []
@@ -428,7 +482,7 @@ def _html_render_jobs(
     ):
         window = float(placement.end_sec - placement.start_sec)
         if placement.kind == "graphic":
-            if _local is not None:
+            if _local is not None or index in cached_indices:
                 continue
             assert placement.template is not None
             jobs.append(
@@ -929,8 +983,34 @@ def apply_motion_project(
             ):
                 bottom_safe_by_index[_idx] = 210
                 caption_collisions_avoided += 1
+        webm_digests: dict[int, str] = {}
+        cached_indices: set[int] = set()
+        for _idx, (_placement, _local) in enumerate(resolved):
+            if _placement.kind != "graphic" or _local is not None:
+                continue
+            if _placement.template is None:
+                continue
+            _window = float(_placement.end_sec - _placement.start_sec)
+            _render_duration = (
+                float(_placement.duration_sec)
+                if _placement.duration_sec > 0
+                else _window
+            )
+            _digest = _webm_cache_digest(
+                _placement,
+                duration_sec=_render_duration,
+                bottom_safe_px=bottom_safe_by_index.get(_idx, 72),
+                profile=profile,
+            )
+            webm_digests[_idx] = _digest
+            if _webm_cache_hit(assets_dir, uids[_idx], _digest):
+                cached_indices.add(_idx)
         html_jobs = _html_render_jobs(
-            resolved, uids, assets_dir, bottom_safe_by_index
+            resolved,
+            uids,
+            assets_dir,
+            bottom_safe_by_index,
+            cached_indices=frozenset(cached_indices),
         )
         if len(html_jobs) >= 2:
 
@@ -1006,24 +1086,38 @@ def apply_motion_project(
                         if placement.duration_sec > 0
                         else duration
                     )
-                    if item_index in render_errors:
-                        raise render_errors[item_index]
-                    if item_index in rendered_probes:
-                        probe = rendered_probes[item_index]
+                    if item_index in cached_indices:
+                        try:
+                            probe = probe_media(dest)
+                        except CoreMediaError as exc:
+                            raise ValueError(
+                                "invalid_motion_webm"
+                            ) from exc
                     else:
-                        probe = _render_graphic(
-                            template=placement.template,
-                            params=placement.params,
-                            duration_sec=render_duration,
-                            dest=dest,
-                            profile=profile,
-                            theme=placement.theme,
-                            theme_path=placement.theme_path,
-                            browser=shared_browser,
-                            bottom_safe_px=bottom_safe_by_index.get(
-                                item_index, 72
-                            ),
-                        )
+                        if item_index in render_errors:
+                            raise render_errors[item_index]
+                        if item_index in rendered_probes:
+                            probe = rendered_probes[item_index]
+                        else:
+                            probe = _render_graphic(
+                                template=placement.template,
+                                params=placement.params,
+                                duration_sec=render_duration,
+                                dest=dest,
+                                profile=profile,
+                                theme=placement.theme,
+                                theme_path=placement.theme_path,
+                                browser=shared_browser,
+                                bottom_safe_px=bottom_safe_by_index.get(
+                                    item_index, 72
+                                ),
+                            )
+                        _digest = webm_digests.get(item_index)
+                        if _digest:
+                            write_text_atomic(
+                                assets_dir / f".{uid}.hash",
+                                _digest + "\n",
+                            )
                 entries.append(
                     AssetEntry(
                         asset_id=uid,
@@ -1050,6 +1144,7 @@ def apply_motion_project(
                             ),
                             "template": placement.template,
                             "pre_rendered_webm": pre_rendered,
+                            "cached": item_index in cached_indices,
                             "allow_broll_overlap": bool(
                                 placement.allow_broll_overlap
                             ),

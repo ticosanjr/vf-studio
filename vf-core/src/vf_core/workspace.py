@@ -77,7 +77,9 @@ class SearchCache:
         with self._lock:
             return self._load_locked()
 
-    def _load_locked(self) -> dict[str, Any]:
+    def _load_locked(
+        self, *, force_reload: bool = False
+    ) -> dict[str, Any]:
         try:
             stat = self.cache_path.stat()
         except OSError:
@@ -85,7 +87,7 @@ class SearchCache:
             self._snapshot_key = None
             return {}
         snapshot_key = (stat.st_mtime_ns, stat.st_size)
-        if snapshot_key == self._snapshot_key:
+        if not force_reload and snapshot_key == self._snapshot_key:
             return self._snapshot
         try:
             payload = json.loads(
@@ -144,7 +146,9 @@ class SearchCache:
         key: str,
         items: list[dict[str, Any]],
     ) -> None:
-        payload = self._load_locked()
+        # Always re-read from disk so entries written by another
+        # instance/process sharing this cache file are preserved.
+        payload = self._load_locked(force_reload=True)
         entries = payload.get("entries")
         if not isinstance(entries, dict):
             entries = {}
@@ -182,6 +186,31 @@ def _relative_link(output_dir: Path, path: Path) -> str:
         return path.relative_to(output_dir).as_posix()
     except ValueError:
         return path.name
+
+
+def _chapter_title(text: str) -> str:
+    """Chapter title cut at a word boundary (<= 60 chars).
+
+    Never ends mid-word or on a dangling connector/preposition.
+    """
+    normalized = " ".join(str(text or "").split())
+    if len(normalized) <= 60:
+        return normalized.rstrip(",;:") or "Capítulo"
+    cut = normalized[:60]
+    boundary = cut.rfind(" ")
+    if boundary > 0:
+        cut = cut[:boundary]
+    cut = cut.rstrip(",;:")
+    dangling = {
+        "de", "da", "do", "e", "em", "para", "com", "que",
+        "a", "o", "os", "as", "um", "uma", "no", "na",
+    }
+    while cut:
+        last = cut.rsplit(" ", 1)[-1].casefold().strip(",;:.")
+        if last not in dangling or " " not in cut:
+            break
+        cut = cut.rsplit(" ", 1)[0].rstrip(",;:")
+    return cut or "Capítulo"
 
 
 def _youtube_chapters(
@@ -238,7 +267,7 @@ def _youtube_chapters(
                     if start - last_chapter_at < spacing or start <= 0:
                         continue
                     text = str(sentence.get("text") or "").strip()
-                    title = " ".join(text.split())[:60] or "Capítulo"
+                    title = _chapter_title(text)
                     chapters.append((f"{int(start // 60):02d}:{int(start % 60):02d}", title))
                     last_chapter_at = start
                 return chapters, duration
@@ -479,26 +508,52 @@ def clean_project_cache(
     if output.is_dir():
         candidates.extend(output.glob("*.tmp"))
         candidates.extend(output.glob(".*.tmp*"))
+        for subdir_name in ("assets", "cache"):
+            subdir = output / subdir_name
+            if subdir.is_dir():
+                candidates.extend(
+                    path
+                    for path in subdir.rglob("*.tmp")
+                    if path.is_file()
+                )
+                candidates.extend(
+                    path
+                    for path in subdir.rglob(".*.tmp*")
+                    if path.is_file()
+                )
     removed: list[str] = []
     kept = 0
+    freed_bytes = 0
+    remaining_bytes = 0
+
+    def _size(path: Path) -> int:
+        try:
+            return int(path.stat().st_size)
+        except OSError:
+            return 0
+
     for candidate in sorted(set(candidates)):
         if candidate.name in preserved_names:
             kept += 1
+            remaining_bytes += _size(candidate)
             continue
         if (
             os.path.normcase(str(candidate.resolve()))
             in referenced_paths
         ):
             kept += 1
+            remaining_bytes += _size(candidate)
             continue
         if os.path.normcase(candidate.name) in referenced_names:
             kept += 1
+            remaining_bytes += _size(candidate)
             continue
         try:
             relative = candidate.relative_to(output).as_posix()
         except ValueError:
             relative = candidate.name
         removed.append(relative)
+        freed_bytes += _size(candidate)
         if not dry_run:
             candidate.unlink()
     return {
@@ -507,4 +562,6 @@ def clean_project_cache(
         "removed": removed,
         "removed_count": len(removed),
         "kept_count": kept,
+        "freed_bytes": int(freed_bytes),
+        "remaining_bytes": int(remaining_bytes),
     }

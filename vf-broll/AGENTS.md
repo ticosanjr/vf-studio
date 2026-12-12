@@ -1,4 +1,4 @@
-# vf-broll v1.8.0 — B-roll free Kdenlive-first
+# vf-broll v1.9.0 — B-roll free Kdenlive-first
 
 Você opera o `vf-broll` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -23,7 +23,7 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
      por título; downloads vão para `broll_pool/` (nada solto na raiz);
      imagem menor que o canvas gera `broll_image_upscaled`;
    - nunca invente mídia procedural; se nada for válido, retorne `warnings`.
-   - `broll_search_batch`: lote de queries com 1 cliente/catálogo (`limit=2` por slot), circuit-breaker 429 por provedor (3× abre) e warnings deduplicados (máx. 25); `shared_cache_dir` compartilha o cache de busca entre vídeos e `broll_health.capability_summary` avisa vídeo keyless degradado.
+   - `broll_search_batch`: lote de queries com 1 cliente/catálogo (`limit=2` por slot), circuit-breaker 429 por provedor (3× abre) e warnings deduplicados (máx. 25); `shared_cache_dir` compartilha cache de busca **e** downloads (`<shared>/downloads/`, sem re-baixar a mesma mídia; ranking de imagens prefere ≥1920px) e `broll_health.capability_summary` avisa vídeo keyless degradado.
 4. `broll_apply`: envie os `items` aprovados por `local_path` ou
    `candidate_id` puro (só `candidate_id`+`start_sec`+`end_sec`; créditos do catálogo `broll_catalog.json`), janelas aprovadas sem sobreposição em V2 (apara/empurra/descarta), com `start_sec`,
    `end_sec`, `kind`, `motion` (10 movimentos: `zoom_in`, `zoom_out`,

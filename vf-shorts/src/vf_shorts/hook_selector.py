@@ -183,7 +183,9 @@ def _candidate(
         duration_sec=end_sec - start_sec,
         score=score,
         text=text,
-        recommended_layout="split_screen" if screen else "full_face",
+        recommended_layout=(
+            "screen_speaker_split" if screen else "full_face"
+        ),
         signals=signals,
     )
 

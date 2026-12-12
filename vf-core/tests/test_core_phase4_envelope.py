@@ -1640,3 +1640,25 @@ def test_envelope_allow_broll_overlap_keeps_both(
         for entry in root.findall(".//playlist/entry")
     }
     assert not broll_producers.isdisjoint(used)
+
+
+def test_envelope_guides_skip_suppressed_broll(tmp_path: Path) -> None:
+    import json as _json
+
+    root = _anticollision_case(tmp_path, allow_overlap=False)
+    guides_prop = root.find(
+        ".//property[@name='kdenlive:sequenceproperties.guides']"
+    )
+    assert guides_prop is not None
+    guides = _json.loads(guides_prop.text or "[]")
+    comments = [str(item.get("comment") or "") for item in guides]
+    assert any("Motion motion_one" in c for c in comments)
+    assert not any("B-roll broll_one" in c for c in comments)
+
+    root2 = _anticollision_case(tmp_path, allow_overlap=True)
+    guides_prop2 = root2.find(
+        ".//property[@name='kdenlive:sequenceproperties.guides']"
+    )
+    guides2 = _json.loads((guides_prop2.text or "[]") if guides_prop2 is not None else "[]")
+    comments2 = [str(item.get("comment") or "") for item in guides2]
+    assert any("B-roll broll_one" in c for c in comments2)

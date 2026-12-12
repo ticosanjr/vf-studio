@@ -595,7 +595,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.7.0"
+    assert health_payload["version"] == "1.8.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -681,7 +681,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.7.0" in wrapper
+        assert "v1.8.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -1802,3 +1802,66 @@ def test_apply_prerendered_opaque_webm_fails_closed(tmp_path: Path) -> None:
                 }
             ],
         )
+
+
+def test_apply_webm_cache_hit_skips_rerender(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    import vf_motion.pipeline as pipeline_module
+
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    calls = {"count": 0}
+    original_isolated = pipeline_module.render_html_alpha_webm_isolated
+
+    def counting_isolated(*args, **kwargs):
+        calls["count"] += 1
+        return original_isolated(*args, **kwargs)
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "render_html_alpha_webm_isolated",
+        counting_isolated,
+    )
+    output_dir = tmp_path / "cache out"
+    item = {
+        "asset_id": "cache_gfx",
+        "kind": "graphic",
+        "start_sec": 0.5,
+        "end_sec": 1.5,
+        "template": "kinetic_title",
+        "params": {"title": "Titulo"},
+        "enforce_reading_time": False,
+    }
+    first = apply_motion_project(
+        output_dir=output_dir, job_state_path=job_path, items=[item]
+    )
+    assert first.status == "completed"
+    assert calls["count"] == 1
+    hash_path = output_dir / "assets" / "motion" / ".cache_gfx.hash"
+    assert hash_path.is_file()
+
+    second = apply_motion_project(
+        output_dir=output_dir, job_state_path=job_path, items=[item]
+    )
+    assert second.status == "completed"
+    assert calls["count"] == 1
+    manifest = read_json_model(Path(second.manifest_path), StageManifest)
+    asset = manifest.assets[0]
+    assert asset.meta.get("cached") is True
+    assert asset.meta.get("has_alpha") is True
+
+    changed = dict(item)
+    changed["params"] = {"title": "Outro titulo"}
+    third = apply_motion_project(
+        output_dir=output_dir, job_state_path=job_path, items=[changed]
+    )
+    assert third.status == "completed"
+    assert calls["count"] == 2
+    manifest3 = read_json_model(
+        Path(third.manifest_path), StageManifest
+    )
+    assert manifest3.assets[0].meta.get("cached") is False

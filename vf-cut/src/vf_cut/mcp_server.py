@@ -1052,6 +1052,7 @@ def _transcript_impl(
     limit: int,
     include_words: bool = False,
     overlap: int | None = None,
+    only_flagged: bool = False,
 ) -> dict[str, object]:
     if offset < 0:
         raise ValueError("offset must be >= 0")
@@ -1066,10 +1067,20 @@ def _transcript_impl(
     clips_payload = transcript.get("clips")
     if isinstance(clips_payload, list):
         total = len(clips_payload)
-        page = clips_payload[offset : offset + limit]
+        if only_flagged:
+            source_clips = [
+                clip
+                for clip in clips_payload
+                if isinstance(clip, dict)
+                and isinstance(clip.get("flags"), list)
+                and bool(clip.get("flags"))
+            ]
+        else:
+            source_clips = list(clips_payload)
+        page = source_clips[offset : offset + limit]
         next_offset = (
             max(offset + 1, offset + limit - overlap)
-            if offset + limit < total
+            if offset + limit < len(source_clips)
             else None
         )
         compact_clips: list[dict[str, object]] = []
@@ -1102,8 +1113,11 @@ def _transcript_impl(
             }
             if include_words:
                 compact_clip["words"] = _compact_clip_words(clip)
-            elif words and any(
-                flag in _NUMBERED_WORD_FLAGS for flag in flags
+            elif words and (
+                only_flagged
+                or any(
+                    flag in _NUMBERED_WORD_FLAGS for flag in flags
+                )
             ):
                 numbered = _numbered_words(clip)
                 if numbered:
@@ -1121,9 +1135,34 @@ def _transcript_impl(
             if isinstance(item.get("clip_id"), int)
             and not isinstance(item.get("clip_id"), bool)
         ]
-        read_progress = _record_read_state(
-            work, transcript, page_ids, next_offset
-        )
+        if only_flagged:
+            # Filtered review reads must never advance the
+            # require_full_read gate: report current progress
+            # without recording anything.
+            _all_ids = _clip_ids_from_transcript(transcript)
+            _state = _read_state(work)
+            _sha = _transcript_sha256(work)
+            if (
+                _state is None
+                or _state.get("analysis_sha256") != _sha
+                or _state.get("total_clips") != len(_all_ids)
+            ):
+                _read_ids: set[int] = set()
+            else:
+                _read_ids = _state_read_ids(_state) & _all_ids
+            read_progress = {
+                "read": len(_read_ids),
+                "total": len(_all_ids),
+                "complete": _read_ids == _all_ids
+                and next_offset is None
+                and not only_flagged,
+            }
+            if _read_ids == _all_ids and _all_ids:
+                read_progress["complete"] = True
+        else:
+            read_progress = _record_read_state(
+                work, transcript, page_ids, next_offset
+            )
         payload: dict[str, object] = {
             "ok": True,
             "time_unit": "seconds",
@@ -1137,6 +1176,9 @@ def _transcript_impl(
             "read_progress": read_progress,
             "next_step": next_step,
         }
+        if only_flagged:
+            payload["filtered_only_flagged"] = True
+            payload["total_flagged"] = len(source_clips)
         if offset == 0:
             payload["editorial_counts"] = transcript.get(
                 "editorial_counts", {}
@@ -2528,11 +2570,22 @@ def cut_transcript(
     limit: int = 40,
     include_words: bool = False,
     overlap: int = 5,
+    only_flagged: bool = False,
 ) -> dict[str, object]:
-    """Return a compact transcript with 40-clip pages by default."""
+    """Return a compact transcript with 40-clip pages by default.
+
+    With ``only_flagged=True`` only clips with flags are returned
+    (with ``numbered_words``) and the read state is never touched,
+    so ``require_full_read`` in ``cut_plan`` is unaffected.
+    """
     effective_overlap = min(overlap, max(0, limit - 1))
     return _transcript_impl(
-        work_dir, offset, limit, include_words, effective_overlap
+        work_dir,
+        offset,
+        limit,
+        include_words,
+        effective_overlap,
+        only_flagged=only_flagged,
     )
 
 

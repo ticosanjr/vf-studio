@@ -1,4 +1,4 @@
-# vf-broll v1.8.0
+# vf-broll v1.9.0
 
 Busca de B-roll free, revisão e compilação Kdenlive-first (`2b`, sem MP4
 intermediário), com Ken Burns via `qtblend`.
@@ -48,7 +48,10 @@ vf-broll render ./broll/projeto_broll.kdenlive ./broll/preview.mp4 --mode previe
   à palavra-chave (`anchor_word`) com pré-roll de 0,15 s (`pre_roll_sec`,
   nunca antes da sentença) e queries nominais em inglês.
 - `broll_search` — cascata free + download validado + warnings;
-  `shared_cache_dir` compartilha o cache entre vídeos.
+  `shared_cache_dir` compartilha o cache de buscas **e** de downloads
+  (`<shared>/downloads/` reusado entre vídeos, sem re-baixar a mesma
+  mídia); ranking de imagens com bônus de resolução (≥1920px > ≥1280px)
+  sobre a relevância textual.
 - `broll_search_batch` — lote de queries com 1 cliente HTTP/catálogo,
   circuit-breaker 429 por provedor e warnings deduplicados (máx. 25).
 - `broll_apply` — manifesto, `review.html` (âncora destacada + alternativas)

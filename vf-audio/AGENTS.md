@@ -1,4 +1,4 @@
-# vf-audio v1.8.0 — Áudio free Kdenlive-first
+# vf-audio v1.9.0 — Áudio free Kdenlive-first
 
 Você opera o `vf-audio` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -23,7 +23,7 @@ musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
    - licença: sem atribuição só `CC0`/`PDM`/`Public Domain`/`local_curated`;
      `CC-BY` exige `allow_attribution=True`; `NC`/`ND` são rejeitadas;
    - música: `allow_vocals=False` (default) rejeita faixas com voz/letra.
-   - SFX: fonte ≤ 3.5 s (`max_duration_sec` explícito amplia) e sem termos estranhos/compilação (`_SFX_REJECT_TERMS`); `min_duration_sec=None` resolve 60 s (música) / 0 s (SFX); `shared_cache_dir` compartilha o cache;
+   - SFX: fonte ≤ 3.5 s (`max_duration_sec` explícito amplia) e sem termos estranhos/compilação (`_SFX_REJECT_TERMS`); `min_duration_sec=None` resolve 60 s (música) / 0 s (SFX); `shared_cache_dir` compartilha o cache de buscas **e** de downloads (`<shared>/downloads/`, sem re-baixar a mesma trilha/SFX);
    - resultados persistem `audio_catalog.json` (`candidate_id` reutilizável no apply).
 4. `audio_apply`: envie `music`/`sfx` aprovados por `local_path` ou `candidate_id`
    do catálogo (ou só `normalize_dialogue`); `MusicPlacement.asset_id` é
@@ -34,7 +34,9 @@ musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
    - A2: música em loop preparada em WAV 48 kHz, normalizada e com
      ducking (`base_gain_db`/`duck_gain_db`, rampas suaves sob a fala);
      `music_tracks` alterna trilhas com crossfade e
-     `ducking_mode="tight_adaptive"` faz a cama respirar nos cortes;
+     `ducking_mode="tight_adaptive"` faz a cama respirar nos cortes
+     (sem pumping: só sobe à base após pausa ≥ 0,55 s; breaths com
+     envelope suave de 1,1 s);
    - A3: SFX com schema `at_sec`/`max_duration_sec`/`category`/`gain_db`
      sutil (`-20` a `-14 dB`; aliases `start_sec`/`duration_sec` aceitos);
      `align_peak` apara o silêncio inicial e alinha o pico ao corte.

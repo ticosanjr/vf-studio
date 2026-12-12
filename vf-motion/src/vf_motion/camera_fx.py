@@ -284,8 +284,17 @@ def _intersects_windows(
 def _snap_to_v1_boundaries(
     suggestions: list[CameraFxSuggestion],
     base_timeline: Any,
+    *,
+    blocked_windows: Sequence[tuple[float, float]] = (),
+    duration_sec: float | None = None,
 ) -> list[CameraFxSuggestion]:
-    """Snap fx edges to nearest V1 cut within 0.25 s."""
+    """Snap fx edges to nearest V1 cut within 0.25 s.
+
+    Each edge snap is rejected individually when it would make
+    the interval intersect ``blocked_windows``, exceed
+    ``duration_sec``, or shrink below 1.0 s; the original edge
+    is kept in that case.
+    """
     profile = getattr(base_timeline, "profile", None)
     fps_num = int(getattr(profile, "fps_num", 0) or 0)
     fps_den = int(getattr(profile, "fps_den", 0) or 1)
@@ -317,10 +326,27 @@ def _snap_to_v1_boundaries(
         nearest = min(boundaries, key=lambda b: abs(b - value))
         return nearest if abs(nearest - value) <= 0.25 else value
 
+    def _snap_ok(start: float, end: float) -> bool:
+        if end - start < 1.0:
+            return False
+        if start < 0.0:
+            return False
+        if duration_sec is not None and end > float(duration_sec) + 1e-9:
+            return False
+        return not _intersects_windows(start, end, blocked_windows)
+
     snapped: list[CameraFxSuggestion] = []
     for suggestion in suggestions:
-        new_start = snap(float(suggestion.start_sec))
-        new_end = snap(float(suggestion.end_sec))
+        orig_start = float(suggestion.start_sec)
+        orig_end = float(suggestion.end_sec)
+        cand_start = snap(orig_start)
+        new_start = (
+            cand_start if _snap_ok(cand_start, orig_end) else orig_start
+        )
+        cand_end = snap(orig_end)
+        new_end = (
+            cand_end if _snap_ok(new_start, cand_end) else orig_end
+        )
         if new_end <= new_start:
             snapped.append(suggestion)
         else:
@@ -500,5 +526,10 @@ def suggest_camera_fx(
     suggestions.sort(key=lambda item: item.start_sec)
     selected = suggestions[:quota]
     if base_timeline is not None:
-        selected = _snap_to_v1_boundaries(selected, base_timeline)
+        selected = _snap_to_v1_boundaries(
+            selected,
+            base_timeline,
+            blocked_windows=blocked_windows,
+            duration_sec=duration,
+        )
     return selected

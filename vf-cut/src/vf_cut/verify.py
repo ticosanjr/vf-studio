@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from vf_core.workspace import write_text_atomic
 
 from . import asr
 from .acoustic import (
@@ -1169,14 +1170,14 @@ def run_read_only_verify(
         verify_report_path=str(report_path),
         plan_signature=compute_plan_signature(plan),
     )
-    report_path.write_text(
+    write_text_atomic(
+        report_path,
         json.dumps(
             summary.model_dump(mode="json"),
             ensure_ascii=False,
             indent=2,
         )
         + "\n",
-        encoding="utf-8",
     )
 
     lines = [
@@ -1223,5 +1224,5 @@ def run_read_only_verify(
             "",
         ]
     )
-    script_path.write_text("\n".join(lines), encoding="utf-8")
+    write_text_atomic(script_path, "\n".join(lines))
     return summary

@@ -1188,3 +1188,228 @@ def test_clamp_chunks_internal_long_word() -> None:
     assert count == 1
     assert clamped[0].words[1].end_sec <= 1.2
     assert clamped[0].words[1].end_sec >= 1.0
+
+
+def _ass_times_cs(ass_text: str) -> list[tuple[int, int]]:
+    def _cs(stamp: str) -> int:
+        _h, rest = stamp.split(":", 1)
+        minutes, rest = rest.split(":", 1)
+        seconds, centis = rest.split(".")
+        return (
+            int(minutes) * 6000
+            + int(seconds) * 100
+            + int(centis)
+        )
+
+    rows = []
+    for line in ass_text.splitlines():
+        if line.startswith("Dialogue:"):
+            parts = line.split(",", 3)
+            rows.append((_cs(parts[1]), _cs(parts[2])))
+    return rows
+
+
+def test_render_ass_inter_chunk_monotonic_centiseconds() -> None:
+    from vf_captions.models import CaptionChunk, CaptionWordTiming
+    from vf_captions.presets import resolve_preset
+
+    preset = resolve_preset("editorial_gold", 1920, 1080)
+    chunks = [
+        CaptionChunk(
+            words=[
+                CaptionWordTiming(
+                    text="aa", start_sec=0.5, end_sec=1.004, line_index=0
+                )
+            ],
+            start_sec=0.5,
+            end_sec=1.004,
+            preset=preset,
+        ),
+        CaptionChunk(
+            words=[
+                CaptionWordTiming(
+                    text="bb", start_sec=1.005, end_sec=1.5, line_index=0
+                )
+            ],
+            start_sec=1.005,
+            end_sec=1.5,
+            preset=preset,
+        ),
+    ]
+    for mode in ("active_word", "karaoke_fill"):
+        rows = _ass_times_cs(render_ass(chunks, mode))  # type: ignore[arg-type]
+        assert rows
+        for (_prev_start, prev_end), (start, end) in zip(
+            rows, rows[1:], strict=False
+        ):
+            assert start >= prev_end
+            assert end >= start + 1
+
+
+def test_short_job_reuses_propagated_aligned_words(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import JobState, write_json_atomic
+    from vf_core.envelope import BaseTimeline
+    from vf_core.kdenlive import (
+        KdenliveAsset,
+        KdenliveClipItem,
+        KdenliveProfile,
+        KdenliveTrackSpec,
+    )
+
+    from vf_captions.pipeline import generate_captions_project
+
+    work = tmp_path / "short"
+    work.mkdir(parents=True)
+    video = work / "source.mp4"
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=30:duration=4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=4",
+            "-t",
+            "4",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            str(video),
+        ],
+        timeout=120.0,
+        stage="short_reuse_video",
+    )
+    clip = KdenliveClipItem(
+        asset_id="source",
+        timeline_in_frame=0,
+        source_in_frame=30,
+        duration_frames=60,
+        av_group_key="cut-1",
+    )
+    base = BaseTimeline(
+        source_video=str(video.resolve()),
+        edited_duration_sec=2.0,
+        profile=KdenliveProfile(
+            width=1080, height=1920, fps_num=30, fps_den=1
+        ),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(video.resolve()),
+                kind="video",
+                duration_frames=120,
+                width=320,
+                height=180,
+                fps_num=30,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=[clip]),
+            KdenliveTrackSpec(name="V1", kind="video", clips=[clip]),
+        ],
+    )
+    base_path = work / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    word_specs = [
+        ("fala", 0.0, 0.5, 1.0, 1.5),
+        ("simulada", 0.5, 1.0, 1.5, 2.0),
+        ("teste", 1.0, 2.0, 2.0, 3.0),
+    ]
+    transcript = EditedTranscript(
+        source_video=str(video.resolve()),
+        width=1080,
+        height=1920,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=2.0,
+        sentences=[
+            EditedSentence(
+                id=0,
+                edited_start_sec=0.0,
+                edited_end_sec=2.0,
+                source_start_sec=1.0,
+                source_end_sec=3.0,
+                text="fala simulada teste",
+                words=[
+                    EditedWord(
+                        word=word,
+                        edited_start_sec=es,
+                        edited_end_sec=ee,
+                        source_start_sec=ss,
+                        source_end_sec=se,
+                    )
+                    for word, es, ee, ss, se in word_specs
+                ],
+            )
+        ],
+    )
+    transcript_path = work / "edited_transcript.json"
+    write_json_atomic(transcript_path, transcript)
+    aligned_path = work / "aligned_words.json"
+    aligned_path.write_text(
+        json.dumps(
+            {
+                "version": "vf-cut-test",
+                "entries": {
+                    "c1": [
+                        {
+                            "text": "fala",
+                            "start_sample": 48000,
+                            "end_sample": 72000,
+                        },
+                        {
+                            "text": "simulada",
+                            "start_sample": 72000,
+                            "end_sample": 96000,
+                        },
+                        {
+                            "text": "teste",
+                            "start_sample": 96000,
+                            "end_sample": 144000,
+                        },
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    job = JobState(
+        job_id="short_01",
+        project_dir=str(work),
+        source_video=str(video.resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_path.resolve()),
+        cut_aligned_words_path=str(aligned_path.resolve()),
+        completed_stages=["cut", "shorts"],
+        manifests={},
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+
+    result = generate_captions_project(
+        output_dir=tmp_path / "out",
+        job_state_path=job_path,
+        caption_mode="full",
+        align_words="auto",
+    )
+    assert result.reused_cut_alignments >= 1
+    assert result.alignment_applied is True

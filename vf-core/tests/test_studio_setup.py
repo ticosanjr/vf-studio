@@ -421,7 +421,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-audio-mcp.exe",
         "taskkill /f /im vf-shorts-mcp.exe",
         "taskkill /f /im vf-motion-mcp.exe",
-        "vf-studio v2.9.0",
+        "vf-studio v2.10.0",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -441,16 +441,16 @@ def test_unified_bats_and_wrappers_contract() -> None:
     assert "pause" in prepared
     assert "--profile" in preparer
     assert "PROFILE" in preparer
-    assert "vf-studio v2.9.0" in preparer
+    assert "vf-studio v2.10.0" in preparer
 
     for package, version, root_bat, root_prepare in (
-        ("vf-core", "v1.7.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-core", "v1.8.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-cut", "v4.4.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-captions", "v1.8.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-broll", "v1.8.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-audio", "v1.8.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-shorts", "v1.5.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-motion", "v1.7.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-captions", "v1.9.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-broll", "v1.9.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-audio", "v1.9.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-shorts", "v1.6.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-motion", "v1.8.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
     ):
         install_wrapper = (
             REPO_ROOT / package / f"instalar_{package.replace('-', '_')}.bat"
@@ -466,7 +466,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
-    assert "vf-studio v2.9.0" in preparer
+    assert "vf-studio v2.10.0" in preparer
 
 
 def test_register_recipes_preserve_custom_agents_and_commands(
@@ -893,6 +893,32 @@ def test_recipe_v290_pipeline_order_and_terms() -> None:
         REPO_ROOT / "docs" / "APIS_E_CHAVES.md"
     ).read_text(encoding="utf-8")
 
-    # Old plan files removed in the v2.9.0 cleanup.
+    # Old plan files removed in the v2.9.0/v2.10.0 cleanups.
     assert not (REPO_ROOT / "PLAN-vf-studio-v2.7.0.md").exists()
     assert not (REPO_ROOT / "PLAN-vf-studio-v2.8.0.md").exists()
+    assert not (REPO_ROOT / "PLAN-vf-studio-v2.9.0.md").exists()
+
+
+def test_write_config_retries_permission_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os as _os
+
+    target = tmp_path / "opencode.json"
+    target.write_text("{}", encoding="utf-8")
+    original_replace = _os.replace
+    attempts = {"count": 0}
+
+    def flaky_replace(src, dst):
+        attempts["count"] += 1
+        if attempts["count"] <= 2:
+            raise PermissionError(5, "Access is denied")
+        return original_replace(src, dst)
+
+    monkeypatch.setattr(_os, "replace", flaky_replace)
+    vf_studio_setup._write_config(target, {"mcp": {"x": {}}})
+    payload = json.loads(target.read_text(encoding="utf-8-sig"))
+    assert payload == {"mcp": {"x": {}}}
+    assert attempts["count"] == 3
+    assert list(tmp_path.glob("*.tmp")) == []

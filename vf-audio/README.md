@@ -1,4 +1,4 @@
-# vf-audio v1.8.0
+# vf-audio v1.9.0
 
 Música e SFX free, ganho de diálogo `-16 LUFS`, ducking e compilação
 Kdenlive-first (`2b`, sem MP4 intermediário) para o VF Studio.
@@ -61,7 +61,11 @@ vf-audio render ./audio/projeto_audio.kdenlive ./audio/preview.mp4 --mode previe
 - `audio_search` — cascata free/keyless/local + download validado;
   `min_duration_sec=None` resolve 60 s (música) / 0 s (SFX), SFX com
   fonte > 3.5 s ou termos estranhos são rejeitados e
-  `shared_cache_dir` compartilha o cache entre vídeos.
+  `shared_cache_dir` compartilha o cache de buscas **e** de downloads
+  (`<shared>/downloads/` reusado entre vídeos, sem re-baixar).
+- Ducking `tight_adaptive` sem pumping: só volta à base após pausa
+  ≥ 0,55 s e os breaths usam envelope suave (rampas de 0,35 s +
+  platô de 0,40 s a `duck+4,5 dB`, longe de transições de pausa).
 - `audio_apply` — ganho A1, ducking A2, SFX A3, manifesto e `.kdenlive`;
   `MusicPlacement.asset_id` é opcional (deriva de `candidate_id`/stem).
 - `audio_render` — render opt-in via `melt`.

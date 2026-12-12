@@ -1385,3 +1385,87 @@ def test_enumeration_parallelism_not_blocked() -> None:
         )
         is True
     )
+
+
+def test_cut_transcript_only_flagged_preserves_read_gate(
+    tmp_path: Path,
+) -> None:
+    info = _fake_media(tmp_path)
+    work = tmp_path / "work"
+    flagged = _word_clip(
+        1, "frase com erro repetido aqui agora", 0.0, 2.0
+    ).model_copy(update={"flags": ["INTERNAL_RESTART"]})
+    clean = _word_clip(2, "frase limpa sem problema algum", 2.0, 4.0)
+    _write_work_files(work, info, [flagged, clean])
+
+    payload = mcp_server._transcript_impl(
+        str(work), 0, 40, False, 5, only_flagged=True
+    )
+    assert payload["filtered_only_flagged"] is True
+    assert payload["total_flagged"] == 1
+    clips = payload["clips"]  # type: ignore[assignment]
+    assert [c["clip_id"] for c in clips] == [1]
+    assert clips[0]["flags"] == ["INTERNAL_RESTART"]
+    assert clips[0].get("numbered_words")
+    assert payload["read_progress"]["complete"] is False  # type: ignore[index]
+    # Read state untouched: no read_state.json was written.
+    assert not (work / "read_state.json").exists()
+    assert mcp_server._incomplete_read_payload(work) is not None
+
+    # Normal full read still completes the gate afterwards.
+    full = mcp_server._transcript_impl(str(work), 0, 40, False, 5)
+    assert full["read_progress"]["complete"] is True  # type: ignore[index]
+    assert mcp_server._incomplete_read_payload(work) is None
+
+    # And a later flagged-only pass does not break the gate.
+    again = mcp_server._transcript_impl(
+        str(work), 0, 40, False, 5, only_flagged=True
+    )
+    assert again["read_progress"]["complete"] is True  # type: ignore[index]
+    assert mcp_server._incomplete_read_payload(work) is None
+
+
+def test_cut_transcript_only_flagged_none_flagged(
+    tmp_path: Path,
+) -> None:
+    info = _fake_media(tmp_path)
+    work = tmp_path / "work"
+    _write_work_files(
+        work,
+        info,
+        [_word_clip(1, "frase limpa um", 0.0, 2.0)],
+    )
+    payload = mcp_server._transcript_impl(
+        str(work), 0, 40, False, 5, only_flagged=True
+    )
+    assert payload["clips"] == []
+    assert payload["total_flagged"] == 0
+    assert payload["next_offset"] is None
+    assert not (work / "read_state.json").exists()
+
+
+def test_media_write_json_atomic_retries_permission_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os as _os
+
+    from vf_cut import media
+
+    target = tmp_path / "payload.json"
+    original_replace = _os.replace
+    attempts = {"count": 0}
+
+    def flaky_replace(src, dst):
+        attempts["count"] += 1
+        if attempts["count"] <= 2:
+            raise PermissionError(5, "Access is denied")
+        return original_replace(src, dst)
+
+    monkeypatch.setattr(_os, "replace", flaky_replace)
+    media._write_json_atomic(target, {"ok": True})
+    assert json.loads(target.read_text(encoding="utf-8")) == {
+        "ok": True
+    }
+    assert attempts["count"] == 3
+    assert list(tmp_path.glob("*.tmp")) == []

@@ -1,6 +1,6 @@
 """vf-core: shared media, transcript and review primitives."""
 
-__version__ = "1.7.0"
+__version__ = "1.8.0"
 
 from .contracts import KdenliveGuide
 from .env import (
@@ -37,7 +37,14 @@ from .profiles import (
 from .progress import TaskProgress, compute_task_timeout
 from .qa_sheet import generate_qa_contact_sheet
 from .review import build_review_html, build_transcript_check_html
-from .setup_local import mcp_setup_cli, register_mcp_package
+from .setup_local import (
+    build_mcp_uv_command,
+    default_global_config_dirs,
+    find_package_guide,
+    find_package_project_root,
+    mcp_setup_cli,
+    register_mcp_package,
+)
 from .themes import (
     BrandTheme,
     hex_to_ass_color,
@@ -57,6 +64,10 @@ from .workspace import (
 
 __all__ = [
     "__version__",
+    "find_package_project_root",
+    "find_package_guide",
+    "default_global_config_dirs",
+    "build_mcp_uv_command",
     "resolve_shared_cache_dir",
     "user_env_path",
     "load_channel_profile",

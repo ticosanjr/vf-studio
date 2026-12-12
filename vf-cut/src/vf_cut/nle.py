@@ -20,6 +20,7 @@ from vf_core.kdenlive import (
     compile_kdenlive_project,
     validate_kdenlive_file,
 )
+from vf_core.workspace import write_text_atomic
 
 from .models import SAMPLE_RATE, CutPlan, CutSegment
 
@@ -105,7 +106,10 @@ def _write_xml(root: ET.Element, output: Path, doctype: str | None = None) -> Pa
     if doctype:
         header += f"<!DOCTYPE {doctype}>\n"
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(header + ET.tostring(root, encoding="unicode") + "\n", encoding="utf-8")
+    write_text_atomic(
+        output,
+        header + ET.tostring(root, encoding="unicode") + "\n",
+    )
     return output
 
 

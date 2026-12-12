@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -198,7 +199,15 @@ def _write_config(path: Path, payload: dict[str, Any]) -> None:
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8-sig" if had_bom else "utf-8",
         )
-        os.replace(temporary, path)
+        delays = (0.02, 0.05, 0.10, 0.20)
+        for attempt in range(len(delays) + 1):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError:
+                if attempt >= len(delays):
+                    raise
+                time.sleep(delays[attempt])
     finally:
         temporary.unlink(missing_ok=True)
 

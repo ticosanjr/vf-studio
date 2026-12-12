@@ -1541,3 +1541,117 @@ def test_search_music_default_min_duration_is_60(tmp_path: Path) -> None:
         str(short.resolve())
     ]
     assert "music_short_track_fallback" in warnings
+
+
+def test_search_sfx_shared_downloads_cache_single_http(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    tone = _tone_bytes(tmp_path, "dl.mp3", seconds=0.8)
+    calls = {"cdn": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-dl-1",
+                            "title": "whoosh soft",
+                            "duration": 0.8,
+                            "license": "cc0",
+                            "url": "https://cdn.test/dl.mp3",
+                            "foreign_landing_url": "https://ov.test/dl",
+                        }
+                    ]
+                },
+            )
+        calls["cdn"] += 1
+        return httpx.Response(200, content=tone)
+
+    transport = httpx.MockTransport(handler)
+    shared = tmp_path / "shared"
+    first, _w1 = search_audio(
+        "whoosh",
+        tmp_path / "out1",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+        use_cache=False,
+        shared_cache_dir=str(shared),
+    )
+    assert len(first) == 1
+    assert calls["cdn"] == 1
+    cached_files = list((shared / "downloads").glob("*.wav"))
+    assert len(cached_files) == 1
+    assert cached_files[0].stat().st_size > 0
+
+    second, _w2 = search_audio(
+        "whoosh",
+        tmp_path / "out2",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+        use_cache=False,
+        shared_cache_dir=str(shared),
+    )
+    assert len(second) == 1
+    # Served from the shared downloads cache: no second HTTP fetch.
+    assert calls["cdn"] == 1
+    assert second[0].local_path.startswith(
+        str((tmp_path / "out2").resolve())
+    )
+    assert Path(second[0].local_path).is_file()
+
+
+def test_search_sfx_corrupt_shared_download_redownloads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    shared = tmp_path / "shared"
+    downloads = shared / "downloads"
+    downloads.mkdir(parents=True)
+    (downloads / "openverse-ov-dl-1.wav").write_bytes(b"")  # corrupt/empty
+    tone = _tone_bytes(tmp_path, "dl2.mp3", seconds=0.8)
+    calls = {"cdn": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-dl-1",
+                            "title": "whoosh soft",
+                            "duration": 0.8,
+                            "license": "cc0",
+                            "url": "https://cdn.test/dl.mp3",
+                            "foreign_landing_url": "https://ov.test/dl",
+                        }
+                    ]
+                },
+            )
+        calls["cdn"] += 1
+        return httpx.Response(200, content=tone)
+
+    candidates, _warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        shared_cache_dir=str(shared),
+    )
+    assert len(candidates) == 1
+    assert calls["cdn"] == 1
+    assert (downloads / "openverse-ov-dl-1.wav").stat().st_size > 0

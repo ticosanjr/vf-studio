@@ -144,7 +144,11 @@ def test_suggest_short_hooks_long_video() -> None:
     assert hooks == sorted(hooks, key=lambda item: item.start_sec)
     for hook in hooks:
         assert 25.0 <= hook.duration_sec <= 55.0
-        assert hook.recommended_layout in {"full_face", "split_screen"}
+        assert hook.recommended_layout in {
+            "full_face",
+            "split_screen",
+            "screen_speaker_split",
+        }
         assert hook.text
     for previous, following in zip(hooks, hooks[1:], strict=False):
         assert following.start_sec >= previous.end_sec
@@ -932,3 +936,21 @@ def test_face_track_point_size_defaults_and_corner() -> None:
     assert _is_corner_position(0.85, 0.15, 0.18) is True
     assert _is_corner_position(0.85, 0.15, 0.30) is False
     assert _is_corner_position(0.50, 0.15, 0.18) is False
+
+
+def test_suggest_short_hooks_screen_terms_pick_speaker_split() -> None:
+    transcript = _transcript(
+        [
+            _sentence(0, 0.0, 6.0, "gancho inicial forte aqui"),
+            _sentence(
+                1,
+                7.0,
+                13.0,
+                "olha aqui na tela o código completo funcionando",
+            ),
+        ],
+        duration=13.0,
+    )
+    hooks = suggest_short_hooks(transcript)
+    assert len(hooks) == 1
+    assert hooks[0].recommended_layout == "screen_speaker_split"

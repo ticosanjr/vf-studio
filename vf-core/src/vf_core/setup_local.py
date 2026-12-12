@@ -6,9 +6,10 @@ import argparse
 import codecs
 import json
 import os
+import re
 import shutil
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -57,6 +58,78 @@ def _default_global_config_dirs() -> list[Path]:
         roots.append((Path(appdata) / "opencode").resolve())
     return roots
 
+
+def default_global_config_dirs() -> list[Path]:
+    """Global OpenCode config dirs that must never be written to."""
+    return _default_global_config_dirs()
+
+
+def find_package_project_root(
+    module_file: str | Path,
+    package_name: str,
+) -> Path | None:
+    """Walk up from ``module_file`` to the dir owning ``package_name``.
+
+    Matches the first ancestor (closest first) whose
+    ``pyproject.toml`` declares ``name = "<package_name>"``.
+    """
+    name_re = re.compile(
+        r'^name\s*=\s*"' + re.escape(str(package_name)) + r'"',
+        re.MULTILINE,
+    )
+    for parent in Path(module_file).expanduser().resolve().parents:
+        pyproject = parent / "pyproject.toml"
+        if not pyproject.is_file():
+            continue
+        try:
+            text = pyproject.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if name_re.search(text):
+            return parent
+    return None
+
+
+def build_mcp_uv_command(
+    project_root: Path | None,
+    entry_point: str,
+    *,
+    extras: Sequence[str] = (),
+) -> list[str]:
+    """Build the MCP launch command (uv project or module fallback).
+
+    ``entry_point`` is the console script (e.g. ``vf-motion-mcp``);
+    the fallback derives the ``<pkg>.mcp_server`` module from it.
+    """
+    if project_root is not None and shutil.which("uv") is not None:
+        command = ["uv", "run", "--project", str(project_root)]
+        for extra in extras:
+            command.extend(["--extra", str(extra)])
+        command.append(str(entry_point))
+        return command
+    entry = str(entry_point)
+    if "." in entry and not entry.endswith("-mcp"):
+        module = entry
+    else:
+        base = entry[: -len("-mcp")] if entry.endswith("-mcp") else entry
+        module = base.replace("-", "_") + ".mcp_server"
+    return [str(Path(sys.executable).resolve()), "-m", module]
+
+
+def find_package_guide(module_file: str | Path) -> Path:
+    """Locate a package ``AGENTS.md`` guide from its module file."""
+    start = Path(module_file).expanduser().resolve()
+    if len(start.parents) > 2:
+        repository_guide = start.parents[2] / "AGENTS.md"
+        if repository_guide.is_file():
+            return repository_guide
+    packaged_guide = start.parent / "AGENTS.md"
+    if packaged_guide.is_file():
+        return packaged_guide
+    raise SetupError(
+        "AGENTS.md not found; reinstall the package with its "
+        "package data"
+    )
 
 def _read_mcp_config(path: Path) -> tuple[dict[str, Any], bool]:
     """Read opencode.json preserving whether a UTF-8 BOM was present."""

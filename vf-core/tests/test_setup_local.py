@@ -20,7 +20,7 @@ def test_setup_local_creates_workspace(tmp_path) -> None:
     assert (target / "VF_CORE_GUIDE.md").is_file()
     payload = json.loads((target / "vf_core.json").read_text(encoding="utf-8"))
     assert payload["tool"] == "vf-core"
-    assert payload["version"] == "1.7.0"
+    assert payload["version"] == "1.8.0"
     assert payload["project_dir"] == str(target.resolve())
 
 
@@ -122,3 +122,39 @@ def test_register_mcp_package_preserves_and_refuses_global(
         )
     assert broken_config.read_text(encoding="utf-8") == "{broken"
     assert not (broken_target / "opencode.json.bak").exists()
+
+
+def test_setup_local_public_helpers(tmp_path: Path) -> None:
+    import vf_core
+    from vf_core.setup_local import (
+        build_mcp_uv_command,
+        default_global_config_dirs,
+        find_package_guide,
+        find_package_project_root,
+    )
+
+    assert vf_core.__version__ == "1.8.0"
+    root = find_package_project_root(
+        Path(vf_core.__file__), "vf-core"
+    )
+    assert root is not None
+    assert (root / "pyproject.toml").is_file()
+    assert find_package_project_root(
+        Path(vf_core.__file__), "nao-existe"
+    ) is None
+
+    command = build_mcp_uv_command(root, "vf-motion-mcp")
+    assert command[:3] == ["uv", "run", "--project"]
+    assert command[-1] == "vf-motion-mcp"
+    fallback = build_mcp_uv_command(None, "vf-motion-mcp")
+    assert fallback[1:3] == ["-m", "vf_motion.mcp_server"]
+
+    dirs = default_global_config_dirs()
+    assert dirs
+    assert all(isinstance(d, Path) for d in dirs)
+
+    pkg = tmp_path / "pkg"
+    (pkg / "src" / "vf_x").mkdir(parents=True)
+    (pkg / "AGENTS.md").write_text("# guide", encoding="utf-8")
+    guide = find_package_guide(pkg / "src" / "vf_x" / "setup_local.py")
+    assert guide == pkg / "AGENTS.md"

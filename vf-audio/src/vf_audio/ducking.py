@@ -123,6 +123,18 @@ def build_ducking_keyframes(
         relative,
         clip_duration_sec=clip_duration_sec,
     )
+    if ducking_mode == "tight_adaptive":
+        # Short breaths between phrases must not pump the bed back
+        # to base gain: merge intervals separated by < 0.55 s into
+        # one continuous ducked span.
+        merged_tight: list[tuple[float, float]] = []
+        for start, end in intervals:
+            if merged_tight and start - merged_tight[-1][1] < 0.55:
+                prev_start, prev_end = merged_tight[-1]
+                merged_tight[-1] = (prev_start, max(prev_end, end))
+            else:
+                merged_tight.append((start, end))
+        intervals = merged_tight
     points: list[tuple[float, float]] = []
 
     envelope_lo = min(float(base_gain_db), float(duck_gain_db))
@@ -159,16 +171,28 @@ def build_ducking_keyframes(
 
     if ducking_mode == "tight_adaptive":
         elevated = min(float(base_gain_db), float(duck_gain_db) + 4.5)
+        boundaries = [
+            edge for iv_start, iv_end in intervals
+            for edge in (iv_start, iv_end)
+        ]
         for breath in breath_points_sec:
             rel = float(breath) - clip_timeline_start_sec
             if not (0.0 <= rel < clip_duration_sec):
                 continue
-            for iv_start, iv_end in intervals:
-                if iv_start <= rel < iv_end:
-                    add(rel, elevated)
-                    if rel + 0.8 <= iv_end:
-                        add(rel + 0.8, duck_gain_db)
-                    break
+            if not any(
+                iv_start <= rel < iv_end for iv_start, iv_end in intervals
+            ):
+                continue
+            # No breath envelope near a pause transition: the
+            # natural ramp already handles those edges smoothly.
+            if any(abs(rel - edge) <= 1.5 for edge in boundaries):
+                continue
+            # Symmetric smooth envelope: ramp in 0.35 s, plateau
+            # 0.40 s at the elevated level, ramp out 0.35 s.
+            add(rel - 0.35, duck_gain_db)
+            add(rel, elevated)
+            add(rel + 0.40, elevated)
+            add(rel + 0.75, duck_gain_db)
 
     keyframes: list[dict[str, object]] = []
     for moment, db in sorted(points, key=lambda item: item[0]):

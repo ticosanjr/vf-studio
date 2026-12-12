@@ -464,3 +464,33 @@ def test_read_wav_zero_frames_returns_empty(tmp_path: Path) -> None:
     assert rate == 16000
     assert samples.dtype == np.float32
     assert samples.size == 0
+
+
+def test_atomic_replace_retries_permission_error_on_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os as _os
+
+    from vf_core.ffmpeg import atomic_replace_with_lock_fallback
+
+    source = tmp_path / "render.tmp.mp4"
+    source.write_bytes(b"video")
+    target = tmp_path / "final.mp4"
+    original_replace = _os.replace
+    attempts = {"count": 0}
+
+    def flaky_replace(src, dst):
+        attempts["count"] += 1
+        if attempts["count"] <= 2 and str(dst) == str(target):
+            raise PermissionError(5, "Access is denied")
+        return original_replace(src, dst)
+
+    monkeypatch.setattr(_os, "replace", flaky_replace)
+    actual, warning = atomic_replace_with_lock_fallback(
+        source, target, auto_suffix_if_locked=True
+    )
+    assert actual == target
+    assert warning is None
+    assert target.read_bytes() == b"video"
+    assert attempts["count"] == 3

@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.7.0"
+    assert vf_core.__version__ == "1.8.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -621,3 +621,113 @@ def test_load_workspace_env_user_fallback_precedence(
     assert "SHARED_KEY" in loaded
     assert os.environ["SHARED_KEY"] == "from_user"
     assert os.environ["LOCAL_KEY"] == "workspace_value"
+
+
+def test_search_cache_multi_instance_preserves_entries(
+    tmp_path: Path,
+) -> None:
+    from vf_core.workspace import SearchCache
+
+    cache_a = SearchCache(tmp_path)
+    cache_b = SearchCache(tmp_path)
+    cache_a.set("broll", "q1", [{"id": 1}])
+    cache_b.set("audio", "q2", [{"id": 2}])
+    assert cache_b.get("broll", "q1") == [{"id": 1}]
+    assert cache_a.get("audio", "q2") == [{"id": 2}]
+    payload = json.loads(
+        (tmp_path / "search_cache.json").read_text(encoding="utf-8")
+    )
+    assert "broll:q1" in payload["entries"]
+    assert "audio:q2" in payload["entries"]
+
+
+def test_clean_project_cache_bytes_and_assets_tmp(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    manifests = out / "manifests"
+    manifests.mkdir(parents=True)
+    pool = out / "broll_pool"
+    pool.mkdir()
+    (pool / "used.mp4").write_bytes(b"1234")
+    (pool / "unused.mp4").write_bytes(b"123456")
+    assets_tmp = out / "assets" / "motion" / ".leftover.tmp"
+    assets_tmp.parent.mkdir(parents=True)
+    assets_tmp.write_bytes(b"xy")
+    cache_tmp = out / "cache" / "junk.tmp"
+    cache_tmp.parent.mkdir(parents=True, exist_ok=True)
+    cache_tmp.write_bytes(b"z")
+    (manifests / "broll.json").write_text(
+        json.dumps(
+            {"assets": [{"path": str((pool / "used.mp4").resolve())}]}
+        ),
+        encoding="utf-8",
+    )
+    result = clean_project_cache(out)
+    assert result["freed_bytes"] == 6 + 2 + 1
+    assert result["remaining_bytes"] == 4
+    assert not assets_tmp.exists()
+    assert not cache_tmp.exists()
+    assert (pool / "used.mp4").is_file()
+
+
+def test_chapter_title_word_boundary() -> None:
+    from vf_core.workspace import _chapter_title
+
+    long_text = (
+        "uma frase muito longa sobre tecnologia e mercado "
+        "que continua com mais detalhes importantes agora"
+    )
+    title = _chapter_title(long_text)
+    assert len(title) <= 60
+    assert long_text.startswith(title)
+    assert title.split()[-1].casefold().strip(",;:") not in {
+        "de", "da", "do", "e", "em", "para", "com", "que",
+    }
+    assert not title.endswith((",", ";", ":"))
+    # Short titles untouched.
+    assert _chapter_title("curto e direto") == "curto e direto"
+
+
+def test_load_workspace_env_empty_local_filled_from_user(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_core.env import load_workspace_env
+
+    home = tmp_path / "home"
+    user_env = home / ".vf-studio" / ".env"
+    user_env.parent.mkdir(parents=True)
+    user_env.write_text(
+        "SHARED_KEY=user_value\nONLY_USER=user_only\n",
+        encoding="utf-8",
+    )
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / ".env").write_text(
+        "SHARED_KEY=\nLOCAL_ONLY=local\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    for key in ("SHARED_KEY", "ONLY_USER", "LOCAL_ONLY"):
+        monkeypatch.delenv(key, raising=False)
+    load_workspace_env(search_from=workspace)
+    # Empty local value must not shadow the persistent user value.
+    assert os.environ["SHARED_KEY"] == "user_value"
+    assert os.environ["ONLY_USER"] == "user_only"
+    assert os.environ["LOCAL_ONLY"] == "local"
+
+
+def test_load_channel_profile_relative_path_vs_search_from(
+    tmp_path: Path,
+) -> None:
+    from vf_core.profiles import load_channel_profile
+
+    profile_path = tmp_path / "meu" / "perfil.json"
+    profile_path.parent.mkdir(parents=True, exist_ok=True)
+    profile_path.write_text(
+        json.dumps({"name": "meu", "theme": "bernardes_ai"}),
+        encoding="utf-8",
+    )
+    loaded = load_channel_profile(
+        profile_path=Path("meu/perfil.json"), search_from=tmp_path
+    )
+    assert loaded.name == "meu"
+    assert loaded.theme == "bernardes_ai"

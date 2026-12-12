@@ -170,7 +170,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
 
     health, hooks, created = asyncio.run(_run())
     assert health["ok"] is True
-    assert health["version"] == "1.5.0"
+    assert health["version"] == "1.6.0"
     assert health["opencv_version"]
     assert hooks["ok"] is True
     assert hooks["hook_count"] >= 1
@@ -243,7 +243,7 @@ def test_cli_health_and_suggest_subprocess(tmp_path: Path) -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.5.0"
+    assert health_payload["version"] == "1.6.0"
     assert "opencv_version" in health_payload
     assert "melt_ok" in health_payload
 
@@ -344,7 +344,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.5.0" in wrapper
+        assert "v1.6.0" in wrapper
         assert "call" in wrapper.lower()
         assert "instalar_vf_studio.bat" in wrapper.lower() or (
             "preparar_pasta_vf_studio.bat" in wrapper.lower()

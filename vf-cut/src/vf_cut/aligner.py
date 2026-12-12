@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from vf_core.workspace import write_text_atomic
 
 from .models import SAMPLE_RATE, AtomicClip, Word
 
@@ -622,9 +623,8 @@ def _write_cache(
     path: Path,
     entries: dict[str, list[dict[str, object]]],
 ) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(
+    write_text_atomic(
+        path,
         json.dumps(
             {
                 "version": ALIGNER_CACHE_VERSION,
@@ -634,9 +634,8 @@ def _write_cache(
             indent=2,
             sort_keys=True,
         ),
-        encoding="utf-8",
     )
-    temporary.replace(path)
+
 
 
 def align_clips_for_trims(

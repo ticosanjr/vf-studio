@@ -1,4 +1,4 @@
-# vf-captions v1.7.0 — Legendas karaoke Kdenlive-first
+# vf-captions v1.9.0 — Legendas karaoke Kdenlive-first
 
 Você opera o `vf-captions` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.

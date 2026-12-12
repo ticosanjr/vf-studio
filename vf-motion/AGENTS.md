@@ -1,4 +1,4 @@
-# vf-motion v1.7.0 — Web Animation Kdenlive-first
+# vf-motion v1.8.0 — Web Animation Kdenlive-first
 
 Você opera o `vf-motion` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -27,7 +27,7 @@ local para perspectiva.
    fechamento), desviando de B-roll e WebMs aprovados.
 4. `motion_apply`: aplique os itens ao envelope cumulativo:
    - `kind="graphic"`: Web Animation transparente (`z_hint=20`, sobre V1;
-     `screen_zone` + anticolisão com legendas via `--vf-bottom-safe`);
+     `screen_zone` + anticolisão com legendas via `--vf-bottom-safe`; renders idênticos reusam cache por hash SHA-256 (`assets/motion/.<id>.hash`, `meta["cached"]`) sem re-renderizar;
      `asset_id` é opcional (auto `g01`/`persp01`/`tb01`), `anchor_text`
      sincroniza o início à palavra falada, `enforce_reading_time=True`
      garante o tempo mínimo de leitura e `local_path` de `.webm` com alfa

@@ -1,4 +1,4 @@
-# vf-shorts v1.5.0
+# vf-shorts v1.6.0
 
 Projetos `.kdenlive` verticais 9:16 (Shorts) a partir do envelope do vídeo
 longo, em modo Kdenlive-first (`2b`, sem MP4 intermediário).
@@ -36,7 +36,8 @@ vf-shorts render ./shorts/short_01/short_01.kdenlive ./short_01.mp4 --mode previ
 ## MCP (4 tools)
 
 - `shorts_health` — FFmpeg, melt, NVENC, OpenCV e versões.
-- `shorts_suggest_hooks` — ganchos virais com layout recomendado.
+- `shorts_suggest_hooks` — ganchos virais com layout recomendado
+  (`screen_speaker_split` quando o trecho menciona tela/código).
 - `shorts_create` — fatia timeline/transcript e compila o Short 9:16.
 - `shorts_render` — render opt-in via `melt`.
 
