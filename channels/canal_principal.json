@@ -15,5 +15,7 @@
   "local_broll_dir": "",
   "default_glossary": [
     "Bernardes AI"
-  ]
+  ],
+  "caption_size": "pequena",
+  "caption_position": "bottom"
 }

@@ -6,12 +6,18 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from vf_core.contracts import EditedSentence, EditedTranscript
+from vf_core.contracts import (
+    CaptionPosition,
+    CaptionSize,
+    EditedSentence,
+    EditedTranscript,
+)
 from vf_core.themes import BrandTheme
 
 from .models import CaptionChunk, CaptionRange, CaptionWordTiming
 from .presets import (
     CaptionStylePreset,
+    apply_size_and_position,
     apply_theme_to_preset,
     resolve_preset,
 )
@@ -289,8 +295,21 @@ def _selected_words(
     text_corrections: Mapping[str, str] | None = None,
     alignment_applied: bool = False,
     theme: BrandTheme | None = None,
-) -> list[tuple[str, float, float, CaptionStylePreset]]:
-    selected: list[tuple[str, float, float, CaptionStylePreset]] = []
+    caption_size: CaptionSize | None = None,
+    caption_position: CaptionPosition | None = None,
+) -> list[
+    tuple[str, float, float, CaptionStylePreset, CaptionSize, CaptionPosition]
+]:
+    selected: list[
+        tuple[
+            str,
+            float,
+            float,
+            CaptionStylePreset,
+            CaptionSize,
+            CaptionPosition,
+        ]
+    ] = []
     for index, sentence in enumerate(transcript.sentences):
         next_sentence_start = (
             transcript.sentences[index + 1].edited_start_sec
@@ -317,25 +336,69 @@ def _selected_words(
                 width,
                 height,
             )
-            overridden = _apply_overrides(
+            effective_size: CaptionSize = (
+                chosen.caption_size or caption_size or "pequena"
+            )
+            effective_position: CaptionPosition = (
+                chosen.caption_position
+                or caption_position
+                or "bottom"
+            )
+            sized = apply_size_and_position(
                 style,
+                size=effective_size,
+                position=effective_position,
+            )
+            overridden = _apply_overrides(
+                sized,
                 max_words_per_line=max_words_per_line,
                 max_lines=max_lines,
                 uppercase=uppercase,
             )
             if theme is not None:
                 overridden = apply_theme_to_preset(overridden, theme)
-            selected.append((text, start, end, overridden))
+            selected.append(
+                (
+                    text,
+                    start,
+                    end,
+                    overridden,
+                    effective_size,
+                    effective_position,
+                )
+            )
     selected.sort(key=lambda item: item[1])
     return selected
 
 
 def _normalise_words(
-    selected: list[tuple[str, float, float, CaptionStylePreset]],
-) -> list[tuple[str, float, float, CaptionStylePreset]]:
-    normalised: list[tuple[str, float, float, CaptionStylePreset]] = []
+    selected: list[
+        tuple[
+            str,
+            float,
+            float,
+            CaptionStylePreset,
+            CaptionSize,
+            CaptionPosition,
+        ]
+    ],
+) -> list[
+    tuple[str, float, float, CaptionStylePreset, CaptionSize, CaptionPosition]
+]:
+    normalised: list[
+        tuple[
+            str,
+            float,
+            float,
+            CaptionStylePreset,
+            CaptionSize,
+            CaptionPosition,
+        ]
+    ] = []
     previous_end = 0.0
-    for index, (text, start, end, style) in enumerate(selected):
+    for index, (text, start, end, style, size, position) in enumerate(
+        selected
+    ):
         start = max(start, previous_end)
         end = max(end, start + MIN_WORD_SEC)
         if index + 1 < len(selected):
@@ -343,7 +406,7 @@ def _normalise_words(
             end = min(end, max(start + MIN_WORD_CS_SEC, next_start))
         if end <= start:
             end = start + MIN_WORD_CS_SEC
-        normalised.append((text, start, end, style))
+        normalised.append((text, start, end, style, size, position))
         previous_end = end
     return normalised
 
@@ -351,12 +414,16 @@ def _normalise_words(
 def _new_chunk(
     words: list[CaptionWordTiming],
     style: CaptionStylePreset,
+    caption_size: CaptionSize,
+    caption_position: CaptionPosition,
 ) -> CaptionChunk:
     return CaptionChunk(
         words=words,
         start_sec=words[0].start_sec,
         end_sec=words[-1].end_sec,
         preset=style,
+        caption_size=caption_size,
+        caption_position=caption_position,
     )
 
 
@@ -509,6 +576,8 @@ def build_caption_chunks(
     tail_linger_note_out: list[str] | None = None,
     theme: BrandTheme | None = None,
     smart_hygiene: bool = False,
+    caption_size: CaptionSize | None = None,
+    caption_position: CaptionPosition | None = None,
 ) -> list[CaptionChunk]:
     """Filter transcript words by ranges and group them into caption chunks."""
     project_width = width or transcript.width
@@ -537,6 +606,8 @@ def build_caption_chunks(
         text_corrections=text_corrections,
         alignment_applied=alignment_applied,
         theme=theme,
+        caption_size=caption_size,
+        caption_position=caption_position,
     )
     requested_tail_linger_sec = float(tail_linger_sec)
     effective_tail_linger_sec = min(
@@ -549,6 +620,8 @@ def build_caption_chunks(
     chunks: list[CaptionChunk] = []
     current_words: list[CaptionWordTiming] = []
     current_style: CaptionStylePreset | None = None
+    current_size: CaptionSize = "pequena"
+    current_position: CaptionPosition = "bottom"
     line_index = 0
     line_words = 0
     line_chars = 0
@@ -557,14 +630,21 @@ def build_caption_chunks(
         nonlocal current_words, current_style, line_index
         nonlocal line_words, line_chars
         if current_words and current_style is not None:
-            chunks.append(_new_chunk(current_words, current_style))
+            chunks.append(
+                _new_chunk(
+                    current_words,
+                    current_style,
+                    current_size,
+                    current_position,
+                )
+            )
         current_words = []
         current_style = None
         line_index = 0
         line_words = 0
         line_chars = 0
 
-    for text, start, end, style in normalised:
+    for text, start, end, style, size, position in normalised:
         if current_style is not None and style != current_style:
             flush()
         if (
@@ -573,6 +653,8 @@ def build_caption_chunks(
         ):
             flush()
         current_style = style
+        current_size = size
+        current_position = position
         separator = 1 if line_words > 0 else 0
         line_too_long = (
             line_words > 0

@@ -1,4 +1,4 @@
-# vf-shorts v1.10.0 — Shorts 9:16 Kdenlive-first
+# vf-shorts v1.11.0 — Shorts 9:16 Kdenlive-first
 
 Você opera o `vf-shorts` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -24,7 +24,7 @@ Short (`start_sec`/`end_sec`) ou gancho sugerido, layout (`full_face`,
      ≤25 keyframes `qtblend`; retornos trazem `tracking_method`,
      `speaker_cx_median` e `warnings` (`face_tracking_fallback_centered`
      quando centrado); `speaker_x_hint` força `manual_hint`;
-   - `layout="split_screen"`: apresentador recortado na metade superior e
+   - `layout="split_screen"` (loop de bottom em vídeo >3x avisa; `max_loop_repeats` trava): apresentador recortado na metade superior e
      `bottom_media_path` (imagem cover-cropped ou vídeo em loop com
      `avfilter.crop` cobrindo 100% da metade inferior, sem tela preta;
      `bottom_fit_mode="blur_bg"` compõe fundo desfocado em proxy);

@@ -1951,6 +1951,115 @@ def test_apply_broll_review_overrides_one_step(
     assert "Grace Hopper" in credits
 
 
+def test_apply_broll_review_marks_stale_and_refreshes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_broll import pipeline as broll_pipeline
+    from vf_broll.pipeline import apply_broll_review_overrides
+
+    base_video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=6.5,
+        color="blue",
+    )
+    job_path = _job_fixture(
+        tmp_path,
+        base_video,
+        duration_sec=6.0,
+        with_captions=True,
+    )
+    output = tmp_path / "review stale out"
+    _catalog_fixture(tmp_path, output)
+    first = apply_broll_project(
+        output_dir=output,
+        job_state_path=job_path,
+        placements=[
+            {
+                "candidate_id": "cand-1",
+                "kind": "video",
+                "start_sec": 0.5,
+                "end_sec": 2.0,
+                "transition": "cut",
+            }
+        ],
+    )
+    manifest = read_json_model(
+        Path(first.manifest_path), StageManifest
+    )
+    assert manifest.assets[0].meta["transition"] == "cut"
+
+    audio_manifest = StageManifest(
+        stage="audio",
+        base_video=str(base_video.resolve()),
+        assets=[],
+        created_at_utc=datetime.now(UTC).isoformat(),
+    )
+    audio_path = (
+        Path(first.job_state_path).parent / "manifests" / "audio.json"
+    )
+    write_json_atomic(audio_path, audio_manifest)
+    job = read_json_model(Path(first.job_state_path), JobState)
+    job = job.model_copy(
+        update={
+            "manifests": {
+                **(job.manifests or {}),
+                "audio": str(audio_path),
+            }
+        }
+    )
+    write_json_atomic(Path(first.job_state_path), job)
+
+    seen_stale: list[list[str]] = []
+
+    def fake_refresh(path: Path) -> dict:
+        current = read_json_model(Path(path), JobState)
+        seen_stale.append(list(current.stale_stages or []))
+        return {
+            "ok": True,
+            "refreshed": list(current.stale_stages or []),
+            "skipped": [],
+            "remaining_stale": [],
+        }
+
+    monkeypatch.setattr(
+        broll_pipeline, "refresh_downstream_stages", fake_refresh
+    )
+    overrides = tmp_path / "review_overrides.json"
+    overrides.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "items": [
+                    {
+                        "asset_id": "cand-1",
+                        "slot_index": 0,
+                        "start_sec": 0.5,
+                        "end_sec": 2.0,
+                        "approved": True,
+                        "motion": "static",
+                        "candidate_id": "cand-2",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    outcome = apply_broll_review_overrides(
+        Path(first.job_state_path), overrides, output
+    )
+    assert seen_stale == [["audio", "captions"]]
+    assert outcome["downstream_refresh"]["refreshed"] == [
+        "audio",
+        "captions",
+    ]
+    # Review reapply preserves the persisted transition meta.
+    manifest_after = read_json_model(
+        Path(first.manifest_path), StageManifest
+    )
+    assert manifest_after.assets[0].meta.get("transition") == "cut"
+
+
 def test_apply_records_query_provider_meta_and_guide(
     tmp_path: Path,
 ) -> None:

@@ -1798,3 +1798,156 @@ def test_glossary_candidates_skip_common_and_existing() -> None:
     for noise in ("nenhuma", "real", "historia"):
         assert noise not in folded
     assert "ontem" not in folded
+
+
+def _three_chunk_verify_plan(
+    tmp_path: Path, *, altered: bool = False
+) -> models.CutPlan:
+    def _segment(
+        start_sec: float, end_sec: float, timeline_sec: float
+    ) -> models.CutSegment:
+        duration = end_sec - start_sec
+        return models.CutSegment(
+            clip_id="1",
+            source_in_frame=int(round(start_sec * 30)),
+            source_out_frame=int(round(end_sec * 30)),
+            timeline_in_frame=int(round(timeline_sec * 30)),
+            timeline_out_frame=int(
+                round((timeline_sec + duration) * 30)
+            ),
+            audio_source_in_sample=models.seconds_to_samples(
+                start_sec
+            ),
+            audio_source_out_sample=models.seconds_to_samples(end_sec),
+            audio_timeline_in_sample=models.seconds_to_samples(
+                timeline_sec
+            ),
+            audio_timeline_out_sample=models.seconds_to_samples(
+                timeline_sec + duration
+            ),
+            fade_in_samples=0,
+            fade_out_samples=0,
+            first_word_start_sample=models.seconds_to_samples(
+                start_sec
+            ),
+            last_word_end_sample=(
+                models.seconds_to_samples(end_sec) - 1
+            ),
+        )
+
+    base_plan = planner.build_plan(
+        media=_fake_media(tmp_path),
+        clips=[_word_clip(1, "fala inicial aqui", 0.0, 4.0)],
+        rms_db_10ms=np.full(400, -20.0, dtype=np.float64),
+    )
+    segments = [
+        _segment(0.0, 25.0, 0.0),
+        _segment(25.0, 50.0, 25.0),
+        _segment(52.0 if altered else 50.0, 75.0, 50.0),
+    ]
+    return base_plan.model_copy(update={"segments": segments})
+
+
+class _CountingVerifyModel:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def transcribe(self, audio: np.ndarray, **kwargs: object):
+        self.calls += 1
+        words = [
+            SimpleNamespace(
+                word="ola", start=0.0, end=0.1, probability=0.9
+            ),
+            SimpleNamespace(
+                word="ola", start=0.11, end=0.2, probability=0.9
+            ),
+        ]
+        segment = SimpleNamespace(
+            start=0.0,
+            end=0.2,
+            text="ola ola",
+            words=words,
+            compression_ratio=1.0,
+            no_speech_prob=0.0,
+        )
+        info = SimpleNamespace(
+            language="pt",
+            language_probability=0.9,
+            duration=audio.size / 16000.0,
+        )
+        return iter([segment]), info
+
+
+def test_verify_incremental_reuses_unchanged_chunks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        verify, "detect_cuda_available", lambda: False
+    )
+    model = _CountingVerifyModel()
+    factory = lambda *args, **kwargs: model  # noqa: E731
+    audio = np.full(75 * 16000, 0.05, dtype=np.float32)
+    work = tmp_path / "verify work"
+
+    first = verify.run_read_only_verify(
+        _three_chunk_verify_plan(tmp_path),
+        [],
+        audio,
+        work,
+        model_factory=factory,
+    )
+    assert first.incremental_chunks_transcribed == 3
+    assert first.incremental_chunks_reused == 0
+    assert model.calls == 3
+    assert (work / "verify_chunks_cache.json").is_file()
+
+    altered = _three_chunk_verify_plan(tmp_path, altered=True)
+    second = verify.run_read_only_verify(
+        altered, [], audio, work, model_factory=factory
+    )
+    # First chunk is far from the changed third-segment cut: reused.
+    # The ±3.0 s margin dirties the neighbouring second chunk too.
+    assert second.incremental_chunks_reused == 1
+    assert second.incremental_chunks_transcribed == 2
+    assert model.calls == 5
+    assert second.heard_repetitions_count >= 1
+
+    forced = verify.run_read_only_verify(
+        altered,
+        [],
+        audio,
+        work,
+        model_factory=factory,
+        force_verify=True,
+    )
+    assert forced.incremental_chunks_reused == 0
+    assert forced.incremental_chunks_transcribed == 3
+    assert model.calls == 8
+
+    resized = verify.run_read_only_verify(
+        altered,
+        [],
+        audio,
+        work,
+        model_factory=factory,
+        model_size="tiny",
+    )
+    assert resized.incremental_chunks_reused == 0
+    assert resized.incremental_chunks_transcribed == 3
+    assert model.calls == 11
+
+    (work / "verify_chunks_cache.json").write_text(
+        "{broken", encoding="utf-8"
+    )
+    recovered = verify.run_read_only_verify(
+        altered,
+        [],
+        audio,
+        work,
+        model_factory=factory,
+        model_size="tiny",
+    )
+    assert recovered.incremental_chunks_reused == 0
+    assert recovered.incremental_chunks_transcribed == 3
+    assert model.calls == 14

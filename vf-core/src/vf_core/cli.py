@@ -28,6 +28,7 @@ from .workspace import (
     build_project_dashboard_html,
     build_youtube_upload_md,
     clean_project_cache,
+    refresh_downstream_stages,
 )
 
 
@@ -292,6 +293,12 @@ def _clean_cache(args: argparse.Namespace) -> int:
 
 
 
+def _refresh_downstream(args: argparse.Namespace) -> int:
+    payload = refresh_downstream_stages(Path(args.job_state))
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if payload.get("ok") else 1
+
+
 def _profiles(args: argparse.Namespace) -> int:
     profiles = [
         profile.model_dump(mode="json")
@@ -511,6 +518,9 @@ def main(argv: list[str] | None = None) -> int:
     clean_parser.add_argument("output_dir")
     clean_parser.add_argument("--dry-run", action="store_true")
 
+    refresh_parser = subparsers.add_parser("refresh-downstream")
+    refresh_parser.add_argument("job_state")
+
     locate_parser = subparsers.add_parser("locate-phrase")
     locate_parser.add_argument("source")
     locate_parser.add_argument("query")
@@ -567,6 +577,8 @@ def main(argv: list[str] | None = None) -> int:
         return _dashboard(args)
     if args.command == "clean-cache":
         return _clean_cache(args)
+    if args.command == "refresh-downstream":
+        return _refresh_downstream(args)
     if args.command == "qa-sheet":
         return _qa_sheet(args)
     if args.command == "extract-thumbnails":

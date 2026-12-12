@@ -500,6 +500,8 @@ class VerifySummary(BaseModel):
     verify_script_path: str = ""
     verify_report_path: str = ""
     plan_signature: str = ""
+    incremental_chunks_reused: int = Field(default=0, ge=0)
+    incremental_chunks_transcribed: int = Field(default=0, ge=0)
 
 
 class CutPlan(BaseModel):

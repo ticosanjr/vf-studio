@@ -21,7 +21,9 @@ B-rolls do vídeo na pasta raiz"*.
 4. **Áudio (`vf-audio`)**: música ducked + SFX sutis nas trocas
    de B-roll.
 5. **Legendas (`vf-captions`)**: `mode="full"` respeitando a
-   divisória central, zero piscar.
+   divisória central, zero piscar; `caption_size="grande"`,
+   `caption_position="lower_third"`, com vários B-rolls distintos
+   em `bottom_media_paths` (sem loop excessivo).
 
 ## Entrega
 

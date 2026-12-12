@@ -1909,3 +1909,86 @@ def test_broll_guide_comment_word_boundary_quotes() -> None:
         'B-roll [pexels] "city night"'
     )
     assert _broll_guide_comment("local", "") == "B-roll [local]"
+
+
+def test_glued_broll_v2_seam_has_no_black_fade(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    first = tmp_path / "first.mp4"
+    first.write_bytes(b"first")
+    second = tmp_path / "second.mp4"
+    second.write_bytes(b"second")
+    fade_meta = {
+        "video_fade_in_frames": 12,
+        "video_fade_out_frames": 12,
+    }
+    broll = _manifest(
+        stage="broll",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="first",
+                stage="broll",
+                kind="video",
+                path=str(first),
+                start_sec=0.0,
+                end_sec=5.0,
+                duration_sec=5.0,
+                z_hint=10,
+                meta=dict(fade_meta),
+            ),
+            AssetEntry(
+                asset_id="second",
+                stage="broll",
+                kind="video",
+                path=str(second),
+                start_sec=5.0,
+                end_sec=10.0,
+                duration_sec=5.0,
+                z_hint=10,
+                meta=dict(fade_meta),
+            ),
+        ],
+    )
+    manifest_path = _write_manifest(tmp_path, "broll.json", broll)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={"broll": str(manifest_path)},
+    )
+    output = tmp_path / "glued_broll.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+
+    root = ET.parse(output).getroot()
+
+    def _property_text(element, name: str) -> str:
+        for prop in element.findall("property"):
+            if prop.get("name") == name:
+                return prop.text or ""
+        return ""
+
+    chains = {
+        chain.get("id"): _property_text(chain, "resource")
+        for chain in root.findall("chain")
+    }
+    fades_by_file: dict[str, list[str]] = {}
+    for entry in root.findall(".//playlist/entry"):
+        resource = chains.get(entry.get("producer") or "", "")
+        name = Path(resource).name
+        if name not in {"first.mp4", "second.mp4"}:
+            continue
+        fade_ids = [
+            _property_text(item, "kdenlive_id")
+            for item in entry.findall("filter")
+        ]
+        collected = fades_by_file.setdefault(name, [])
+        for item in fade_ids:
+            if item in {"fade_from_black", "fade_to_black"} and (
+                item not in collected
+            ):
+                collected.append(item)
+    assert fades_by_file.get("first.mp4") == ["fade_from_black"]
+    assert fades_by_file.get("second.mp4") == ["fade_to_black"]

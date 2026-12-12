@@ -1,6 +1,6 @@
 """vf-core: shared media, transcript and review primitives."""
 
-__version__ = "1.12.0"
+__version__ = "1.13.0"
 
 from .approved_media import (
     ApprovedKind,
@@ -9,7 +9,13 @@ from .approved_media import (
     list_approved_media,
     resolve_approved_dir,
 )
-from .contracts import AudioEnvelope, KdenliveGuide, load_audio_envelope
+from .contracts import (
+    AudioEnvelope,
+    CaptionPosition,
+    CaptionSize,
+    KdenliveGuide,
+    load_audio_envelope,
+)
 from .env import (
     configure_clean_cli,
     load_workspace_env,
@@ -83,6 +89,7 @@ from .workspace import (
     build_youtube_upload_md,
     clean_project_cache,
     collect_referenced_media_paths,
+    refresh_downstream_stages,
     resolve_shared_cache_dir,
     write_text_atomic,
 )
@@ -117,6 +124,9 @@ __all__ = [
     "list_brand_themes",
     "hex_to_ass_color",
     "clean_project_cache",
+    "refresh_downstream_stages",
+    "CaptionSize",
+    "CaptionPosition",
     "build_project_dashboard_html",
     "SearchCache",
     "collect_referenced_media_paths",

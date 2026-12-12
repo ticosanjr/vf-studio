@@ -18,6 +18,7 @@ from .mcp_server import (  # noqa: E402
     captions_render_impl,
     captions_suggest_smart_impl,
 )
+from .pipeline import replay_captions_project  # noqa: E402
 
 
 def _parse_range(raw: str) -> dict[str, Any]:
@@ -172,6 +173,20 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help='JSON object {"team minis": "Gemini"} or @caminho.json',
     )
+    generate_parser.add_argument(
+        "--caption-size",
+        choices=("", "pequena", "media", "grande"),
+        default="",
+    )
+    generate_parser.add_argument(
+        "--caption-position",
+        choices=("", "bottom", "lower_third", "center"),
+        default="",
+    )
+    generate_parser.add_argument("--size-rotation", default="")
+
+    replay_parser = subparsers.add_parser("replay")
+    replay_parser.add_argument("job_state")
 
     render_parser = subparsers.add_parser("render")
     render_parser.add_argument("kdenlive_path")
@@ -285,6 +300,13 @@ def main(argv: list[str] | None = None) -> int:
                 theme_path=args.theme_path,
         channel_profile=args.channel_profile,
         allow_over_broll=args.allow_over_broll,
+                caption_size=args.caption_size or None,
+                caption_position=args.caption_position or None,
+                size_rotation=[
+                    item.strip()
+                    for item in args.size_rotation.split(",")
+                    if item.strip()
+                ],
                 style_rotation=[
                     item.strip()
                     for item in args.style_rotation.split(",")
@@ -292,6 +314,23 @@ def main(argv: list[str] | None = None) -> int:
                 ]
                 or None,
             )
+        )
+    if args.command == "replay":
+        try:
+            replayed = replay_captions_project(Path(args.job_state))
+        except ValueError as exc:
+            return _print(
+                {
+                    "ok": False,
+                    "error_code": str(exc),
+                    "fix_hint": (
+                        "Gere as legendas uma vez para gravar o "
+                        "replay_spec em manifests/captions.json."
+                    ),
+                }
+            )
+        return _print(
+            {"ok": True, **replayed.model_dump(mode="json")}
         )
     if args.command == "render":
         return _print(

@@ -27,7 +27,8 @@ Paula Full a partir do vídeo na pasta raiz"*.
 4. **Áudio (`vf-audio`)**: voz `clean` normalizada, cama ducked
    (`tight_adaptive`) e SFX sutis nas mudanças de tela.
 5. **Legendas (`vf-captions`)**: `smart` a 4/min, com
-   `allow_over_broll=True` do perfil e zero piscar.
+   `allow_over_broll=True` do perfil e zero piscar;
+   `caption_size="media"`, `caption_position="bottom"`.
 6. **Validação (`vf-core`)**: `validate-project --summary`,
    `qa-sheet`, `extract-thumbnails` (antes do dashboard) e
    `dashboard`.

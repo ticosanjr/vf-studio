@@ -869,6 +869,56 @@ def _envelope_guides(
     ]
     return sorted(guides, key=lambda guide: guide.pos)
 
+def _strip_glued_v2_fades(
+    video_entries: list[tuple[str, AssetEntry]],
+) -> list[tuple[str, AssetEntry]]:
+    """Drop black fades at glued B-roll seams on ``V2``.
+
+    Consecutive V2 entries whose gap is ``<= 0.10 s`` (or entries
+    with ``meta["transition"] == "cut"``) must not fade to/from
+    black at the seam — otherwise back-to-back B-rolls flash
+    black. Outer fades (first entry in, last entry out) and fades
+    across real V1-visible gaps are preserved.
+    """
+    strip_in: set[int] = set()
+    strip_out: set[int] = set()
+    v2_ordered = sorted(
+        (
+            (index, entry)
+            for index, (_stage, entry) in enumerate(video_entries)
+            if _video_z_band(entry.z_hint) == "V2"
+        ),
+        key=lambda item: (item[1].start_sec, item[0]),
+    )
+    for (prev_index, prev), (curr_index, curr) in zip(
+        v2_ordered, v2_ordered[1:], strict=False
+    ):
+        if abs(curr.start_sec - prev.end_sec) <= 0.10:
+            strip_out.add(prev_index)
+            strip_in.add(curr_index)
+    result: list[tuple[str, AssetEntry]] = []
+    for index, (stage, entry) in enumerate(video_entries):
+        is_cut = str((entry.meta or {}).get("transition") or "") == "cut"
+        if not (
+            is_cut
+            or index in strip_in
+            or index in strip_out
+        ):
+            result.append((stage, entry))
+            continue
+        meta = dict(entry.meta or {})
+        if is_cut or index in strip_in:
+            meta["video_fade_in_frames"] = 0
+            meta["fade_in_frames"] = 0
+        if is_cut or index in strip_out:
+            meta["video_fade_out_frames"] = 0
+            meta["fade_out_frames"] = 0
+        result.append(
+            (stage, entry.model_copy(update={"meta": meta}))
+        )
+    return result
+
+
 def compile_envelope_kdenlive(
     job_state_path: Path,
     output_kdenlive_path: Path,
@@ -1067,6 +1117,7 @@ def compile_envelope_kdenlive(
                 )
             )
         video_entries = _filtered
+    video_entries = _strip_glued_v2_fades(video_entries)
     # Logical bands: z 1..14 (B-roll) -> V2, 15..25 (graphics /
     # perspective / web_scroll / sign) -> V3, 26+ (presenter matte)
     # -> V4. Bands never share a bucket track; V4 is only allocated

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -1463,3 +1464,117 @@ def test_pipeline_smart_selection_diff_on_motion_collision(
     plan = read_json_model(Path(result.caption_plan_path), CaptionPlan)
     assert plan.selection_diff == result.selection_diff
     assert plan.reused_cut_alignments_unit == "sentences"
+
+
+def test_pipeline_smart_size_rotation_three_sizes(
+    tmp_path: Path,
+) -> None:
+    transcript = _transcript_from_texts(_LONG_TEXTS)
+    job_path = _pipeline_case(tmp_path, transcript, name="jobrot")
+    result = generate_captions_project(
+        output_dir=tmp_path / "rotation sizes out",
+        job_state_path=job_path,
+        caption_mode="smart",
+        size_rotation=["pequena", "media", "grande"],
+    )
+    assert result.sizes_used == ["pequena", "media", "grande"]
+    assert result.caption_size == "pequena"
+    assert {
+        moment.caption_size for moment in result.selected_moments
+    } == {"pequena", "media", "grande"}
+    plan = read_json_model(Path(result.caption_plan_path), CaptionPlan)
+    assert plan.sizes_used == ["pequena", "media", "grande"]
+
+
+def test_pipeline_inherits_caption_profile_from_job(
+    tmp_path: Path,
+) -> None:
+    transcript = _transcript_from_texts(
+        ["um dois tres quatro cinco seis sete"],
+        sentence_sec=3.5,
+        duration_sec=10.0,
+    )
+    job_path = _pipeline_case(tmp_path, transcript, name="jobdark")
+    job = read_json_model(job_path, JobState).model_copy(
+        update={"channel_profile": "dark_channel"}
+    )
+    write_json_atomic(job_path, job)
+    result = generate_captions_project(
+        output_dir=tmp_path / "dark out",
+        job_state_path=job_path,
+        caption_mode="full",
+    )
+    assert result.caption_size == "grande"
+    assert result.caption_position == "lower_third"
+    assert result.sizes_used == ["grande"]
+    ass_text = Path(result.ass_path).read_text(encoding="utf-8")
+    assert "_grande_lower_third" in ass_text
+
+
+def test_replay_captions_project_recalculates_collision(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import AssetEntry, StageManifest
+
+    from vf_captions.pipeline import replay_captions_project
+
+    transcript = _transcript_from_texts(_LONG_TEXTS)
+    job_path = _pipeline_case(tmp_path, transcript, name="jobreplay")
+    first = generate_captions_project(
+        output_dir=tmp_path / "replay out",
+        job_state_path=job_path,
+        caption_mode="full",
+    )
+    assert first.collision_shifts == 0
+    manifest_payload = json.loads(
+        Path(first.manifest_path).read_text(encoding="utf-8")
+    )
+    assert manifest_payload["meta"]["replay_spec"]["caption_mode"] == (
+        "full"
+    )
+
+    work = job_path.parent
+    manifests_dir = work / "manifests"
+    manifests_dir.mkdir(exist_ok=True)
+    motion_manifest = StageManifest(
+        stage="motion",
+        base_video=str(transcript.source_video),
+        assets=[
+            AssetEntry(
+                asset_id="lower_collide",
+                stage="motion",
+                kind="video",
+                path="/tmp/lower.webm",
+                start_sec=0.0,
+                end_sec=10.0,
+                duration_sec=10.0,
+                z_hint=20,
+                screen_zone="bottom",
+            )
+        ],
+        kdenlive_path="",
+        created_at_utc="2026-01-01T00:00:00Z",
+    )
+    motion_path = manifests_dir / "motion.json"
+    write_json_atomic(motion_path, motion_manifest)
+    job = read_json_model(Path(first.job_state_path), JobState)
+    job = job.model_copy(
+        update={
+            "manifests": {
+                "captions": str(first.manifest_path),
+                "motion": str(motion_path),
+            }
+        }
+    )
+    write_json_atomic(job_path, job)
+
+    replayed = replay_captions_project(job_path)
+    assert replayed.collision_shifts >= 1
+    ass_text = Path(replayed.ass_path).read_text(encoding="utf-8")
+    assert "\\an8" in ass_text
+
+    # Missing replay_spec fails closed through the CLI payload.
+    bare_job = _pipeline_case(tmp_path, transcript, name="jobbare")
+    from vf_captions.cli import main as cli_main
+
+    assert cli_main(["replay", str(bare_job)]) == 1

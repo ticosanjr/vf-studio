@@ -1841,3 +1841,36 @@ def test_ass_bridge_and_silence_gap() -> None:
         if "\\fad" in event[2] and i in (1, 2, 3)
     ]
     assert boundary_fad == []
+
+
+def test_chunker_applies_range_caption_size_and_position() -> None:
+    words = [
+        (f"palavra{index}", index * 0.5, index * 0.5 + 0.4)
+        for index in range(12)
+    ]
+    transcript = _transcript(
+        words, sentence_start=0.0, sentence_end=6.0, duration=30.0
+    )
+    chunks = build_caption_chunks(
+        transcript,
+        [
+            {
+                "start_sec": 0.0,
+                "end_sec": 10.0,
+                "caption_size": "grande",
+                "caption_position": "center",
+            }
+        ],
+        preset="editorial_gold",
+    )
+    assert chunks
+    for chunk in chunks:
+        assert chunk.caption_size == "grande"
+        assert chunk.caption_position == "center"
+        assert chunk.preset.name.endswith("_grande_center")
+        assert chunk.preset.alignment == 5
+        assert chunk.preset.max_words_per_line == 3
+        lines: dict[int, int] = {}
+        for word in chunk.words:
+            lines[word.line_index] = lines.get(word.line_index, 0) + 1
+        assert all(count <= 3 for count in lines.values())

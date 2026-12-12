@@ -203,6 +203,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         dest="no_compile",
     )
+    review_parser.add_argument(
+        "--no-refresh-downstream",
+        action="store_true",
+        dest="no_refresh_downstream",
+    )
 
     cleanup_parser = subparsers.add_parser("cleanup-unused")
     cleanup_parser.add_argument("--output-dir", required=True)
@@ -229,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
                 overrides_path=args.overrides,
                 output_dir=args.output_dir,
                 compile_kdenlive=not args.no_compile,
+                refresh_downstream=not args.no_refresh_downstream,
             )
         )
     if args.command == "cleanup-unused":

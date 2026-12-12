@@ -25,5 +25,7 @@
   "motion_graphics_enabled": true,
   "music_enabled": false,
   "sfx_enabled": false,
-  "hide_v1": false
+  "hide_v1": false,
+  "caption_size": "media",
+  "caption_position": "bottom"
 }

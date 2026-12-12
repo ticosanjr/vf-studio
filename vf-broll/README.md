@@ -1,4 +1,4 @@
-# vf-broll v1.13.0
+# vf-broll v1.14.0
 
 Busca de B-roll free, revisão e compilação Kdenlive-first (`2b`, sem MP4
 intermediário), com Ken Burns via `qtblend`.
@@ -67,7 +67,9 @@ slots evitam gravação de tela (`scene_map`) e o lote gera
 - `broll_apply` — manifesto, `review.html` (âncora destacada + alternativas)
   e `.kdenlive` cumulativo em V2/V3; aceita `candidate_id` puro e garante
   zero sobreposição entre janelas aprovadas em V2.
-- `broll_apply_review` — reaplica `review_overrides.json` em 1 passo
+- `broll_apply_review` — reaplica `review_overrides.json` em 1 passo;
+  placements aceitam `transition` (`auto`/`fade`/`cut`, sem flash preto
+  na emenda) e o review recalcula áudio/legendas (`refresh_downstream`)
   (recompila, atualiza `CREDITS.md` e o `dashboard.html`).
 - `broll_render` — render opt-in via `melt`.
 - `broll_cleanup_unused` — remove downloads não referenciados de `broll_pool/`.

@@ -594,7 +594,7 @@ def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
 
 
 def test_public_phase5_api() -> None:
-    assert vf_core.__version__ == "1.12.0"
+    assert vf_core.__version__ == "1.13.0"
     assert callable(vf_core.configure_clean_cli)
     assert callable(vf_core.map_edited_window_to_source)
     assert callable(vf_core.canonical_final_kdenlive_path)
@@ -1606,6 +1606,80 @@ def test_directed_samples_include_all_motion_assets(
             label.startswith(f"gfx_{index} @") for label in labels
         ), labels
     assert any(label.startswith("broll:") for label in labels)
+
+
+def test_directed_samples_include_caption_styles(
+    tmp_path: Path,
+) -> None:
+    from vf_core.qa_sheet import _directed_samples
+
+    ass_path = tmp_path / "captions.ass"
+    ass_path.write_text(
+        "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "",
+                "[Events]",
+                "Dialogue: 0,0:00:01.00,0:00:03.00,"
+                "editorial_gold_pequena,,0,0,0,,pequena",
+                "Dialogue: 0,0:00:10.00,0:00:12.00,"
+                "editorial_gold_media,,0,0,0,,media",
+                "Dialogue: 0,0:00:20.00,0:00:22.00,"
+                "editorial_gold_grande,,0,0,0,,grande",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    manifests_dir = tmp_path / "manifests"
+    manifests_dir.mkdir()
+    captions_path = manifests_dir / "captions.json"
+    captions_path.write_text(
+        json.dumps(
+            {
+                "stage": "captions",
+                "base_video": "/tmp/source.mp4",
+                "assets": [
+                    {
+                        "asset_id": "captions_ass",
+                        "stage": "captions",
+                        "kind": "subtitle",
+                        "path": str(ass_path),
+                        "start_sec": 0.0,
+                        "end_sec": 30.0,
+                        "duration_sec": 30.0,
+                    }
+                ],
+                "kdenlive_path": "",
+                "created_at_utc": "2026-12-10T00:00:00Z",
+                "meta": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    job_path = tmp_path / "job_state.json"
+    job_path.write_text(
+        json.dumps(
+            {
+                "job_id": "qa-captions",
+                "project_dir": str(tmp_path),
+                "source_video": "/tmp/source.mp4",
+                "manifests": {"captions": str(captions_path)},
+            }
+        ),
+        encoding="utf-8",
+    )
+    samples = _directed_samples(
+        job_path, total_frames=30 * 90, fps=30.0, max_frames=8
+    )
+    labels = [label for _frame, label in samples]
+    for suffix in ("pequena", "media", "grande"):
+        assert any(
+            label.startswith("caption ") and suffix in label
+            for label in labels
+        ), labels
+    assert len(samples) <= 24
 
 
 def test_validate_cross_stage_duplicate_sources(

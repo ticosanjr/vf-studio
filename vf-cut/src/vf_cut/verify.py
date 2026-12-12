@@ -297,6 +297,133 @@ def _dead_silences(
     return dead
 
 
+VERIFY_INCREMENTAL_MARGIN_SEC = 3.0
+_VERIFY_CHUNKS_CACHE_VERSION = "4.5"
+_VERIFY_CHUNKS_CACHE_NAME = "verify_chunks_cache.json"
+
+
+def _verify_asr_key(
+    language: str | None,
+    model_size: str,
+    asr_backend: AsrBackend,
+    hotwords: str | None,
+) -> str:
+    payload = json.dumps(
+        [language or "", model_size, str(asr_backend), hotwords or ""],
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _chunk_audio_sha(chunk_audio: np.ndarray) -> str:
+    return hashlib.sha256(
+        np.ascontiguousarray(chunk_audio, dtype=np.float32).tobytes()
+    ).hexdigest()
+
+
+def _segment_fingerprints(
+    mapping: Sequence[dict[str, object]],
+) -> list[tuple[int, int, int, int]]:
+    return [
+        (
+            int(item["edit_start_sample"]),
+            int(item["edit_end_sample"]),
+            int(item["source_start_sample"]),
+            int(item["source_end_sample"]),
+        )
+        for item in mapping
+    ]
+
+
+def _boundary_secs(
+    fingerprints: Sequence[tuple[int, int, int, int]],
+) -> list[float]:
+    points = {
+        round(sample / VERIFY_SAMPLE_RATE, 6)
+        for fingerprint in fingerprints
+        for sample in fingerprint[:2]
+    }
+    return sorted(points)
+
+
+def _changed_edit_windows(
+    prev_fingerprints: Sequence[tuple[int, int, int, int]],
+    curr_fingerprints: Sequence[tuple[int, int, int, int]],
+    prev_boundaries: Sequence[float],
+    curr_boundaries: Sequence[float],
+) -> list[tuple[float, float]]:
+    """Edited-time windows (expanded by the margin) that changed."""
+    margin = VERIFY_INCREMENTAL_MARGIN_SEC
+    windows: list[tuple[float, float]] = [
+        (point - margin, point + margin)
+        for point in set(prev_boundaries) ^ set(curr_boundaries)
+    ]
+    count = max(len(prev_fingerprints), len(curr_fingerprints))
+    for index in range(count):
+        prev_fp = (
+            prev_fingerprints[index]
+            if index < len(prev_fingerprints)
+            else None
+        )
+        curr_fp = (
+            curr_fingerprints[index]
+            if index < len(curr_fingerprints)
+            else None
+        )
+        if prev_fp == curr_fp:
+            continue
+        for fingerprint in (prev_fp, curr_fp):
+            if fingerprint is None:
+                continue
+            windows.append(
+                (
+                    fingerprint[0] / VERIFY_SAMPLE_RATE - margin,
+                    fingerprint[1] / VERIFY_SAMPLE_RATE + margin,
+                )
+            )
+    return windows
+
+
+def _load_verify_chunks_cache(work: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(
+            (work / _VERIFY_CHUNKS_CACHE_NAME).read_text(
+                encoding="utf-8-sig"
+            )
+        )
+    except (OSError, ValueError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _cached_chunk_words(
+    entry: Any, chunk_start_sec: float
+) -> tuple[list[dict[str, object]], str] | None:
+    if not isinstance(entry, dict):
+        return None
+    raw_words = entry.get("words")
+    if not isinstance(raw_words, list):
+        return None
+    words: list[dict[str, object]] = []
+    for raw in raw_words:
+        if not isinstance(raw, dict) or "word" not in raw:
+            continue
+        try:
+            rel_start = float(raw["rel_start_sec"])
+            rel_end = float(raw["rel_end_sec"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        words.append(
+            {
+                "word": str(raw["word"]),
+                "start_sec": round(chunk_start_sec + rel_start, 3),
+                "end_sec": round(chunk_start_sec + rel_end, 3),
+            }
+        )
+    text = str(entry.get("text") or "")
+    return words, text
+
+
 def _transcribe_stitched(
     audio: np.ndarray,
     mapping: Sequence[dict[str, object]],
@@ -306,7 +433,13 @@ def _transcribe_stitched(
     asr_backend: AsrBackend,
     hotwords: str | None,
     model_factory: Callable[..., Any] | None,
+    work_dir: Path | None = None,
+    force_verify: bool = False,
+    stats_out: dict[str, int] | None = None,
 ) -> tuple[list[dict[str, object]], list[str]]:
+    if stats_out is not None:
+        stats_out["reused"] = 0
+        stats_out["transcribed"] = 0
     if audio.size == 0:
         return [], []
     requested_device = (
@@ -314,6 +447,86 @@ def _transcribe_stitched(
     )
     compute_type = "float16" if requested_device == "cuda" else "int8"
     chunks = _build_verify_chunks(audio, mapping)
+
+    curr_fingerprints = _segment_fingerprints(mapping)
+    curr_boundaries = _boundary_secs(curr_fingerprints)
+    cache_valid = False
+    cached_chunks: dict[str, Any] = {}
+    entries: dict[str, Any] = {}
+    windows: list[tuple[float, float]] = []
+    work_path = Path(work_dir) if work_dir is not None else None
+    asr_key = _verify_asr_key(
+        language, model_size, asr_backend, hotwords
+    )
+    if work_path is not None:
+        raw_cache = _load_verify_chunks_cache(work_path)
+        if (
+            raw_cache.get("version") == _VERIFY_CHUNKS_CACHE_VERSION
+            and raw_cache.get("asr_key") == asr_key
+        ):
+            cache_valid = True
+            raw_chunks = raw_cache.get("chunks")
+            if isinstance(raw_chunks, dict):
+                cached_chunks = raw_chunks
+                entries = dict(raw_chunks)
+            if not force_verify:
+                prev_fingerprints: list[tuple[int, int, int, int]] = []
+                for item in raw_cache.get("prev_segments", []):
+                    if isinstance(item, (list, tuple)) and len(item) == 4:
+                        try:
+                            prev_fingerprints.append(
+                                tuple(int(v) for v in item)  # type: ignore[arg-type]
+                            )
+                        except (TypeError, ValueError):
+                            prev_fingerprints = []
+                            break
+                prev_boundaries: list[float] = []
+                for value in raw_cache.get(
+                    "prev_segment_boundaries", []
+                ):
+                    try:
+                        prev_boundaries.append(float(value))
+                    except (TypeError, ValueError):
+                        prev_boundaries = []
+                        break
+                windows = _changed_edit_windows(
+                    prev_fingerprints,
+                    curr_fingerprints,
+                    prev_boundaries,
+                    curr_boundaries,
+                )
+
+    per_chunk: list[tuple[list[dict[str, object]], list[str]] | None] = [
+        None
+    ] * len(chunks)
+    dirty: list[int] = []
+    shas = [
+        _chunk_audio_sha(audio[start:end]) for start, end in chunks
+    ]
+    for index, (chunk_start, chunk_end) in enumerate(chunks):
+        chunk_start_sec = chunk_start / VERIFY_SAMPLE_RATE
+        chunk_end_sec = chunk_end / VERIFY_SAMPLE_RATE
+        in_changed_window = any(
+            chunk_start_sec < window_end
+            and chunk_end_sec > window_start
+            for window_start, window_end in windows
+        )
+        cached = (
+            _cached_chunk_words(
+                cached_chunks.get(shas[index]), chunk_start_sec
+            )
+            if cache_valid and not force_verify
+            else None
+        )
+        if cached is not None and not in_changed_window:
+            words, text = cached
+            per_chunk[index] = (words, [text] if text else [])
+        else:
+            dirty.append(index)
+
+    transcribed: dict[
+        int, tuple[list[dict[str, object]], list[str]]
+    ] = {}
 
     def attempt(device: str, selected_compute: str):
         model = asr._build_clip_model(
@@ -323,9 +536,11 @@ def _transcribe_stitched(
             compute_type=selected_compute,
             model_factory=model_factory,
         )
-        heard: list[dict[str, object]] = []
-        texts: list[str] = []
-        for chunk_start, chunk_end in chunks:
+        results: dict[
+            int, tuple[list[dict[str, object]], list[str]]
+        ] = {}
+        for index in dirty:
+            chunk_start, chunk_end = chunks[index]
             chunk = audio[chunk_start:chunk_end]
             kwargs: dict[str, object] = {
                 "language": language,
@@ -338,6 +553,9 @@ def _transcribe_stitched(
                 kwargs["hotwords"] = hotwords
             segments, _info = model.transcribe(chunk, **kwargs)
             chunk_offset = chunk_start / VERIFY_SAMPLE_RATE
+            heard: list[dict[str, object]] = []
+            texts: list[str] = []
+            rel_words: list[dict[str, object]] = []
             for segment in segments:
                 text = str(getattr(segment, "text", "")).strip()
                 if text and asr._CREDIT_RE.search(text):
@@ -363,6 +581,13 @@ def _transcribe_stitched(
                                 "end_sec": round(chunk_offset + end, 3),
                             }
                         )
+                        rel_words.append(
+                            {
+                                "word": word,
+                                "rel_start_sec": round(start, 3),
+                                "rel_end_sec": round(end, 3),
+                            }
+                        )
                 elif text:
                     tokens = _WORD_RE.findall(text)
                     for token in tokens:
@@ -373,14 +598,59 @@ def _transcribe_stitched(
                                 "end_sec": round(chunk_offset, 3),
                             }
                         )
-        return heard, texts
+                        rel_words.append(
+                            {
+                                "word": token,
+                                "rel_start_sec": 0.0,
+                                "rel_end_sec": 0.0,
+                            }
+                        )
+            results[index] = (heard, texts)
+            entries[shas[index]] = {
+                "words": rel_words,
+                "text": " ".join(texts),
+            }
+        return results
 
-    return asr._run_with_cpu_fallback(
-        requested_device,
-        compute_type,
-        attempt,
-    )[0]
+    if dirty:
+        transcribed = asr._run_with_cpu_fallback(
+            requested_device,
+            compute_type,
+            attempt,
+        )[0]
 
+    heard_all: list[dict[str, object]] = []
+    texts_all: list[str] = []
+    for index in range(len(chunks)):
+        result = per_chunk[index]
+        if result is None:
+            result = transcribed[index]
+        chunk_words, chunk_texts = result
+        heard_all.extend(chunk_words)
+        texts_all.extend(chunk_texts)
+    if stats_out is not None:
+        stats_out["reused"] = len(chunks) - len(dirty)
+        stats_out["transcribed"] = len(dirty)
+    if work_path is not None:
+        write_text_atomic(
+            work_path / _VERIFY_CHUNKS_CACHE_NAME,
+            json.dumps(
+                {
+                    "version": _VERIFY_CHUNKS_CACHE_VERSION,
+                    "asr_key": asr_key,
+                    "prev_segment_boundaries": curr_boundaries,
+                    "prev_segments": [
+                        list(fingerprint)
+                        for fingerprint in curr_fingerprints
+                    ],
+                    "chunks": entries,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+        )
+    return heard_all, texts_all
 
 def _repetition_action(
     mapping: Sequence[dict[str, object]],
@@ -1091,6 +1361,7 @@ def run_read_only_verify(
     source_noise_floor_db: float | None = None,
     source_hf_floor_db: float | None = None,
     model_factory: Callable[..., Any] | None = None,
+    force_verify: bool = False,
 ) -> VerifySummary:
     """Audit the edited audio without mutating the cut plan."""
     started = time.perf_counter()
@@ -1108,6 +1379,7 @@ def run_read_only_verify(
         source_noise_floor_db=source_noise_floor_db,
         source_hf_floor_db=source_hf_floor_db,
     )
+    incremental_stats: dict[str, int] = {}
     heard, texts = _transcribe_stitched(
         stitched,
         mapping,
@@ -1116,6 +1388,9 @@ def run_read_only_verify(
         asr_backend=asr_backend,
         hotwords=hotwords,
         model_factory=model_factory,
+        work_dir=work,
+        force_verify=force_verify,
+        stats_out=incremental_stats,
     )
     repetitions = _heard_repetitions(heard, mapping, kept_clips)
     existing_pairs: set[tuple[int, ...]] = set()
@@ -1169,6 +1444,12 @@ def run_read_only_verify(
         verify_script_path=str(script_path),
         verify_report_path=str(report_path),
         plan_signature=compute_plan_signature(plan),
+        incremental_chunks_reused=int(
+            incremental_stats.get("reused", 0)
+        ),
+        incremental_chunks_transcribed=int(
+            incremental_stats.get("transcribed", 0)
+        ),
     )
     write_text_atomic(
         report_path,

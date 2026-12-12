@@ -297,6 +297,11 @@ def captions_generate_impl(
     theme_path: str = "",
     channel_profile: str = "",
     allow_over_broll: bool | None = None,
+    caption_size: Literal["", "pequena", "media", "grande"] = "",
+    caption_position: Literal[
+        "", "bottom", "lower_third", "center"
+    ] = "",
+    size_rotation: list[str] | None = None,
 ) -> dict[str, Any]:
     """Generate a Kdenlive-first caption project without intermediate MP4."""
     result = generate_captions_project(
@@ -334,6 +339,9 @@ def captions_generate_impl(
         theme_path=theme_path,
         channel_profile=channel_profile,
         allow_over_broll=allow_over_broll,
+        caption_size=caption_size or None,
+        caption_position=caption_position or None,
+        size_rotation=size_rotation or (),
         style_rotation=style_rotation or (),
     )
     return {"ok": True, **result.model_dump()}
@@ -378,6 +386,11 @@ def captions_generate(
     theme_path: str = "",
     channel_profile: str = "",
     allow_over_broll: bool | None = None,
+    caption_size: Literal["", "pequena", "media", "grande"] = "",
+    caption_position: Literal[
+        "", "bottom", "lower_third", "center"
+    ] = "",
+    size_rotation: list[str] | None = None,
 ) -> dict[str, Any]:
     """Generate a Kdenlive-first caption project without intermediate MP4."""
     return captions_generate_impl(
@@ -412,6 +425,9 @@ def captions_generate(
         theme_path=theme_path,
         channel_profile=channel_profile,
         allow_over_broll=allow_over_broll,
+        caption_size=caption_size,
+        caption_position=caption_position,
+        size_rotation=size_rotation,
     )
 
 

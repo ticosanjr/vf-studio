@@ -40,6 +40,8 @@ Nome desconhecido levanta `ValueError("unknown_channel_profile")`.
 | `theme` | `"default"` | `BrandTheme` do canal |
 | `caption_preset` | `"yt_bold_karaoke"` | preset base de legendas |
 | `caption_mode` | `"smart"` | modo de legendas |
+| `caption_size` | `"pequena"` | tamanho da legenda (`pequena`/`media`/`grande`) |
+| `caption_position` | `"bottom"` | posição vertical (`bottom`/`lower_third`/`center`) |
 | `voice_polish` | `"clean"` | `"off"`, `"clean"` ou `"broadcast"` |
 | `ducking_mode` | `"tight_adaptive"` | `"standard"` ou `"tight_adaptive"` |
 | `music_min_duration_sec` | `60.0` | duração mínima preferida da cama |
@@ -84,5 +86,11 @@ ele é gravado em `JobState.channel_profile` e herdado pelos MCPs
 seguintes sem repetição: `vf-broll` (durações de slot e
 `local_broll_dir`), `vf-audio` (`voice_polish`/`ducking_mode`),
 `vf-motion` (tema), `vf-captions` (preset/tema quando vazios) e
-`vf-shorts` (`speaker_x_hint`). Valor explícito na chamada sempre
-vence o perfil; job antigo sem o campo mantém os defaults.
+`vf-shorts` (`speaker_x_hint`) e `vf-captions`
+(`caption_size`/`caption_position` quando não informados). Valor
+explícito na chamada sempre vence o perfil; job antigo sem o
+campo mantém os defaults. Após revisão de B-roll,
+`broll_apply_review(..., refresh_downstream=True)` recalcula
+áudio/legendas via `vf_core.refresh_downstream_stages`
+(`vf-core refresh-downstream <job_state>`), sem imports entre
+pacotes irmãos.

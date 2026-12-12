@@ -23,7 +23,8 @@ vídeo na pasta raiz"*.
    `motion_locate_phrase`) + `camera_fx` semântico na V1.
 4. **Áudio (`vf-audio`)**: voz `broadcast`, cama ducked e SFX
    sutis nos gráficos.
-5. **Legendas (`vf-captions`)**: `smart` a 2–3/min, zero piscar.
+5. **Legendas (`vf-captions`)**: `smart` a 2–3/min, zero piscar,
+   `caption_size="media"`, `caption_position="bottom"`.
 6. **Validação (`vf-core`)**: `validate-project --summary`,
    `qa-sheet`, `extract-thumbnails` e `dashboard`.
 

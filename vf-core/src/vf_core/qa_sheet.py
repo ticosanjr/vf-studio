@@ -199,6 +199,45 @@ def _format_cell_timestamp(timestamp_sec: float) -> str:
     return f"{minutes:02d}:{seconds:04.1f}"
 
 
+def _ass_time_to_sec(value: str) -> float | None:
+    parts = value.strip().split(":")
+    if len(parts) != 3:
+        return None
+    try:
+        hours = int(parts[0])
+        minutes = int(parts[1])
+        seconds = float(parts[2])
+    except ValueError:
+        return None
+    return hours * 3600.0 + minutes * 60.0 + seconds
+
+
+def _caption_style_windows(
+    ass_path: Path,
+) -> dict[str, tuple[float, float]]:
+    """First ``Dialogue`` window per ASS style in ``ass_path``."""
+    try:
+        lines = ass_path.read_text(
+            encoding="utf-8-sig"
+        ).splitlines()
+    except (OSError, ValueError):
+        return {}
+    windows: dict[str, tuple[float, float]] = {}
+    for line in lines:
+        if not line.startswith("Dialogue:"):
+            continue
+        parts = line[len("Dialogue:"):].split(",", 3)
+        if len(parts) < 4:
+            continue
+        style = parts[3].split(",", 1)[0].strip() or "Default"
+        start = _ass_time_to_sec(parts[1])
+        end = _ass_time_to_sec(parts[2])
+        if start is None or end is None or end <= start:
+            continue
+        windows.setdefault(style, (start, end))
+    return windows
+
+
 def _directed_samples(
     job_state_path: Path | str,
     *,
@@ -211,7 +250,9 @@ def _directed_samples(
     Motion assets are guaranteed: every approved motion item is
     sampled once at ``start + min(1.8, max(0.3, span * 0.45))``
     (middle of its static readable state) before any other
-    samples are distributed, up to a 24-frame cap.
+    samples are distributed, up to a 24-frame cap. Caption styles
+    present in the active ``.ass`` each get one sample (up to 6)
+    right after motion, without dropping mandatory motion frames.
     """
     try:
         job_path = Path(job_state_path).expanduser().resolve()
@@ -236,6 +277,7 @@ def _directed_samples(
 
     motion_by_frame: dict[int, str] = {}
     other_by_frame: dict[int, str] = {}
+    ass_candidates: list[Path] = []
 
     def add_window(
         target: dict[int, str], start: float, end: float, label: str
@@ -275,6 +317,13 @@ def _directed_samples(
                 if asset.get("approved") is False:
                     continue
                 kind = str(asset.get("kind") or "")
+                if kind == "subtitle":
+                    raw_asset_path = str(asset.get("path") or "")
+                    if raw_asset_path:
+                        candidate = Path(raw_asset_path).expanduser()
+                        if not candidate.is_absolute():
+                            candidate = job_path.parent / candidate
+                        ass_candidates.append(candidate)
                 if stage not in {"broll", "motion"} and kind not in {
                     "video",
                     "image",
@@ -315,14 +364,49 @@ def _directed_samples(
                 add_window(
                     other_by_frame, start, end, f"camera_fx:{effect}"
                 )
+    caption_samples: list[tuple[int, str]] = []
+    ass_path = next(
+        (candidate for candidate in ass_candidates if candidate.is_file()),
+        None,
+    )
+    if ass_path is None and isinstance(job, dict):
+        raw_kdenlive = str(job.get("kdenlive_path") or "")
+        if raw_kdenlive:
+            kdenlive_candidate = Path(raw_kdenlive).expanduser()
+            if not kdenlive_candidate.is_absolute():
+                kdenlive_candidate = job_path.parent / kdenlive_candidate
+            ass_candidate = Path(str(kdenlive_candidate) + ".ass")
+            if ass_candidate.is_file():
+                ass_path = ass_candidate
+    if ass_path is None:
+        ass_path = next(
+            iter(sorted(job_path.parent.glob("*.ass"))), None
+        )
+    if ass_path is not None and ass_path.is_file():
+        for style, (start, end) in _caption_style_windows(
+            ass_path
+        ).items():
+            if len(caption_samples) >= 6:
+                break
+            ts = (start + end) / 2.0
+            caption_samples.append(
+                (_to_frame(ts), f"caption {style} @{ts:.1f}s")
+            )
     motion_ordered = sorted(motion_by_frame.items())
     other_ordered = sorted(other_by_frame.items())
-    if not motion_ordered and not other_ordered:
+    if not motion_ordered and not other_ordered and not caption_samples:
         return []
     cap = max(0, int(max_frames))
     effective_cap = max(cap, min(24, len(motion_ordered)))
     if motion_ordered and len(motion_ordered) + len(other_ordered) <= 24:
         effective_cap = max(effective_cap, min(24, len(motion_ordered) + len(other_ordered)))
+    caption_chosen: list[tuple[int, str]] = []
+    if caption_samples and len(motion_ordered) < 24:
+        caption_chosen = sorted(caption_samples)[:6]
+        effective_cap = max(
+            effective_cap,
+            min(24, len(motion_ordered) + len(caption_chosen)),
+        )
     if effective_cap <= 0:
         return motion_ordered
     if len(motion_ordered) >= effective_cap:
@@ -339,7 +423,9 @@ def _directed_samples(
                     picked[i] for i in range(len(picked)) if i in idxs
                 ]
         return sorted(picked)
-    remaining = effective_cap - len(motion_ordered)
+    remaining = (
+        effective_cap - len(motion_ordered) - len(caption_chosen)
+    )
     chosen_other: list[tuple[int, str]] = []
     if remaining > 0 and other_ordered:
         if len(other_ordered) <= remaining:
@@ -356,7 +442,7 @@ def _directed_samples(
                 for i in range(len(other_ordered))
                 if i in idxs
             ]
-    return sorted(motion_ordered + chosen_other)
+    return sorted(motion_ordered + caption_chosen + chosen_other)
 
 
 

@@ -20,7 +20,8 @@ vídeo na pasta raiz"*.
 3. **Motion (`vf-motion`)**: `camera_fx` semântico na V1 (só
    ênfases reais) + `lower_third`/`bullet_checklist` nos tópicos,
    ancorados por frase.
-4. **Legendas (`vf-captions`)**: `smart` a 1–2/min, zero piscar.
+4. **Legendas (`vf-captions`)**: `smart` a 1–2/min, zero piscar,
+   `caption_size="media"`, `caption_position="bottom"`.
 5. **Validação (`vf-core`)**: `validate-project --summary`,
    `qa-sheet`, `youtube-pack` (capítulos no `YOUTUBE_UPLOAD.md`)
    e `dashboard`.

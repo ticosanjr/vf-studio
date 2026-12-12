@@ -22,7 +22,9 @@ vídeo ou do job DarkChannel"*.
 4. **Áudio (`vf-audio`)**: música ducked contínua + SFX nas
    trocas de B-roll.
 5. **Legendas (`vf-captions`)**: `mode="full"` centralizada,
-   zero piscar, reuso CTC propagado pelo Short.
+   zero piscar, reuso CTC propagado pelo Short;
+   `caption_size="grande"`, `caption_position="lower_third"`, com
+   vários B-rolls distintos (sem loop excessivo).
 
 ## Entrega
 

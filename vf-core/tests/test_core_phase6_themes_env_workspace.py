@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.12.0"
+    assert vf_core.__version__ == "1.13.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -479,6 +479,37 @@ def test_channel_profile_parity_and_precedence(
         )
         assert from_file == builtins[name]
         assert load_channel_profile(name) == from_file
+
+    expected_caption_profiles = {
+        "default": ("pequena", "bottom"),
+        "bernardes_ai": ("pequena", "bottom"),
+        "canal_principal": ("pequena", "bottom"),
+        "paula_simples": ("media", "bottom"),
+        "paula_full": ("media", "bottom"),
+        "tech_demo": ("media", "bottom"),
+        "aula_limpa": ("media", "bottom"),
+        "news_rapido": ("grande", "bottom"),
+        "dark_channel": ("grande", "lower_third"),
+    }
+    for profile_name, (size, position) in (
+        expected_caption_profiles.items()
+    ):
+        builtin = builtins[profile_name]
+        assert builtin.caption_size == size
+        assert builtin.caption_position == position
+        loaded = load_channel_profile(profile_name)
+        assert loaded.caption_size == size
+        assert loaded.caption_position == position
+        if profile_name != "default":
+            raw = json.loads(
+                (
+                    repo_root
+                    / "channels"
+                    / f"{profile_name}.json"
+                ).read_text(encoding="utf-8")
+            )
+            assert raw["caption_size"] == size
+            assert raw["caption_position"] == position
 
     custom = tmp_path / "custom.json"
     custom.write_text(
@@ -1058,3 +1089,111 @@ def test_clean_project_cache_preserves_short_referenced(
     assert (pool / "used_by_short.mp4").is_file()
     assert not (pool / "orphan.mp4").exists()
     assert "broll_pool/orphan.mp4" in result["removed"]
+
+
+def test_refresh_downstream_stages_replays_and_clears(
+    tmp_path: Path,
+) -> None:
+    import ast
+
+    from vf_core.contracts import JobState, read_json_model, write_json_atomic
+    from vf_core.workspace import refresh_downstream_stages
+
+    work = tmp_path / "proj"
+    manifests = work / "manifests"
+    manifests.mkdir(parents=True)
+    manifest_paths: dict[str, str] = {}
+    for stage in ("audio", "captions"):
+        path = manifests / f"{stage}.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "stage": stage,
+                    "base_video": "/tmp/source.mp4",
+                    "assets": [],
+                    "kdenlive_path": "",
+                    "created_at_utc": "2026-01-01T00:00:00Z",
+                    "meta": {"replay_spec": {"stage": stage}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        manifest_paths[stage] = str(path)
+    job = JobState(
+        job_id="refresh-job",
+        project_dir=str(work),
+        source_video="/tmp/source.mp4",
+        stale_stages=["audio", "captions"],
+        manifests=manifest_paths,
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+
+    calls: list[list[str]] = []
+
+    def fake_runner(command: list[str]) -> object:
+        calls.append(list(command))
+        return subprocess.CompletedProcess(command, 0)
+
+    result = refresh_downstream_stages(job_path, runner=fake_runner)
+    assert result["ok"] is True
+    assert result["refreshed"] == ["audio", "captions"]
+    assert result["remaining_stale"] == []
+    assert len(calls) == 2
+    assert "vf-audio" in calls[0] and "replay" in calls[0]
+    assert "vf-captions" in calls[1] and "replay" in calls[1]
+    updated = read_json_model(job_path, JobState)
+    assert updated.stale_stages == []
+
+    calls.clear()
+    idle = refresh_downstream_stages(job_path, runner=fake_runner)
+    assert idle == {
+        "ok": True,
+        "refreshed": [],
+        "skipped": [],
+        "remaining_stale": [],
+    }
+    assert calls == []
+
+    # Missing replay_spec: skipped with reason, runner untouched.
+    (manifests / "captions.json").write_text(
+        json.dumps(
+            {
+                "stage": "captions",
+                "base_video": "/tmp/source.mp4",
+                "assets": [],
+                "kdenlive_path": "",
+                "created_at_utc": "2026-01-01T00:00:00Z",
+                "meta": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    job = job.model_copy(update={"stale_stages": ["captions"]})
+    write_json_atomic(job_path, job)
+    missing = refresh_downstream_stages(job_path, runner=fake_runner)
+    assert missing["refreshed"] == []
+    assert missing["skipped"] == [
+        {"stage": "captions", "reason": "replay_spec_missing"}
+    ]
+    assert missing["remaining_stale"] == ["captions"]
+    assert calls == []
+
+    # Decoupled: workspace never imports sibling packages.
+    tree = ast.parse(
+        Path(vf_core.workspace.__file__).read_text(
+            encoding="utf-8"
+        )
+    )
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(
+                alias.name.split(".", 1)[0] for alias in node.names
+            )
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            if node.module:
+                imported.add(node.module.split(".", 1)[0])
+    assert not imported.intersection(
+        {"vf_audio", "vf_captions", "vf_broll", "vf_cut", "vf_shorts", "vf_motion"}
+    )

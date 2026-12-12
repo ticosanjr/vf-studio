@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from vf_core.contracts import CaptionPosition, CaptionSize
 from vf_core.themes import BrandTheme, hex_to_ass_color
 
 ASS_COLOR_PATTERN = r"^&H[0-9A-Fa-f]{8}$"
@@ -476,6 +477,75 @@ ELEGANT_PRESETS: dict[
         ),
     },
 }
+
+
+CAPTION_SIZE_SCALES: dict[CaptionSize, float] = {
+    "pequena": 1.0,
+    "media": 1.3,
+    "grande": 1.6,
+}
+
+
+def apply_size_and_position(
+    preset: CaptionStylePreset,
+    *,
+    size: CaptionSize = "pequena",
+    position: CaptionPosition = "bottom",
+) -> CaptionStylePreset:
+    """Scale a preset for a caption size and vertical position.
+
+    ``pequena``/``bottom`` returns the preset untouched (name
+    included, 100% compatible); other combinations scale font,
+    outline and line budgets proportionally and suffix the ASS
+    style name deterministically as ``{name}_{size}_{position}``.
+    """
+    if size not in CAPTION_SIZE_SCALES:
+        raise ValueError("invalid_caption_size")
+    if position not in ("bottom", "lower_third", "center"):
+        raise ValueError("invalid_caption_position")
+    if size == "pequena" and position == "bottom":
+        return preset
+    portrait = preset.orientation == "9:16"
+    update: dict[str, object] = {
+        "name": f"{preset.name}_{size}_{position}"
+    }
+    if size == "media":
+        update["font_size"] = round(preset.font_size * 1.3)
+        update["outline"] = round(
+            min(preset.outline * 1.15, 7.0), 2
+        )
+        update["max_chars_per_line"] = max(
+            14, round(preset.max_chars_per_line / 1.3)
+        )
+        update["max_words_per_line"] = max(
+            2,
+            min(
+                preset.max_words_per_line,
+                3 if portrait else 4,
+            ),
+        )
+    elif size == "grande":
+        update["font_size"] = round(preset.font_size * 1.6)
+        update["outline"] = round(
+            min(preset.outline * 1.30, 7.0), 2
+        )
+        update["max_chars_per_line"] = max(
+            10, round(preset.max_chars_per_line / 1.6)
+        )
+        update["max_words_per_line"] = max(
+            2,
+            min(
+                preset.max_words_per_line,
+                2 if portrait else 3,
+            ),
+        )
+    if position == "lower_third":
+        update["alignment"] = 2
+        update["margin_v"] = int(round(preset.height * 0.22))
+    elif position == "center":
+        update["alignment"] = 5
+        update["margin_v"] = 0
+    return preset.model_copy(update=update)
 
 
 def apply_theme_to_preset(

@@ -1,4 +1,4 @@
-# vf-broll v1.13.0 — B-roll free Kdenlive-first
+# vf-broll v1.14.0 — B-roll free Kdenlive-first
 
 Você opera o `vf-broll` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -29,13 +29,12 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
    `candidate_id` puro (ou `anchor_phrase`+`duration_sec` resolvidos via `locate_phrase`; créditos do catálogo `broll_catalog.json`), janelas aprovadas sem sobreposição em V2 (apara/empurra/descarta), com `start_sec`,
    `end_sec`, `kind`, `motion` (10 movimentos: `zoom_in`, `zoom_out`,
    `pan_left`, `pan_right`, `tilt_up`, `tilt_down`, `diagonal_kb`,
-   `slide_in_right`, `slide_in_bottom` ou `static`) e fades **dentro
-   de cada item**. Mídia que
+   `slide_in_right`, `slide_in_bottom` ou `static`), `transition` (`auto`/`fade`/`cut`) e fades **dentro de cada item**. Mídia que
    não preenche o frame usa `fit_mode` (`cover`, `blur_bg` com fundo
    desfocado ou `custom_bg` com `background_image_path`); imagens usam
    Ken Burns no `qtblend` e vídeos são pré-cortados em `.mkv` (limites
    40 MB/180 s na busca; `slide_in_*` sem fade duplo). Após revisar,
-   reaplique com `broll_apply_review` (1 passo) ou `overrides_path`.
+   reaplique com `broll_apply_review` (1 passo; recalcula áudio/legendas via `refresh_downstream=True`) ou `overrides_path`.
 5. Confira `kdenlive_path`, `manifest_path`, `review_html_path`,
    `job_state_path`, `placement_count` e `approved_count`.
 6. Só gere MP4 se o usuário pedir: `broll_render` (`preview`/`final`).

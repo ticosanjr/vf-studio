@@ -219,7 +219,9 @@ vídeos longos), `smart_hook_preset="opus_punch"`,
 `style_rotation=["editorial_gold", "cyber_neon", "cinema_pill", "mono_terminal", "opus_punch"]`
 (os 5 estilos alternam ciclicamente nos momentos do corpo; o gancho
 mantém o preset do hook), `preset="editorial_gold"` (base),
-`highlight_mode="active_word"`, `tail_linger_sec=0.22`,
+`highlight_mode="active_word"`,
+`size_rotation=["pequena", "media", "grande"]` (1º terço
+`pequena`, 2º `media`, 3º `grande`), `tail_linger_sec=0.22`,
 `min_last_word_sec=0.22`, `align_words="auto"`
 (reusa `aligned_words.json` do `vf-cut` quando presente) e
 `text_corrections` se necessário (ex.: `{"team minis": "Gemini"}`) e,
@@ -244,9 +246,12 @@ ganchos distintos** (sem terminar em conector suspenso) e chame
 `shorts_create` 3 vezes com `generate_qa_sheet=True` (cada Short ganha
 seu `qa_contact_sheet.png` vertical 9:16 para conferência visual):
 
-- `short_01/short_01.kdenlive` com `layout="full_face"`;
-- `short_02/short_02.kdenlive` com `layout="split_screen"` usando um
-  B-roll da Etapa 2 em `bottom_media_path` (`.mp4` ou `.mkv` pré-cortado
+- `short_01/short_01.kdenlive` com `layout="full_face"`
+  (legendas `caption_size="pequena"`);
+- `short_02/short_02.kdenlive` com `layout="split_screen"` usando
+  vários B-rolls distintos da Etapa 2 em `bottom_media_paths`
+  (evitando `short_bottom_media_excessive_loop`; legendas
+  `caption_size="media"`) (`.mp4` ou `.mkv` pré-cortado
   são aceitos; `bottom_fit_mode="cover"`, metade inferior 100%
   preenchida com `avfilter.crop`);
 - `short_03/short_03.kdenlive` com `layout="screen_speaker_split"`
@@ -255,7 +260,7 @@ seu `qa_contact_sheet.png` vertical 9:16 para conferência visual):
   apresentada na metade inferior: mesma fonte recortada longe da
   facecam de canto, ou `bottom_media_path` se informado;
   `bottom_fit_mode="blur_bg"` compõe fundo desfocado quando a mídia
-  inferior não for 16:9).
+  inferior não for 16:9). Legendas com `caption_size="grande"`.
 
 Confira `tracking_method`/`warnings` de cada Short
 (`face_tracking_fallback_centered` quando o rastreio cai no centro;
@@ -264,8 +269,11 @@ Confira `tracking_method`/`warnings` de cada Short
 `frames_decoded`, `suggested_speaker_x_hint`).
 
 Para cada Short, rode `captions_generate(..., caption_mode="full",
-preset="opus_punch", align_words="auto")` sobre o `job_state_path`
-daquele Short, atualizando cada `short_0X.kdenlive` **no lugar**
+preset="opus_punch", align_words="auto", caption_position="lower_third")`
+sobre o `job_state_path` daquele Short (`short_01` com
+`caption_size="pequena"`, `short_02` com `caption_size="media"` e
+`short_03` com `caption_size="grande"`), atualizando cada
+`short_0X.kdenlive` **no lugar**
 (in-place, sem criar `<stem>_final.kdenlive` novo) com legendas 9:16.
 
 Se o vídeo for curto demais (< 90 s) para 3 janelas sem sobreposição,
@@ -274,7 +282,10 @@ gere quantas couberem e avise explicitamente quais faltaram.
 ## Etapa 7 — Validação final (`vf-core validate-project` + QA visual)
 
 
-Só agora, após os Shorts, rode `broll_cleanup_unused` e
+Se houve `broll_apply_review(..., refresh_downstream=True)` (ou
+`vf-core refresh-downstream <job_state>`), áudio e legendas já
+foram recalculados em cascata — confira `stale_stages` vazio no
+`JobState`. Só agora, após os Shorts, rode `broll_cleanup_unused` e
 `audio_cleanup_unused` (se ainda não rodaram) e a limpeza de cache
 (`clean-cache`) abaixo.
 
@@ -313,8 +324,9 @@ Entregue um resumo estruturado contendo:
 - caminhos de `final_validation_report.json` e `CREDITS.md`;
 - caminho de `motion_apply_result.json` e os `qa_contact_sheet.png`
   dos Shorts (`short_01`/`short_02`/`short_03`) — **inspecione
-  visualmente** os `qa_contact_sheet.png` (longo e Shorts) antes de
-  fechar este relatório;
+  visualmente** os `qa_contact_sheet.png` (longo e Shorts, que
+  amostram legendas) conferindo a legibilidade dos 3 tamanhos
+  (`pequena`/`media`/`grande`) antes de fechar este relatório;
 - tabela de licenças/atribuições de todos os assets usados;
 - estatísticas: vídeos/imagens de B-roll aplicados vs. meta `1+1 / 45 s`,
   status do alinhamento CTC (`alignment_applied`/`alignment_reason`/

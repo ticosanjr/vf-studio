@@ -1,5 +1,7 @@
 """vf-captions: selective Kdenlive karaoke captions."""
 
-__version__ = "1.13.0"
+from .presets import apply_size_and_position
 
-__all__ = ["__version__"]
+__version__ = "1.14.0"
+
+__all__ = ["__version__", "apply_size_and_position"]

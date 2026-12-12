@@ -1,4 +1,4 @@
-# vf-captions v1.13.0 — Legendas karaoke Kdenlive-first
+# vf-captions v1.14.0 — Legendas karaoke Kdenlive-first
 
 Você opera o `vf-captions` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -38,6 +38,9 @@ Confirme: pasta do projeto (`job_state.json`) ou vídeo avulso; modo de legenda
    - `tail_linger_sec`/`min_last_word_sec`/`timing_offset_ms` controlam sync;
    - `selection_diff` explica remoções `collision_v2`/`collision_v3` do
      `smart`; reuso CTC é em sentenças (`reused_cut_words_count` em palavras);
+   - `caption_size` (`pequena`/`media`/`grande`), `caption_position`
+     (`bottom`/`lower_third`/`center`) e `size_rotation` por momento;
+     `vf-captions replay <job_state>` recalcula via `replay_spec`.
    - `align_words="off"|"auto"|"ctc"` (CTC exige `vf-captions[align]`);
    - `preset`, `max_words_per_line`, `max_lines` e `uppercase` opcionais.
 5. Confira `kdenlive_path`, `ass_path`, `srt_path`, `caption_mode`,

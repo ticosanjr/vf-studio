@@ -50,6 +50,7 @@ from vf_core.validator import validate_final_project
 from vf_core.workspace import (
     build_project_dashboard_html,
     collect_referenced_media_paths,
+    refresh_downstream_stages,
 )
 
 from .models import BrollApplyResult, BrollCandidate, BrollPlacement
@@ -594,6 +595,7 @@ def _asset_from_placement(
         "motion": placement.motion,
         "video_fade_in_frames": fade_in_frames,
         "video_fade_out_frames": fade_out_frames,
+        "transition": placement.transition,
         "query": placement.query,
         "provider": placement.provider,
     }
@@ -1660,6 +1662,9 @@ def _placements_from_manifest(
             "static",
         }:
             motion = "zoom_in"
+        transition = str(meta.get("transition") or "auto")
+        if transition not in {"auto", "fade", "cut"}:
+            transition = "auto"
         candidate_id = (
             by_local.get(asset.path)
             or by_source.get(asset.source_url or "", "")
@@ -1680,6 +1685,7 @@ def _placements_from_manifest(
                 fade_out_sec=(
                     int(meta.get("video_fade_out_frames") or 0) / fps
                 ),
+                transition=transition,  # type: ignore[arg-type]
                 z_hint=int(asset.z_hint),
                 approved=bool(asset.approved),
                 provider=asset.provider,
@@ -1699,6 +1705,7 @@ def apply_broll_review_overrides(
     *,
     theme: str = "",
     compile_kdenlive: bool = True,
+    refresh_downstream: bool = True,
 ) -> dict[str, Any]:
     """Reapply review overrides in one step (compile+validate+dash).
 
@@ -1732,6 +1739,34 @@ def apply_broll_review_overrides(
         placements=overridden,
         job_state_path=job_path,
     )
+    downstream_refresh: dict[str, Any] | None = None
+    result_job_path = Path(result.job_state_path)
+    try:
+        updated_job = read_json_model(result_job_path, JobState)
+    except Exception:  # noqa: BLE001 - stale marking is best-effort
+        updated_job = None
+    if updated_job is not None:
+        newly_stale = [
+            stage
+            for stage in ("audio", "captions")
+            if stage in (updated_job.manifests or {})
+        ]
+        merged_stale = list(
+            dict.fromkeys(
+                [*(updated_job.stale_stages or []), *newly_stale]
+            )
+        )
+        if merged_stale != list(updated_job.stale_stages or []):
+            write_json_atomic(
+                result_job_path,
+                updated_job.model_copy(
+                    update={"stale_stages": merged_stale}
+                ),
+            )
+    if refresh_downstream:
+        downstream_refresh = refresh_downstream_stages(
+            result_job_path
+        )
     validation = validate_final_project(
         Path(result.kdenlive_path), Path(result.job_state_path)
     )
@@ -1747,6 +1782,7 @@ def apply_broll_review_overrides(
         "applied_count": sum(
             1 for placement in overridden if placement.approved
         ),
+        "downstream_refresh": downstream_refresh,
     }
 
 def render_broll_kdenlive(

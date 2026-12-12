@@ -74,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
         default=True,
     )
     create_parser.add_argument("--split-ratio", type=float, default=0.50)
+    create_parser.add_argument("--max-loop-repeats", type=float, default=None)
     create_parser.add_argument(
         "--generate-qa-sheet", action="store_true"
     )
@@ -149,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
                 generate_qa_sheet=args.generate_qa_sheet,
                 qa_timeout_sec=args.qa_timeout,
                 split_ratio=args.split_ratio,
+                max_loop_repeats=args.max_loop_repeats,
                 short_name=args.short_name,
             )
         )

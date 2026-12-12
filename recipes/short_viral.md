@@ -22,7 +22,9 @@ pasta raiz"*.
    posicionadas por `anchor_phrase`, sem tapar o rosto.
 5. **Áudio (`vf-audio`)**: música ducked + SFX sutis nas trocas.
 6. **Legendas (`vf-captions`)**: `mode="full"`, preset
-   `opus_punch`, zero piscar, reaproveitando o CTC embutido.
+   `opus_punch`, zero piscar, reaproveitando o CTC embutido;
+   `caption_size="grande"`, `caption_position="lower_third"`, com
+   vários B-rolls distintos (sem loop excessivo).
 
 ## Entrega
 

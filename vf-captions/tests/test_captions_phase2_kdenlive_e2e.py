@@ -453,7 +453,9 @@ def test_standalone_vertical_auto_preset(
         preset="auto",
     )
     assert not list(output.rglob("*.mp4"))
-    assert result.preset_used == "opus_punch"
+    # Portrait default position (v1.14): lower_third suffixes style.
+    assert result.caption_position == "lower_third"
+    assert result.preset_used == "opus_punch_pequena_lower_third"
     ass_text = Path(result.ass_path).read_text(encoding="utf-8")
     assert "PlayResX: 1080" in ass_text
     assert "PlayResY: 1920" in ass_text

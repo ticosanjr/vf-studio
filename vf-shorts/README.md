@@ -1,4 +1,4 @@
-# vf-shorts v1.10.0
+# vf-shorts v1.11.0
 
 Projetos `.kdenlive` verticais 9:16 (Shorts) a partir do envelope do vídeo
 longo, em modo Kdenlive-first (`2b`, sem MP4 intermediário).
@@ -40,7 +40,9 @@ vf-shorts render ./shorts/short_01/short_01.kdenlive ./short_01.mp4 --mode previ
   (`screen_speaker_split` quando o trecho menciona tela/código);
   trechos com CTA ("deixa o like", "seja membro"…) penalizam −2,5 e
   vídeos ≥180 s mantêm ≥15 s entre hooks selecionados.
-- `shorts_create` — fatia timeline/transcript e compila o Short 9:16.
+- `shorts_create` — fatia timeline/transcript e compila o Short 9:16
+  (avisa/trava loop excessivo de bottom em vídeo e recomenda
+  `caption_size`/`caption_position` por layout).
 - `shorts_render` — render opt-in via `melt`.
 
 ## Modos

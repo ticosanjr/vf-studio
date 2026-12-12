@@ -311,6 +311,7 @@ def shorts_create_impl(
     generate_qa_sheet: bool = False,
     qa_timeout_sec: float = 0.0,
     split_ratio: float = 0.50,
+    max_loop_repeats: float | None = None,
     short_name: str = "short_01",
 ) -> dict[str, Any]:
     """Create a 9:16 Short Kdenlive project without generating MP4."""
@@ -338,6 +339,7 @@ def shorts_create_impl(
         generate_qa_sheet=generate_qa_sheet,
         qa_timeout_sec=qa_timeout_sec,
         split_ratio=split_ratio,
+        max_loop_repeats=max_loop_repeats,
         short_name=short_name,
     )
     return {"ok": True, **result.model_dump()}
@@ -367,6 +369,7 @@ def shorts_create(
     generate_qa_sheet: bool = False,
     qa_timeout_sec: float = 0.0,
     split_ratio: float = 0.50,
+    max_loop_repeats: float | None = None,
     short_name: str = "short_01",
 ) -> dict[str, Any]:
     """Create a 9:16 Short Kdenlive project without generating MP4."""
@@ -379,6 +382,7 @@ def shorts_create(
         transcript_path=transcript_path,
         layout=layout,
         bottom_media_path=bottom_media_path,
+        bottom_media_paths=bottom_media_paths,
         bottom_media_start_sec=bottom_media_start_sec,
         bottom_fit_mode=bottom_fit_mode,
         subtitle_ass_path=subtitle_ass_path,
@@ -387,6 +391,7 @@ def shorts_create(
         generate_qa_sheet=generate_qa_sheet,
         qa_timeout_sec=qa_timeout_sec,
         split_ratio=split_ratio,
+        max_loop_repeats=max_loop_repeats,
         short_name=short_name,
     )
 

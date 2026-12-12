@@ -15,6 +15,8 @@ from pydantic import ValidationError
 from vf_core.audio import read_wav_mono_float32
 from vf_core.contracts import (
     AssetEntry,
+    CaptionPosition,
+    CaptionSize,
     EditedTranscript,
     JobState,
     StageManifest,
@@ -547,6 +549,9 @@ def generate_captions_project(
     theme_path: str = "",
     channel_profile: str = "",
     allow_over_broll: bool | None = None,
+    caption_size: CaptionSize | None = None,
+    caption_position: CaptionPosition | None = None,
+    size_rotation: Sequence[CaptionSize] = (),
 ) -> CaptionGenerateResult:
     configure_clean_cli()
     if job_state_path is None and video_path is None:
@@ -610,6 +615,21 @@ def generate_captions_project(
             getattr(_job_profile, "captions_allow_over_broll", False)
         )
     )
+    effective_caption_size: CaptionSize = (
+        caption_size
+        or getattr(_job_profile, "caption_size", None)
+        or "pequena"
+    )
+    _portrait = transcript.height > transcript.width
+    effective_caption_position: CaptionPosition = (
+        caption_position
+        or getattr(_job_profile, "caption_position", None)
+        or ("lower_third" if _portrait else "bottom")
+    )
+    rotation_sizes = [item for item in size_rotation if item]
+    for _size in rotation_sizes:
+        if _size not in ("pequena", "media", "grande"):
+            raise ValueError("invalid_caption_size")
     if effective_mode == "ranges":
         if not explicit_ranges:
             raise ValueError("missing_caption_ranges")
@@ -671,11 +691,32 @@ def generate_captions_project(
         )
         if not selected_moments:
             raise ValueError("empty_ass_events")
+        if rotation_sizes:
+            # Contiguous chronological bands: moment i of N takes
+            # rotation band i * len(rotation) // N (1st third
+            # pequena, 2nd media, 3rd grande for the 3-size list).
+            selected_moments = [
+                item.model_copy(
+                    update={
+                        "caption_size": rotation_sizes[
+                            min(
+                                len(rotation_sizes) - 1,
+                                index
+                                * len(rotation_sizes)
+                                // len(selected_moments),
+                            )
+                        ]
+                    }
+                )
+                for index, item in enumerate(selected_moments)
+            ]
         computed_ranges = [
             CaptionRange(
                 start_sec=item.start_sec,
                 end_sec=item.end_sec,
                 preset=item.preset,
+                caption_size=item.caption_size,
+                caption_position=item.caption_position,
             )
             for item in selected_moments
         ]
@@ -764,7 +805,14 @@ def generate_captions_project(
         tail_linger_note_out=tail_linger_notes,
         theme=brand_theme,
         smart_hygiene=effective_mode == "smart",
+        caption_size=effective_caption_size,
+        caption_position=effective_caption_position,
     )
+    sizes_used: list[str] = []
+    for chunk in chunks:
+        chunk_size = chunk.caption_size or effective_caption_size
+        if chunk_size not in sizes_used:
+            sizes_used.append(chunk_size)
     clamped_chunks_count = 0
     has_dialogue_wav = any(
         candidate.is_file()
@@ -825,6 +873,13 @@ def generate_captions_project(
     for _start, _end in _motion_bottom_windows(job, job_path):
         for chunk in chunks:
             if (
+                chunk.caption_position
+                or effective_caption_position
+            ) == "center":
+                # Centered captions already sit outside the bottom
+                # band; forcing \an8 would move them to the top.
+                continue
+            if (
                 not chunk.avoid_bottom_overlap
                 and chunk.start_sec < _end
                 and chunk.end_sec > _start
@@ -882,6 +937,9 @@ def generate_captions_project(
         fps_num=fps_num,
         fps_den=fps_den,
         preset=preset,
+        caption_size=effective_caption_size,
+        caption_position=effective_caption_position,
+        sizes_used=sizes_used,
         caption_mode=effective_mode,
         highlight_mode=highlight_mode,
         tail_linger_sec=effective_tail_linger_sec,
@@ -899,6 +957,43 @@ def generate_captions_project(
     )
     plan_path = output / "assets" / "captions" / "captions_plan.json"
     write_json_atomic(plan_path, caption_plan)
+    replay_spec: dict[str, Any] = {
+        "output_dir": str(output.resolve()),
+        "preset": preset,
+        "ranges": [item.model_dump(mode="json") for item in explicit_ranges],
+        "caption_mode": effective_mode,
+        "first_seconds": first_seconds,
+        "smart_max_moments": smart_max_moments,
+        "smart_max_coverage": smart_max_coverage,
+        "smart_hook_window_sec": smart_hook_window_sec,
+        "smart_hook_preset": smart_hook_preset,
+        "highlight_mode": highlight_mode,
+        "max_words_per_line": max_words_per_line,
+        "max_lines": max_lines,
+        "uppercase": uppercase,
+        "tail_linger_sec": float(tail_linger_sec),
+        "min_last_word_sec": min_last_word_sec,
+        "timing_offset_ms": timing_offset_ms,
+        "align_words": align_words,
+        "language": language,
+        "glossary": list(glossary),
+        "allow_fallback_asr": allow_fallback_asr,
+        "project_name": project_name,
+        "text_corrections": (
+            dict(text_corrections) if text_corrections else None
+        ),
+        "style_rotation": list(style_rotation),
+        "exclude_terms": (
+            list(exclude_terms) if exclude_terms is not None else None
+        ),
+        "theme": theme,
+        "theme_path": theme_path,
+        "channel_profile": effective_channel_profile,
+        "allow_over_broll": effective_allow_over_broll,
+        "caption_size": effective_caption_size,
+        "caption_position": effective_caption_position,
+        "size_rotation": list(rotation_sizes),
+    }
     manifest = StageManifest(
         stage="captions",
         base_video=job.base_video or job.source_video,
@@ -923,6 +1018,7 @@ def generate_captions_project(
         ],
         kdenlive_path=str(kdenlive_path.resolve()),
         created_at_utc=datetime.now(UTC).isoformat(),
+        meta={"replay_spec": replay_spec},
     )
     manifest_path = output / "manifests" / "captions.json"
     upsert_stage_manifest(
@@ -966,7 +1062,46 @@ def generate_captions_project(
         range_presets=range_presets,
         alignment_reason=str(alignment.get("reason", "")),
         caption_mode=effective_mode,
+        caption_size=effective_caption_size,
+        caption_position=effective_caption_position,
+        sizes_used=sizes_used,
         selected_moments=selected_moments,
+    )
+
+
+def replay_captions_project(
+    job_state_path: Path | str,
+) -> CaptionGenerateResult:
+    """Re-run caption generation from the stored ``replay_spec``.
+
+    The spec lives in ``manifests/captions.json -> meta`` and keeps
+    only serializable generation parameters, so downstream refresh
+    (e.g. after a B-roll review) recomputes occupancy/anticollision
+    against the current manifests without sibling imports.
+    """
+    job_path = Path(job_state_path).expanduser().resolve()
+    job = read_json_model(job_path, JobState)
+    raw = (job.manifests or {}).get("captions")
+    spec: Any = None
+    if raw:
+        manifest_path = _resolve_path(job_path.parent, raw)
+        if manifest_path.is_file():
+            try:
+                manifest = read_json_model(
+                    manifest_path, StageManifest
+                )
+            except ValueError:
+                manifest = None
+            if manifest is not None:
+                spec = (manifest.meta or {}).get("replay_spec")
+    if not isinstance(spec, dict) or not spec:
+        raise ValueError("captions_replay_spec_missing")
+    spec = dict(spec)
+    output_dir = Path(str(spec.pop("output_dir", job_path.parent)))
+    return generate_captions_project(
+        output_dir=output_dir,
+        job_state_path=job_path,
+        **spec,
     )
 
 

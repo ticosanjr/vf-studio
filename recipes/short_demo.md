@@ -20,7 +20,8 @@ vídeo na pasta raiz"*.
    `motion_locate_phrase`.
 4. **Áudio (`vf-audio`)**: voz `broadcast` + música baixa ducked.
 5. **Legendas (`vf-captions`)**: `mode="full"` na faixa central
-   segura, zero piscar, reuso CTC do Short.
+   segura, zero piscar, reuso CTC do Short;
+   `caption_size="media"`, `caption_position="lower_third"`.
 
 ## Entrega
 

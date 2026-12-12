@@ -24,7 +24,8 @@ a partir do vídeo na pasta raiz"*.
 4. **Áudio (`vf-audio`)**: voz normalizada, cama curta ducked e
    SFX de transição nas viradas.
 5. **Legendas (`vf-captions`)**: `smart` a 3–4/min,
-   `allow_over_broll=True`, zero piscar.
+   `allow_over_broll=True`, zero piscar; `caption_size="grande"`,
+   `caption_position="bottom"`.
 6. **Validação (`vf-core`)**: `validate-project --summary`,
    `qa-sheet` e `dashboard`.
 

@@ -742,6 +742,7 @@ def broll_apply_review_impl(
     overrides_path: str,
     output_dir: str,
     compile_kdenlive: bool = True,
+    refresh_downstream: bool = True,
 ) -> dict[str, Any]:
     """Reapply review overrides, recompile, validate and dashboard."""
     return apply_broll_review_overrides(
@@ -749,6 +750,7 @@ def broll_apply_review_impl(
         overrides_path,
         output_dir,
         compile_kdenlive=compile_kdenlive,
+        refresh_downstream=refresh_downstream,
     )
 
 
@@ -758,6 +760,7 @@ def broll_apply_review(
     overrides_path: str,
     output_dir: str,
     compile_kdenlive: bool = True,
+    refresh_downstream: bool = True,
 ) -> dict[str, Any]:
     """Reapply review overrides, recompile, validate and dashboard."""
     return broll_apply_review_impl(
@@ -765,6 +768,7 @@ def broll_apply_review(
         overrides_path=overrides_path,
         output_dir=output_dir,
         compile_kdenlive=compile_kdenlive,
+        refresh_downstream=refresh_downstream,
     )
 
 

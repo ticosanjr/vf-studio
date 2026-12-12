@@ -41,6 +41,7 @@ from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.review import build_review_html
 from vf_core.transcript import resolve_transcript
 
+from .cues import suggest_audio_cues
 from .dialogue import build_normalized_dialogue_wav, measure_dialogue_gain_db
 from .ducking import (
     analyze_sfx_envelope,
@@ -959,6 +960,25 @@ def apply_audio_project(
             "target_lufs": dialogue_target_lufs,
             "dialogue_mode": dialogue_mode_used,
             "dialogue_wav_path": dialogue_wav_path_str,
+            "replay_spec": {
+                "output_dir": str(output.resolve()),
+                "music": [
+                    item.model_dump(mode="json") for item in parsed_music
+                ],
+                "sfx": [
+                    item.model_dump(mode="json") for item in parsed_sfx
+                ],
+                "max_sfx": len(parsed_sfx),
+                "crossfade_sec": crossfade_sec,
+                "voice_polish": voice_polish,
+                "ducking_mode": ducking_mode,
+                "normalize_dialogue": normalize_dialogue,
+                "dialogue_target_lufs": dialogue_target_lufs,
+                "dialogue_mode": dialogue_mode,
+                "dialogue_gain_db_override": dialogue_gain_db_override,
+                "generate_review_html": generate_review_html,
+                "project_name": project_name,
+            },
         },
     )
     manifest_path = output / "manifests" / "audio.json"
@@ -1005,6 +1025,93 @@ def apply_audio_project(
         warnings=warnings,
         voice_polish=voice_polish,
         ducking_mode=ducking_mode,
+    )
+
+
+def _load_stage_manifest(
+    job: JobState, job_path: Path, stage: str
+) -> StageManifest | None:
+    raw = (job.manifests or {}).get(stage)
+    if not raw:
+        return None
+    manifest_path = _resolve_path(job_path.parent, raw)
+    if not manifest_path.is_file():
+        return None
+    try:
+        return read_json_model(manifest_path, StageManifest)
+    except ValueError:
+        return None
+
+
+def replay_audio_project(
+    job_state_path: Path | str,
+) -> AudioApplyResult:
+    """Re-run audio apply from the stored ``replay_spec``.
+
+    SFX placements are remapped onto fresh ``suggest_audio_cues``
+    anchors computed from the *current* broll/motion manifests
+    (same downloaded files, same category preferred, ``max_sfx``
+    respected); music and voice parameters are replayed as-is.
+    Raises ``ValueError("audio_replay_spec_missing")`` fail-closed
+    when the audio manifest carries no spec.
+    """
+    job_path = Path(job_state_path).expanduser().resolve()
+    job = read_json_model(job_path, JobState)
+    manifest = _load_stage_manifest(job, job_path, "audio")
+    spec = (manifest.meta or {}).get("replay_spec") if manifest else None
+    if not isinstance(spec, dict) or not spec:
+        raise ValueError("audio_replay_spec_missing")
+    spec = dict(spec)
+    output_dir = Path(str(spec.pop("output_dir", job_path.parent)))
+    music_spec = spec.pop("music", [])
+    sfx_spec = spec.pop("sfx", [])
+    max_sfx = int(spec.pop("max_sfx", len(sfx_spec)) or 0)
+    spec_sfx = [
+        SfxPlacement.model_validate(item) for item in sfx_spec
+    ]
+    replay_sfx: list[SfxPlacement] = spec_sfx
+    if spec_sfx:
+        transcript = _load_transcript(job, job_path, None)
+        cues = suggest_audio_cues(
+            transcript,
+            base_timeline=_load_base_timeline(job, job_path),
+            broll_manifest=_load_stage_manifest(job, job_path, "broll"),
+            motion_manifest=_load_stage_manifest(job, job_path, "motion"),
+            max_sfx=max_sfx if max_sfx > 0 else len(spec_sfx),
+        )
+        fresh = [cue for cue in cues if cue.kind == "sfx"]
+        if fresh:
+            unused = list(spec_sfx)
+            remapped: list[SfxPlacement] = []
+            for cue in fresh:
+                pick = next(
+                    (
+                        item
+                        for item in unused
+                        if item.category == cue.category
+                    ),
+                    unused[0] if unused else None,
+                )
+                if pick is None:
+                    break
+                unused.remove(pick)
+                remapped.append(
+                    pick.model_copy(
+                        update={
+                            "at_sec": cue.start_sec,
+                            "gain_db": cue.gain_db,
+                            "category": cue.category,
+                            "reason": cue.reason or pick.reason,
+                        }
+                    )
+                )
+            replay_sfx = remapped
+    return apply_audio_project(
+        output_dir=output_dir,
+        job_state_path=job_path,
+        music=music_spec,
+        sfx=replay_sfx,
+        **spec,
     )
 
 

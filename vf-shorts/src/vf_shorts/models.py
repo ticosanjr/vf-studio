@@ -73,4 +73,7 @@ class ShortCreateResult(BaseModel):
     segment_tracking: list[dict[str, Any]] = Field(
         default_factory=list
     )
+    recommended_caption_size: str = "grande"
+    recommended_caption_position: str = "lower_third"
+    bottom_media_repeat_factor: float = Field(default=0.0, ge=0.0)
     warnings: list[str] = Field(default_factory=list)

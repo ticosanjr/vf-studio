@@ -1107,6 +1107,7 @@ def create_short_project(
     generate_qa_sheet: bool = False,
     qa_timeout_sec: float = 0.0,
     split_ratio: float = 0.50,
+    max_loop_repeats: float | None = None,
     short_name: str = "short_01",
     target_width: int = 1080,
     target_height: int = 1920,
@@ -1236,6 +1237,33 @@ def create_short_project(
     tracking_method = "centered_fallback"
     segment_tracking: list[dict[str, Any]] = []
     short_warnings: list[str] = []
+    bottom_media_repeat_factor = 0.0
+    if layout in {"split_screen", "faceless_broll"} and bottom_paths:
+        _unique_bottom_duration = 0.0
+        for _bottom in bottom_paths:
+            if _bottom.suffix.lower() in _VIDEO_EXTENSIONS:
+                try:
+                    _unique_bottom_duration += float(
+                        probe_media(_bottom).duration_sec
+                    )
+                except CoreMediaError:
+                    _unique_bottom_duration += 0.0
+        if _unique_bottom_duration > 0:
+            bottom_media_repeat_factor = round(
+                short_duration / max(0.1, _unique_bottom_duration), 2
+            )
+            if bottom_media_repeat_factor > 3.0:
+                if (
+                    max_loop_repeats is not None
+                    and bottom_media_repeat_factor
+                    > float(max_loop_repeats)
+                ):
+                    raise ValueError(
+                        "short_bottom_media_loop_exceeded"
+                    )
+                short_warnings.append(
+                    "short_bottom_media_excessive_loop"
+                )
     if speaker_x_hint is not None:
         source_segments = map_edited_window_to_source(
             base,
@@ -1929,6 +1957,13 @@ def create_short_project(
         qa_sheet_path=qa_sheet_path_str,
         upload_md_path=str(upload_md_path.resolve()),
         segment_tracking=segment_tracking,
+        recommended_caption_size=(
+            "media"
+            if layout == "screen_speaker_split"
+            else "grande"
+        ),
+        recommended_caption_position="lower_third",
+        bottom_media_repeat_factor=bottom_media_repeat_factor,
         warnings=short_warnings,
     )
 

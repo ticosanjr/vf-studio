@@ -18,6 +18,9 @@ from pydantic import (
 
 T = TypeVar("T", bound=BaseModel)
 
+CaptionSize = Literal["pequena", "media", "grande"]
+CaptionPosition = Literal["bottom", "lower_third", "center"]
+
 
 def validate_source_url(value: str) -> str:
     """Reject malformed/truncated source URLs (empty means unknown)."""
@@ -155,6 +158,7 @@ class JobState(BaseModel):
     kdenlive_path: str = ""
     completed_stages: list[str] = Field(default_factory=list)
     skipped_stages: list[str] = Field(default_factory=list)
+    stale_stages: list[str] = Field(default_factory=list)
     manifests: dict[str, str] = Field(default_factory=dict)
 
 

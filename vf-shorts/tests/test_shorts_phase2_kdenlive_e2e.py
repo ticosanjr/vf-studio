@@ -1290,3 +1290,83 @@ def test_split_screen_rotates_multiple_brolls(
     asset_ids = {clip["asset_id"] for clip in v2["clips"]}
     assert len(v2["clips"]) >= 2
     assert len(asset_ids) >= 2
+
+
+def test_split_screen_excessive_loop_warns_and_locks(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    green = _make_video(
+        tmp_path / "green.mp4", color="green", seconds=1.5
+    )
+    job_path = _job(tmp_path, video)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=0.0,
+        end_sec=6.0,
+        job_state_path=job_path,
+        layout="split_screen",
+        bottom_media_path=str(green),
+        track_face=False,
+        short_name="loop_warn",
+        target_width=720,
+        target_height=1280,
+    )
+    assert "short_bottom_media_excessive_loop" in result.warnings
+    assert result.bottom_media_repeat_factor > 3.0
+    assert result.recommended_caption_size == "grande"
+    assert result.recommended_caption_position == "lower_third"
+
+    with pytest.raises(
+        ValueError, match="short_bottom_media_loop_exceeded"
+    ):
+        create_short_project(
+            output_dir=tmp_path / "shorts out",
+            start_sec=0.0,
+            end_sec=6.0,
+            job_state_path=job_path,
+            layout="split_screen",
+            bottom_media_path=str(green),
+            track_face=False,
+            max_loop_repeats=3.0,
+            short_name="loop_lock",
+            target_width=720,
+            target_height=1280,
+        )
+
+    clips = [
+        _make_video(
+            tmp_path / f"clip{i}.mp4",
+            color=color,
+            seconds=1.5,
+        )
+        for i, color in enumerate(("green", "red", "blue"))
+    ]
+    clean = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=0.0,
+        end_sec=6.0,
+        job_state_path=job_path,
+        layout="split_screen",
+        bottom_media_paths=[str(clip) for clip in clips],
+        track_face=False,
+        short_name="loop_clean",
+        target_width=720,
+        target_height=1280,
+    )
+    assert (
+        "short_bottom_media_excessive_loop" not in clean.warnings
+    )
+    assert clean.bottom_media_repeat_factor <= 3.0
+
+    speaker = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=1.0,
+        end_sec=5.0,
+        job_state_path=job_path,
+        layout="screen_speaker_split",
+        track_face=False,
+        short_name="speaker_rec",
+    )
+    assert speaker.recommended_caption_size == "media"
+    assert speaker.recommended_caption_position == "lower_third"

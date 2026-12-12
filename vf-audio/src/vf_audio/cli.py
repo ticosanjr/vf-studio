@@ -19,6 +19,7 @@ from .mcp_server import (  # noqa: E402
     audio_search_impl,
     audio_suggest_cues_impl,
 )
+from .pipeline import replay_audio_project  # noqa: E402
 
 
 def _print(payload: dict[str, Any]) -> int:
@@ -161,6 +162,9 @@ def main(argv: list[str] | None = None) -> int:
         "--ducking-mode", default=None, dest="ducking_mode"
     )
 
+    replay_parser = subparsers.add_parser("replay")
+    replay_parser.add_argument("job_state")
+
     cleanup_parser = subparsers.add_parser("cleanup-unused")
     cleanup_parser.add_argument("--output-dir", required=True)
 
@@ -255,6 +259,21 @@ def main(argv: list[str] | None = None) -> int:
                 project_name=args.project_name,
             )
         )
+    if args.command == "replay":
+        try:
+            replayed = replay_audio_project(Path(args.job_state))
+        except ValueError as exc:
+            return _print(
+                {
+                    "ok": False,
+                    "error_code": str(exc),
+                    "fix_hint": (
+                        "Rode audio_apply uma vez para gravar o "
+                        "replay_spec em manifests/audio.json."
+                    ),
+                }
+            )
+        return _print({"ok": True, **replayed.model_dump(mode="json")})
     if args.command == "cleanup-unused":
         return _print(
             audio_cleanup_unused_impl(output_dir=args.output_dir)

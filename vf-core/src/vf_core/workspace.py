@@ -5,11 +5,16 @@ from __future__ import annotations
 import html
 import json
 import os
+import shutil
+import subprocess
 import threading
 import time
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+
+from .contracts import JobState, read_json_model, write_json_atomic
 
 
 def write_text_atomic(
@@ -680,4 +685,157 @@ def clean_project_cache(
             "originais nao referenciados no pool sao removidos; "
             "copias processadas em assets/ sao mantidas"
         ),
+    }
+
+
+_REFRESH_ORDER = ("audio", "captions")
+_REFRESH_CLI = {"audio": "vf-audio", "captions": "vf-captions"}
+
+
+def _refresh_command(
+    stage: str, job_path: Path
+) -> list[str] | None:
+    """Resolve the sibling replay command without importing it."""
+    command_name = _REFRESH_CLI[stage]
+    executable = shutil.which(command_name)
+    if executable:
+        return [executable, "replay", str(job_path)]
+    sibling_dir = (
+        Path(__file__).resolve().parents[2].parent / command_name
+    )
+    if (sibling_dir / "pyproject.toml").is_file() and shutil.which(
+        "uv"
+    ):
+        return [
+            "uv",
+            "run",
+            "--project",
+            str(sibling_dir),
+            command_name,
+            "replay",
+            str(job_path),
+        ]
+    return None
+
+
+def _replay_spec_for(
+    job: JobState, job_path: Path, stage: str
+) -> Any:
+    """Read ``meta["replay_spec"]`` from a stage manifest, if any."""
+    raw = (job.manifests or {}).get(stage)
+    if not raw:
+        return None
+    manifest_path = Path(raw).expanduser()
+    if not manifest_path.is_absolute():
+        manifest_path = job_path.parent / manifest_path
+    try:
+        payload = json.loads(
+            manifest_path.read_text(encoding="utf-8-sig")
+        )
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    meta = payload.get("meta")
+    if not isinstance(meta, dict):
+        return None
+    spec = meta.get("replay_spec")
+    return spec if spec else None
+
+
+def refresh_downstream_stages(
+    job_state_path: Path | str,
+    *,
+    stages: Sequence[str] | None = None,
+    runner: Callable[[list[str]], Any] | None = None,
+) -> dict[str, Any]:
+    """Replay stale downstream stages via sibling CLIs (decoupled).
+
+    Reads ``JobState.stale_stages`` (or an explicit ``stages`` list),
+    replays ``audio`` then ``captions`` through their ``replay``
+    subcommands when the stage manifest carries a
+    ``meta["replay_spec"]``, clears refreshed stages from
+    ``stale_stages`` and reports the rest as ``skipped``. Never
+    imports sibling packages; ``runner`` is injectable for tests.
+    """
+    job_path = Path(job_state_path).expanduser().resolve()
+    try:
+        job = read_json_model(job_path, JobState)
+    except Exception:  # noqa: BLE001 - reported, never raised
+        return {
+            "ok": False,
+            "refreshed": [],
+            "skipped": [
+                {
+                    "stage": stage,
+                    "reason": "job_state_unavailable",
+                }
+                for stage in _REFRESH_ORDER
+            ],
+            "remaining_stale": [],
+        }
+    stale = list(job.stale_stages or [])
+    wanted = list(stale if stages is None else stages)
+    skipped: list[dict[str, str]] = [
+        {"stage": stage, "reason": "unknown_stage"}
+        for stage in wanted
+        if stage not in _REFRESH_ORDER
+    ]
+    ordered = [stage for stage in _REFRESH_ORDER if stage in wanted]
+    if not ordered and not skipped:
+        return {
+            "ok": True,
+            "refreshed": [],
+            "skipped": [],
+            "remaining_stale": list(stale),
+        }
+    run = runner if runner is not None else subprocess.run
+    refreshed: list[str] = []
+    for stage in ordered:
+        if _replay_spec_for(job, job_path, stage) is None:
+            skipped.append(
+                {"stage": stage, "reason": "replay_spec_missing"}
+            )
+            continue
+        command = _refresh_command(stage, job_path)
+        if command is None:
+            skipped.append(
+                {"stage": stage, "reason": "cli_unavailable"}
+            )
+            continue
+        try:
+            result = run(command)
+        except Exception as exc:  # noqa: BLE001 - reported per stage
+            skipped.append(
+                {
+                    "stage": stage,
+                    "reason": f"runner_failed:{type(exc).__name__}",
+                }
+            )
+            continue
+        returncode = (
+            result
+            if isinstance(result, int)
+            else getattr(result, "returncode", 0)
+        )
+        if returncode:
+            skipped.append(
+                {
+                    "stage": stage,
+                    "reason": f"runner_exit_{returncode}",
+                }
+            )
+            continue
+        refreshed.append(stage)
+    remaining = [stage for stage in stale if stage not in refreshed]
+    if refreshed:
+        write_json_atomic(
+            job_path,
+            job.model_copy(update={"stale_stages": remaining}),
+        )
+    return {
+        "ok": True,
+        "refreshed": refreshed,
+        "skipped": skipped,
+        "remaining_stale": remaining,
     }

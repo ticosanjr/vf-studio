@@ -963,6 +963,7 @@ def _verify_plan_cached(
         model_size=verify_model_size,
         asr_backend=verify_asr_backend,
         hotwords=verify_hotwords,
+        force_verify=force_verify,
         source_noise_floor_db=estimate_noise_floor_db(rms),
         source_hf_floor_db=estimate_hf_noise_floor_db(
             compute_hf_rms_db_10ms(audio_16k)

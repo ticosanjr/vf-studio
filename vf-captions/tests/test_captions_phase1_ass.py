@@ -535,3 +535,92 @@ def test_border_style3_no_scale_zoom() -> None:
     scales = _re.findall(r"\\fsc[xy](\d+)", document)
     assert scales
     assert all(int(value) <= 100 for value in scales)
+
+
+def test_apply_size_and_position_scales_and_positions() -> None:
+    from vf_captions.presets import apply_size_and_position
+
+    base = resolve_preset("editorial_gold", 1920, 1080)
+    assert apply_size_and_position(base) == base
+    assert apply_size_and_position(base).name == "editorial_gold"
+
+    media = apply_size_and_position(base, size="media")
+    assert media.font_size == round(base.font_size * 1.3)
+    assert media.outline == round(min(base.outline * 1.15, 7.0), 2)
+    assert media.max_chars_per_line == max(
+        14, round(base.max_chars_per_line / 1.3)
+    )
+    assert media.max_words_per_line == 4
+    assert media.name == "editorial_gold_media_bottom"
+
+    portrait = resolve_preset("editorial_gold", 1080, 1920)
+    grande = apply_size_and_position(portrait, size="grande")
+    assert grande.font_size == round(portrait.font_size * 1.6)
+    assert grande.outline == round(
+        min(portrait.outline * 1.30, 7.0), 2
+    )
+    assert grande.max_words_per_line == 2
+    assert grande.name == "editorial_gold_grande_bottom"
+
+    lower = apply_size_and_position(
+        base, position="lower_third"
+    )
+    assert lower.alignment == 2
+    assert lower.margin_v == int(round(base.height * 0.22))
+    assert lower.name == "editorial_gold_pequena_lower_third"
+    assert lower.font_size == base.font_size
+
+    center = apply_size_and_position(base, position="center")
+    assert center.alignment == 5
+    assert center.margin_v == 0
+
+    with pytest.raises(ValueError, match="invalid_caption_size"):
+        apply_size_and_position(base, size="enorme")  # type: ignore[arg-type]
+
+
+def test_render_ass_emits_distinct_styles_per_size() -> None:
+    from vf_captions.models import CaptionChunk
+    from vf_captions.presets import apply_size_and_position
+
+    base = resolve_preset("editorial_gold", 1920, 1080)
+    chunks = []
+    for index, size in enumerate(("pequena", "media", "grande")):
+        preset = apply_size_and_position(base, size=size)  # type: ignore[arg-type]
+        chunks.append(
+            CaptionChunk(
+                words=[
+                    CaptionWordTiming(
+                        text=f"w{index}",
+                        start_sec=index * 2.0,
+                        end_sec=index * 2.0 + 1.0,
+                        line_index=0,
+                    )
+                ],
+                start_sec=index * 2.0,
+                end_sec=index * 2.0 + 1.0,
+                preset=preset,
+                caption_size=size,  # type: ignore[arg-type]
+                caption_position="bottom",
+            )
+        )
+    document = render_ass(chunks)
+    style_lines = [
+        line for line in document.splitlines()
+        if line.startswith("Style:")
+    ]
+    assert len(style_lines) == 3
+    names = {
+        line.split(",", 1)[0].removeprefix("Style: ")
+        for line in style_lines
+    }
+    assert names == {
+        "editorial_gold",
+        "editorial_gold_media_bottom",
+        "editorial_gold_grande_bottom",
+    }
+    dialogue_styles = {
+        row.split(",", 9)[3]
+        for row in document.splitlines()
+        if row.startswith("Dialogue:")
+    }
+    assert dialogue_styles == names

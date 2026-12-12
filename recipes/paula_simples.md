@@ -29,7 +29,8 @@ Simples a partir do vídeo na pasta raiz"*.
 4. **Legendas (`vf-captions`)**: `caption_mode="smart"` com a
    densidade do perfil (2,5/min), `preset="opus_punch"`, zero
    piscar (transições contínuas sem fade) e sem legenda sobre
-   B-roll (`captions_allow_over_broll=False`).
+   B-roll (`captions_allow_over_broll=False`); `caption_size="media"`
+   e `caption_position="bottom"` (default do perfil).
 5. **Validação (`vf-core`)**: `validate-project --summary`
    (confira `ok`, `attributions_complete` e `editorial_checks`),
    `qa-sheet`, `dashboard` e `clean-cache`.

@@ -1240,3 +1240,88 @@ def test_apply_voice_only_profile_normalizes_a1(
     assert result.sfx_count == 0
     assert Path(result.kdenlive_path).is_file()
     assert Path(result.manifest_path).is_file()
+
+
+@pytest.mark.integration
+def test_replay_audio_project_realines_sfx(tmp_path: Path) -> None:
+    from vf_audio.cues import suggest_audio_cues
+    from vf_audio.pipeline import replay_audio_project
+
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    music_wav = _make_tone_wav(
+        tmp_path / "music.wav", seconds=3.0, freq=220
+    )
+    sfx_wav = _make_tone_wav(
+        tmp_path / "whoosh.wav", seconds=0.5, freq=880
+    )
+    job_path, _ass = _job(tmp_path, video, with_layers=True)
+    output = tmp_path / "audio replay out"
+    result = apply_audio_project(
+        output_dir=output,
+        job_state_path=job_path,
+        music=[
+            {
+                "asset_id": "music_bed",
+                "local_path": str(music_wav),
+                "loop": True,
+                "base_gain_db": -18.0,
+                "duck_gain_db": -30.0,
+                "fade_in_sec": 0.2,
+                "fade_out_sec": 0.2,
+            }
+        ],
+        sfx=[
+            {
+                "asset_id": "whoosh_sfx",
+                "local_path": str(sfx_wav),
+                "at_sec": 0.5,
+                "gain_db": -10.0,
+                "category": "whoosh",
+            }
+        ],
+        normalize_dialogue=True,
+    )
+    first_manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    assert first_manifest.meta["replay_spec"]["sfx"][0][
+        "at_sec"
+    ] == pytest.approx(0.5)
+
+    job = read_json_model(Path(result.job_state_path), JobState)
+    broll_path = Path(job.manifests["broll"])
+    broll = read_json_model(broll_path, StageManifest)
+    moved = broll.assets[0].model_copy(
+        update={
+            "start_sec": 3.0,
+            "end_sec": 5.5,
+            "duration_sec": 2.5,
+        }
+    )
+    moved_broll = broll.model_copy(update={"assets": [moved]})
+    write_json_atomic(broll_path, moved_broll)
+    expected_cues = suggest_audio_cues(
+        _transcript(video), broll_manifest=moved_broll, max_sfx=1
+    )
+    expected_start = [
+        cue for cue in expected_cues if cue.kind == "sfx"
+    ][0].start_sec
+    assert expected_start != pytest.approx(0.5)
+
+    replayed = replay_audio_project(Path(result.job_state_path))
+    replay_manifest = read_json_model(
+        Path(replayed.manifest_path), StageManifest
+    )
+    sfx_assets = [
+        asset for asset in replay_manifest.assets if asset.kind == "sfx"
+    ]
+    assert sfx_assets
+    assert sfx_assets[0].start_sec == pytest.approx(expected_start)
+
+    bare_job, _unused = _job(
+        tmp_path / "bare", video, with_layers=False
+    )
+    with pytest.raises(
+        ValueError, match="audio_replay_spec_missing"
+    ):
+        replay_audio_project(bare_job)
