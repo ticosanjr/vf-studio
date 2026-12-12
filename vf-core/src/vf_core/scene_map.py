@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -73,15 +74,28 @@ def _import_cv2() -> Any:
     return cv2
 
 
+@lru_cache(maxsize=1)
+def _load_face_cascade() -> Any | None:
+    """Haar face cascade loaded once (None when unavailable)."""
+    cv2 = _import_cv2()
+    cascade_path = (
+        Path(cv2.data.haarcascades)
+        / "haarcascade_frontalface_default.xml"
+    )
+    cascade = cv2.CascadeClassifier(str(cascade_path))
+    if cascade.empty():
+        return None
+    return cascade
+
+
 def _detect_face(cv2: Any, frame: Any) -> tuple[float, float, float, float, bool]:
     height, width = frame.shape[:2]
     if width <= 0 or height <= 0:
         return 0.5, 0.5, 0.0, 0.0, False
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    cascade_path = (
-        Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
-    )
-    cascade = cv2.CascadeClassifier(str(cascade_path))
+    cascade = _load_face_cascade()
+    if cascade is None:
+        return 0.5, 0.5, 0.0, 0.0, False
     faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5)
     if len(faces) == 0:
         return 0.5, 0.5, 0.0, 0.0, False

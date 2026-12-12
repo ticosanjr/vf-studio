@@ -761,3 +761,31 @@ def test_locate_phrase_impl_maps_clip_and_words(
         str(work), "frase inexistente total"
     )
     assert missing == {"ok": True, "matches": [], "count": 0}
+
+
+def test_export_writes_edited_script_txt(tmp_path: Path, make_mp4) -> None:
+    source = make_mp4("bus_script.mp4", seconds=1.0)
+    work, _plan, _clips = _build_real_work(tmp_path, source)
+    output = tmp_path / "bus_script_out"
+    payload = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["kdenlive"],
+        False,
+    )
+    assert payload["ok"] is True
+    script_path = Path(str(payload["edited_script_path"]))
+    assert script_path.is_file()
+    assert script_path.suffix == ".txt"
+    content = script_path.read_text(encoding="utf-8")
+    assert "primeiro assunto" in content
+    dry = mcp_server._export_impl(
+        str(work),
+        str(tmp_path / "dry_out"),
+        ["kdenlive"],
+        True,
+    )
+    assert dry["ok"] is True
+    assert not list((tmp_path / "dry_out").glob("*edited_script*")) if (
+        tmp_path / "dry_out"
+    ).exists() else True

@@ -6,7 +6,7 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
 echo ============================================
-echo  vf-studio v2.12.0 - baixar assets opcionais
+echo  vf-studio v2.12.1 - baixar assets opcionais
 echo ============================================
 
 where uv >nul 2>nul
@@ -19,7 +19,7 @@ if errorlevel 1 (
 uv run --project vf-core python tools\fetch_assets.py %*
 if errorlevel 1 (
     echo ERRO: falha ao executar fetch_assets.py.
-    pause
+    if "%~1"=="" pause
     exit /b 1
 )
-pause
+if "%~1"=="" pause

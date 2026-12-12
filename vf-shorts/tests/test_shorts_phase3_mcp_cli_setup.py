@@ -144,6 +144,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
                 "shorts_health",
                 "shorts_suggest_hooks",
                 "shorts_create",
+                "shorts_locate_phrase",
                 "shorts_render",
             }
             health = await client.call_tool("shorts_health", {})
@@ -170,7 +171,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
 
     health, hooks, created = asyncio.run(_run())
     assert health["ok"] is True
-    assert health["version"] == "1.8.0"
+    assert health["version"] == "1.8.1"
     assert health["opencv_version"]
     assert hooks["ok"] is True
     assert hooks["hook_count"] >= 1
@@ -243,7 +244,7 @@ def test_cli_health_and_suggest_subprocess(tmp_path: Path) -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.8.0"
+    assert health_payload["version"] == "1.8.1"
     assert "opencv_version" in health_payload
     assert "melt_ok" in health_payload
 
@@ -344,7 +345,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.8.0" in wrapper
+        assert "v1.8.1" in wrapper
         assert "call" in wrapper.lower()
         assert "instalar_vf_studio.bat" in wrapper.lower() or (
             "preparar_pasta_vf_studio.bat" in wrapper.lower()
@@ -363,3 +364,21 @@ def test_wrappers_agents_and_readme_contract() -> None:
     assert "full_face" in agents and "split_screen" in agents
     assert "face" in agents.lower()
     assert "melt" in readme.lower()
+
+
+def test_shorts_locate_phrase_and_guard_fix_hint(
+    tmp_path: Path,
+) -> None:
+    job_path, _transcript_path = _shorts_job(tmp_path)
+    payload = mcp_server.shorts_locate_phrase_impl(
+        str(job_path), "carros"
+    )
+    assert payload["ok"] is True
+    assert payload["count"] >= 1
+    assert payload["which"] == "edited"
+    missing = mcp_server.shorts_locate_phrase_impl(
+        str(tmp_path / "nope.json"), "carros"
+    )
+    assert missing["ok"] is False
+    assert "error_code" in missing
+    assert "fix_hint" in missing

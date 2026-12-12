@@ -8,7 +8,7 @@ import unicodedata
 from collections.abc import Callable, Sequence
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -264,10 +264,35 @@ def _match_tokens(text: str) -> list[str]:
 
 
 def _load_transcript_source(
-    source: EditedTranscript | Path | str,
-) -> EditedTranscript:
+    source: EditedTranscript | Path | str | JobState,
+    *,
+    which: Literal["edited", "source"] = "edited",
+) -> EditedTranscript | None:
+    """Resolve a transcript from an instance, job state or path.
+
+    ``which="source"`` reads ``source_transcript_path`` and
+    returns ``None`` when it is unset/missing (no exception);
+    ``which="edited"`` keeps the historical fail-closed lookup.
+    """
     if isinstance(source, EditedTranscript):
         return source
+    if isinstance(source, JobState):
+        job = source
+        raw_path = (
+            job.source_transcript_path
+            if which == "source"
+            else job.edited_transcript_path
+        )
+        if not raw_path:
+            if which == "source":
+                return None
+            raise FileNotFoundError("transcript_not_found")
+        target = Path(raw_path).expanduser()
+        if not target.is_absolute():
+            target = Path(job.project_dir).expanduser() / target
+        if which == "source" and not target.is_file():
+            return None
+        return read_json_model(target, EditedTranscript)
     path = Path(source).expanduser()
     import json as _json
 
@@ -276,23 +301,21 @@ def _load_transcript_source(
         "job_id" in raw or "edited_transcript_path" in raw
     ):
         job = JobState.model_validate(raw)
-        if not job.edited_transcript_path:
-            raise FileNotFoundError("transcript_not_found")
-        target = Path(job.edited_transcript_path).expanduser()
-        if not target.is_absolute():
-            target = Path(job.project_dir).expanduser() / target
-        return read_json_model(target, EditedTranscript)
+        return _load_transcript_source(job, which=which)
+    if which == "source":
+        return EditedTranscript.model_validate(raw)
     return EditedTranscript.model_validate(raw)
 
 
 def locate_phrase(
-    transcript: EditedTranscript | Path | str,
+    transcript: EditedTranscript | Path | str | JobState,
     query: str,
     *,
     near_sec: float | None = None,
     window_sec: float | None = None,
     max_matches: int = 5,
     min_score: float = 0.72,
+    which: Literal["edited", "source"] = "edited",
 ) -> list[PhraseMatch]:
     """Locate a word/phrase in the transcript without guessing times.
 
@@ -304,7 +327,9 @@ def locate_phrase(
     query_tokens = _match_tokens(query)
     if not query_tokens:
         return []
-    data = _load_transcript_source(transcript)
+    data = _load_transcript_source(transcript, which=which)
+    if data is None:
+        return []
     stream: list[tuple[str, int, EditedSentence, EditedWord]] = []
     global_index = 0
     for sentence in data.sentences:

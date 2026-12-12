@@ -119,7 +119,7 @@ class BrollPlacement(BaseModel):
     covered_text: str = ""
     query: str = ""
     anchor_phrase: str = ""
-    duration_sec: float = Field(default=0.0, ge=0.0)
+    duration_sec: float | None = Field(default=None, gt=0.0)
     alternatives: list[dict[str, Any]] = Field(default_factory=list)
 
     @model_validator(mode="after")

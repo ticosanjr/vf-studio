@@ -33,6 +33,8 @@ from vf_core.envelope import canonical_final_kdenlive_path
 from vf_core.profiles import load_channel_profile
 from vf_core.progress import TaskProgress
 from vf_core.transcript import locate_phrase as _core_locate_phrase
+from vf_core.transcript import render_compact_script
+from vf_core.workspace import write_text_atomic
 
 from . import (  # noqa: F401
     __version__,
@@ -1781,6 +1783,7 @@ def _bridge_export_artifacts(
         "job_state_path": "",
         "source_transcript_path": "",
         "audio_envelope_path": "",
+        "edited_script_path": "",
     }
     if not work_transcript.is_file():
         return result
@@ -1851,6 +1854,14 @@ def _bridge_export_artifacts(
         output / f"{artifact_stem}_edited_transcript.json"
     )
     write_json_atomic(out_transcript, transcript)
+    out_script = output / f"{artifact_stem}_edited_script.txt"
+    write_text_atomic(
+        out_script, render_compact_script(transcript) + "\n"
+    )
+    write_text_atomic(
+        work / "edited_script.txt",
+        render_compact_script(transcript) + "\n",
+    )
 
     bus = _bridge_bus_artifacts(
         work, output, plan, artifact_stem
@@ -1884,6 +1895,7 @@ def _bridge_export_artifacts(
     result["job_state_path"] = str(job_path.resolve())
     result["source_transcript_path"] = bus["source_transcript_path"]
     result["audio_envelope_path"] = bus["audio_envelope_path"]
+    result["edited_script_path"] = str(out_script.resolve())
     return result
 
 

@@ -514,6 +514,7 @@ def apply_audio_project(
         merge_pause_sec=(
             0.22 if ducking_mode == "tight_adaptive" else 0.40
         ),
+        audio_envelope=audio_envelope,
     )
     breath_points_sec: list[float] = []
     if ducking_mode == "tight_adaptive":

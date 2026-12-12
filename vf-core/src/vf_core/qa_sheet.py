@@ -12,6 +12,7 @@ import time
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -704,6 +705,24 @@ def _laplacian_variance(gray: Any) -> float:
     return float(lap.var())
 
 
+@lru_cache(maxsize=1)
+def _load_face_cascade() -> Any | None:
+    """Haar face cascade loaded once (None without OpenCV)."""
+    try:
+        import cv2 as _cv2  # noqa: PLC0415 - optional accel
+    except ImportError:
+        return None
+    cascade = _cv2.CascadeClassifier(
+        str(
+            Path(_cv2.data.haarcascades)
+            / "haarcascade_frontalface_default.xml"
+        )
+    )
+    if cascade.empty():
+        return None
+    return cascade
+
+
 def _thumbnail_score(image: Image.Image) -> float:
     import numpy as _np
 
@@ -719,19 +738,13 @@ def _thumbnail_score(image: Image.Image) -> float:
         exposure = max(0.0, (255.0 - mean) / 40.0)
     score = float(_np.log1p(sharpness)) * (0.35 + 0.65 * exposure)
     try:
-        import cv2 as _cv2  # noqa: PLC0415 - optional accel
-
-        cascade = _cv2.CascadeClassifier(
-            str(
-                Path(_cv2.data.haarcascades)
-                / "haarcascade_frontalface_default.xml"
+        cascade = _load_face_cascade()
+        if cascade is not None:
+            faces = cascade.detectMultiScale(
+                _np.asarray(gray), scaleFactor=1.1, minNeighbors=5
             )
-        )
-        faces = cascade.detectMultiScale(
-            _np.asarray(gray), scaleFactor=1.1, minNeighbors=5
-        )
-        if len(faces):
-            score += 2.0
+            if len(faces):
+                score += 2.0
     except Exception:  # noqa: BLE001 - face term is optional
         pass
     return float(score)
@@ -810,7 +823,10 @@ def extract_thumbnail_candidates(
         }
     if source.suffix.casefold() == ".kdenlive":
         return _extract_thumbnails_from_project(
-            source, output, count=int(count)
+            source,
+            output,
+            count=int(count),
+            job_state_path=job_state_path,
         )
     count = max(1, int(count))
     try:
@@ -948,6 +964,7 @@ def _extract_thumbnails_from_project(
     output: Path,
     *,
     count: int,
+    job_state_path: Path | None = None,
 ) -> dict[str, Any]:
     """Kdenlive variant: grab melt frames, then score like video."""
     melt = find_melt()
@@ -973,6 +990,29 @@ def _extract_thumbnails_from_project(
     frames = _sample_frame_indices(
         total_frames, max(1, count * 4)
     )
+    if job_state_path is not None and frames:
+        try:
+            from .timeline_occupancy import load_timeline_occupancy
+
+            occupancy = load_timeline_occupancy(
+                Path(job_state_path).expanduser()
+            )
+            blocked = occupancy.intervals(
+                tracks=("V2", "V3", "screen_recording")  # type: ignore[arg-type]
+            )
+        except Exception:  # noqa: BLE001 - blocking is best-effort
+            blocked = []
+        if blocked:
+            free_frames = [
+                frame
+                for frame in frames
+                if not any(
+                    start <= frame / fps < end
+                    for start, end in blocked
+                )
+            ]
+            if free_frames:
+                frames = free_frames
     if not frames:
         return {
             "ok": False,

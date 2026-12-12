@@ -6,7 +6,7 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
 echo ============================================
-echo  vf-studio v2.12.0 - instalador unificado
+echo  vf-studio v2.12.1 - instalador unificado
 echo ============================================
 
 where uv >nul 2>nul

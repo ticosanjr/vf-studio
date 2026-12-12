@@ -1055,3 +1055,51 @@ def test_ducking_keyframes_use_audio_envelope_pauses() -> None:
         0.0, 6.0, [(0.0, 6.0)], fps_num=30, fps_den=1
     )
     assert all(float(item["db"]) == -30.0 for item in without[1:])
+
+
+def test_build_speech_intervals_from_envelope() -> None:
+    from vf_core.contracts import AudioEnvelope
+
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=640,
+        height=360,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=6.0,
+        sentences=[
+            EditedSentence(
+                id=0,
+                edited_start_sec=0.0,
+                edited_end_sec=6.0,
+                source_start_sec=0.0,
+                source_end_sec=6.0,
+                text="fala continua",
+                words=[
+                    EditedWord(
+                        word="fala",
+                        edited_start_sec=0.0,
+                        edited_end_sec=6.0,
+                        source_start_sec=0.0,
+                        source_end_sec=6.0,
+                    )
+                ],
+            )
+        ],
+    )
+    envelope = AudioEnvelope(
+        noise_floor_db=-55.0,
+        rms_db_10ms=([-20.0] * 200 + [-60.0] * 200 + [-20.0] * 200),
+    )
+    intervals = build_speech_intervals(
+        transcript, audio_envelope=envelope
+    )
+    assert len(intervals) == 2
+    assert intervals[0][0] == pytest.approx(0.0)
+    assert intervals[0][1] == pytest.approx(2.0, abs=0.05)
+    assert intervals[1][0] == pytest.approx(4.0, abs=0.05)
+    empty = AudioEnvelope(noise_floor_db=-55.0, rms_db_10ms=[])
+    fallback = build_speech_intervals(
+        transcript, audio_envelope=empty
+    )
+    assert fallback == [(0.0, 6.0)]

@@ -169,6 +169,7 @@ próximas execuções o cache do ASR é reutilizado.
 | `cut_transcript` | Lista clipes com `start_sec`/`end_sec`, flags e palavras. |
 | `cut_plan` | Gate Triplo, `excise_ranges`, gaps visuais, `verify_audio`, `verify_passed`, `confirm_verify_clip_ids`, `aligned_clip_ids`, `aligner_error` e `dry_run`. |
 | `cut_export` | Preview, final, 3 NLEs e Recut; `require_verify=True` bloqueia gates pendentes. |
+| `cut_locate_phrase` | Localiza palavra/frase no transcript pré-corte com `clip_id`, índices de palavra e `numbered_words` exatos. |
 
 O playbook operacional está em `AGENTS.md`.
 

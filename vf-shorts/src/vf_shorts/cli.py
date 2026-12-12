@@ -13,6 +13,7 @@ configure_clean_cli()
 from .mcp_server import (  # noqa: E402
     shorts_create_impl,
     shorts_health_impl,
+    shorts_locate_phrase_impl,
     shorts_render_impl,
     shorts_suggest_hooks_impl,
 )
@@ -78,6 +79,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     create_parser.add_argument("--short-name", default="short_01")
 
+    locate_parser = subparsers.add_parser("locate-phrase")
+    locate_parser.add_argument("job_state")
+    locate_parser.add_argument("query")
+    locate_parser.add_argument("--near-sec", type=float, default=None)
+    locate_parser.add_argument("--max-matches", type=int, default=5)
+    locate_parser.add_argument(
+        "--which", choices=("edited", "source"), default="edited"
+    )
+
     render_parser = subparsers.add_parser("render")
     render_parser.add_argument("kdenlive_path")
     render_parser.add_argument("output_mp4", nargs="?", default="")
@@ -126,6 +136,16 @@ def main(argv: list[str] | None = None) -> int:
                 qa_timeout_sec=args.qa_timeout,
                 split_ratio=args.split_ratio,
                 short_name=args.short_name,
+            )
+        )
+    if args.command == "locate-phrase":
+        return _print(
+            shorts_locate_phrase_impl(
+                job_state_path=args.job_state,
+                query=args.query,
+                near_sec=args.near_sec,
+                max_matches=args.max_matches,
+                which=args.which,
             )
         )
     if args.command == "render":

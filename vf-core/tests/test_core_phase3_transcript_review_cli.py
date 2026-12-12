@@ -412,7 +412,7 @@ def test_cli_health_and_check_transcript(
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.10.0"
+    assert health_payload["version"] == "1.10.1"
     assert health_payload["ffmpeg"]
     assert "melt_path" in health_payload
     assert "melt_ok" in health_payload
@@ -769,3 +769,82 @@ def test_cli_locate_phrase(tmp_path: Path) -> None:
         )
         == 0
     )
+
+
+def test_locate_phrase_which_source(tmp_path: Path) -> None:
+    from vf_core.contracts import JobState as _JobState
+    from vf_core.transcript import locate_phrase
+
+    video = tmp_path / "source.mp4"
+    edited = _bus_transcript(video)
+    edited_path = tmp_path / "edited_transcript.json"
+    write_json_atomic(edited_path, edited)
+    source = _bus_transcript(video)
+    source = source.model_copy(
+        update={
+            "sentences": [
+                sentence.model_copy(
+                    update={
+                        "text": "fonte original aqui",
+                        "words": [
+                            word.model_copy(
+                                update={
+                                    "word": (
+                                        "mudou"
+                                        if word.word == "transforma"
+                                        else word.word
+                                    )
+                                }
+                            )
+                            for word in sentence.words
+                        ],
+                    }
+                )
+                for sentence in source.sentences
+            ]
+        }
+    )
+    source_path = tmp_path / "source_transcript.json"
+    write_json_atomic(source_path, source)
+    job = _JobState(
+        job_id="job-which",
+        project_dir=str(tmp_path),
+        source_video=str(video.resolve()),
+        edited_transcript_path="edited_transcript.json",
+        source_transcript_path="source_transcript.json",
+    )
+    job_path = tmp_path / "job_state.json"
+    write_json_atomic(job_path, job)
+    assert locate_phrase(job_path, "transforma")
+    assert locate_phrase(job_path, "transforma", which="source") == []
+    assert locate_phrase(
+        job, "inteligência", which="source"
+    )
+    bare = _JobState(
+        job_id="job-bare",
+        project_dir=str(tmp_path),
+        source_video=str(video.resolve()),
+        edited_transcript_path="edited_transcript.json",
+    )
+    assert locate_phrase(bare, "transforma", which="source") == []
+    assert locate_phrase(edited, "transforma", which="source")
+
+
+def test_cli_script_subcommand(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from vf_core.cli import main as cli_main
+
+    video = tmp_path / "source.mp4"
+    transcript_path = tmp_path / "edited_transcript.json"
+    write_json_atomic(transcript_path, _bus_transcript(video))
+    assert cli_main(["script", str(transcript_path)]) == 0
+    out = capsys.readouterr().out
+    assert "[00:00]" in out
+    assert "inteligência artificial" in out
+    assert cli_main(
+        ["script", str(transcript_path), "--no-times"]
+    ) == 0
+    out2 = capsys.readouterr().out
+    assert "[" not in out2

@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.10.0"
+    assert vf_core.__version__ == "1.10.1"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -896,3 +896,108 @@ def test_dashboard_links_thumbnails_and_upload_md(
     content = dashboard.read_text(encoding="utf-8")
     assert "thumbnails_sheet.png" in content
     assert "SHORTS_UPLOAD.md" in content
+
+
+def test_kdenlive_thumbnails_skip_blocked_windows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vf_core.qa_sheet as qa_module
+    from vf_core.contracts import (
+        AssetEntry,
+        JobState,
+        StageManifest,
+        write_json_atomic,
+    )
+    from vf_core.kdenlive import (
+        KdenliveAsset,
+        KdenliveClipItem,
+        KdenliveProfile,
+        KdenliveProjectSpec,
+        KdenliveTrackSpec,
+        compile_kdenlive_project,
+    )
+    from vf_core.qa_sheet import _extract_thumbnails_from_project
+    from vf_core.timeline_occupancy import load_timeline_occupancy
+
+    video = _thumb_test_video(tmp_path)
+    profile = KdenliveProfile(
+        width=640, height=360, fps_num=30, fps_den=1
+    )
+    asset = KdenliveAsset(
+        asset_id="source",
+        path=str(video.resolve()),
+        kind="video",
+        duration_frames=180,
+        width=640,
+        height=360,
+        fps_num=30,
+        fps_den=1,
+    )
+    clip = KdenliveClipItem(
+        asset_id="source",
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=180,
+        av_group_key="cut-1",
+    )
+    spec = KdenliveProjectSpec(
+        profile=profile,
+        assets=[asset],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=[clip]),
+            KdenliveTrackSpec(name="V1", kind="video", clips=[clip]),
+        ],
+    )
+    project = tmp_path / "proj.kdenlive"
+    compile_kdenlive_project(spec, project)
+    work = tmp_path / "job"
+    work.mkdir()
+    manifest = StageManifest(
+        stage="broll",
+        base_video=str(video.resolve()),
+        assets=[
+            AssetEntry(
+                asset_id="b1",
+                stage="broll",
+                kind="video",
+                path=str(video.resolve()),
+                start_sec=0.0,
+                end_sec=4.0,
+                duration_sec=4.0,
+                z_hint=10,
+            )
+        ],
+        created_at_utc="2026-12-12T00:00:00Z",
+    )
+    manifest_path = work / "broll.json"
+    write_json_atomic(manifest_path, manifest)
+    job = JobState(
+        job_id="thumb-job",
+        project_dir=str(work),
+        source_video=str(video.resolve()),
+        manifests={"broll": str(manifest_path.resolve())},
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+    occupancy = load_timeline_occupancy(job_path)
+    assert occupancy.is_blocked(1.0, 2.0, tracks=("V2",))
+    requested: list[int] = []
+    real_extract = qa_module._extract_frame_png
+
+    def recording_extract(melt, proj, frame, dest, **kwargs):
+        requested.append(int(frame))
+        return real_extract(melt, proj, frame, dest, **kwargs)
+
+    monkeypatch.setattr(
+        qa_module, "_extract_frame_png", recording_extract
+    )
+    result = _extract_thumbnails_from_project(
+        project,
+        tmp_path / "out",
+        count=2,
+        job_state_path=job_path,
+    )
+    assert result["ok"] is True
+    assert requested
+    assert all(frame / 30.0 >= 4.0 for frame in requested)

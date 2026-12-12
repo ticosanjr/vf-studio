@@ -304,6 +304,7 @@ def _locate_phrase(args: argparse.Namespace) -> int:
                 float(args.near_sec) if args.near_sec is not None else None
             ),
             max_matches=int(args.max_matches),
+            which=str(getattr(args, "which", "edited") or "edited"),
         )
         payload = {
             "ok": True,
@@ -319,6 +320,47 @@ def _locate_phrase(args: argparse.Namespace) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 1
     print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _script(args: argparse.Namespace) -> int:
+    import sys as _sys
+
+    from .transcript import _load_transcript_source, render_compact_script
+
+    which = str(getattr(args, "which", "edited") or "edited")
+    try:
+        transcript = _load_transcript_source(
+            Path(args.source), which=which  # type: ignore[arg-type]
+        )
+    except Exception as exc:  # noqa: BLE001 - CLI reports, never raises
+        payload = {
+            "ok": False,
+            "error_code": _error_code(exc),
+            "error": str(exc),
+        }
+        print(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            file=_sys.stderr,
+        )
+        return 1
+    if transcript is None:
+        payload = {
+            "ok": False,
+            "error_code": "transcript_not_found",
+            "error": "source_transcript_path missing",
+        }
+        print(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            file=_sys.stderr,
+        )
+        return 1
+    print(
+        render_compact_script(
+            transcript,
+            include_sentence_times=not bool(args.no_times),
+        )
+    )
     return 0
 
 
@@ -462,6 +504,16 @@ def main(argv: list[str] | None = None) -> int:
     locate_parser.add_argument("query")
     locate_parser.add_argument("--near-sec", type=float, default=None)
     locate_parser.add_argument("--max-matches", type=int, default=5)
+    locate_parser.add_argument(
+        "--which", choices=("edited", "source"), default="edited"
+    )
+
+    script_parser = subparsers.add_parser("script")
+    script_parser.add_argument("source")
+    script_parser.add_argument(
+        "--which", choices=("edited", "source"), default="edited"
+    )
+    script_parser.add_argument("--no-times", action="store_true")
 
     scene_map_parser = subparsers.add_parser("scene-map")
     scene_map_parser.add_argument("job_state")
@@ -509,6 +561,8 @@ def main(argv: list[str] | None = None) -> int:
         return _extract_thumbnails(args)
     if args.command == "locate-phrase":
         return _locate_phrase(args)
+    if args.command == "script":
+        return _script(args)
     if args.command == "scene-map":
         return _scene_map(args)
     return 2

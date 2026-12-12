@@ -1826,19 +1826,20 @@ def test_scene_map_classify_rules() -> None:
 
 
 def test_build_scene_map_synthetic_video(tmp_path: Path) -> None:
-    from vf_core.scene_map import build_scene_map
+    from vf_core.scene_map import _load_face_cascade, build_scene_map
 
-    base, _path = _base_timeline(tmp_path)
+    cv2 = pytest.importorskip("cv2")
+    assert cv2 is not None
+    video = _make_mp4(tmp_path)
+    base = base_timeline_from_video(video)
     output = tmp_path / "scene_map.json"
-    try:
-        scene_map = build_scene_map(base, output)
-    except CoreMediaError as exc:
-        assert exc.code == "opencv_unavailable"
-        return
+    scene_map = build_scene_map(base, output)
     assert output.is_file()
     assert len(scene_map.segments) >= 1
     segment = scene_map.segments[0]
     assert segment.end_sec > segment.start_sec
+    # Haar cascade is cached: same object on repeated calls.
+    assert _load_face_cascade() is _load_face_cascade()
 
 
 def test_scene_map_load_none_cases(tmp_path: Path) -> None:

@@ -46,6 +46,7 @@ Nome desconhecido levanta `ValueError("unknown_channel_profile")`.
 | `broll_min/max_duration_sec` | `2.5` / `5.5` | pacing do B-roll |
 | `speaker_x_hint` | `None` | posição inicial do apresentador (Shorts) |
 | `local_music_dir` / `local_sfx_dir` | `""` | pastas locais curadas |
+| `local_broll_dir` | `""` | pasta local de B-roll aprovado do canal |
 | `default_glossary` | `[]` | glossário padrão do `vf-cut` |
 
 ## Perfis prontos

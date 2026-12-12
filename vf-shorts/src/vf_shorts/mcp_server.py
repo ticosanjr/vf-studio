@@ -20,10 +20,10 @@ from vf_core.contracts import (
     read_json_model,
 )
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
-from vf_core.mcp_common import load_job_transcript
+from vf_core.mcp_common import load_job_transcript, make_tool_guard
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
-from vf_core.transcript import resolve_transcript
+from vf_core.transcript import locate_phrase, resolve_transcript
 
 from . import __version__
 from .hook_selector import suggest_short_hooks
@@ -114,14 +114,34 @@ def _tool_error(fn: Callable[..., Any], exc: Exception) -> dict[str, Any]:
 
 
 def tool_guard(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Guard delegating to ``vf_core.mcp_common.make_tool_guard``.
+
+    Core formats ``{error_code, error}``; this thin wrapper enriches
+    failures back to the shorts payload shape (``message`` +
+    ``fix_hint`` from ``_FIX_HINTS``), preserving signatures.
+    """
     signature = inspect.signature(fn)
+    substring_codes = {
+        code: code for code in _FIX_HINTS if code != "media_error"
+    }
+    core_guarded = make_tool_guard(error_codes=substring_codes)(fn)
 
     @wraps(fn)
     def guarded(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        try:
-            return fn(*args, **kwargs)
-        except Exception as exc:
-            return _tool_error(fn, exc)
+        result = core_guarded(*args, **kwargs)
+        if isinstance(result, dict) and result.get("ok") is False:
+            code = str(result.get("error_code") or "media_error")
+            if code not in _FIX_HINTS:
+                code = "media_error"
+            return {
+                "ok": False,
+                "error_code": code,
+                "message": str(result.get("error") or ""),
+                "fix_hint": _FIX_HINTS.get(
+                    code, _FIX_HINTS["media_error"]
+                ),
+            }
+        return result  # type: ignore[return-value]
 
     guarded.__signature__ = signature  # type: ignore[attr-defined]
     return guarded
@@ -359,6 +379,53 @@ def shorts_create(
         qa_timeout_sec=qa_timeout_sec,
         split_ratio=split_ratio,
         short_name=short_name,
+    )
+
+
+@tool_guard
+def shorts_locate_phrase_impl(
+    job_state_path: str,
+    query: str,
+    near_sec: float | None = None,
+    max_matches: int = 5,
+    which: Literal["edited", "source"] = "edited",
+) -> dict[str, Any]:
+    """Locate a word/phrase in the job transcript exactly."""
+    job_path = Path(job_state_path).expanduser()
+    if not job_path.is_file():
+        raise FileNotFoundError("transcript_not_found")
+    job = read_json_model(job_path, JobState)
+    matches = locate_phrase(
+        job,
+        query,
+        near_sec=near_sec,
+        max_matches=max_matches,
+        which=which,
+    )
+    return {
+        "ok": True,
+        "query": query,
+        "which": which,
+        "matches": [m.model_dump(mode="json") for m in matches],
+        "count": len(matches),
+    }
+
+
+@mcp.tool
+def shorts_locate_phrase(
+    job_state_path: str,
+    query: str,
+    near_sec: float | None = None,
+    max_matches: int = 5,
+    which: Literal["edited", "source"] = "edited",
+) -> dict[str, Any]:
+    """Locate a word/phrase in the job transcript exactly."""
+    return shorts_locate_phrase_impl(
+        job_state_path=job_state_path,
+        query=query,
+        near_sec=near_sec,
+        max_matches=max_matches,
+        which=which,
     )
 
 

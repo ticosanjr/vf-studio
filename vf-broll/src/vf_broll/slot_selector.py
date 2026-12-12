@@ -1006,13 +1006,14 @@ def _drop_screen_slots(
     scene_map: SceneMap | None,
     *,
     avoid_screen_recording: bool,
+    warnings_out: list[str] | None = None,
 ) -> list[BrollSlotSuggestion]:
     if not avoid_screen_recording:
         return slots
     windows = _screen_windows(scene_map)
     if not windows:
         return slots
-    return [
+    kept = [
         slot
         for slot in slots
         if not any(
@@ -1020,6 +1021,10 @@ def _drop_screen_slots(
             for start, end in windows
         )
     ]
+    if len(kept) < len(slots) and warnings_out is not None:
+        if "broll_skipped_screen_recording_windows" not in warnings_out:
+            warnings_out.append("broll_skipped_screen_recording_windows")
+    return kept
 
 
 def suggest_broll_slots(
@@ -1037,6 +1042,7 @@ def suggest_broll_slots(
     max_slot_duration_sec: float = 5.5,
     scene_map: SceneMap | None = None,
     avoid_screen_recording: bool = True,
+    warnings_out: list[str] | None = None,
 ) -> list[BrollSlotSuggestion]:
     """Suggest deterministic B-roll windows from edited sentences.
 
@@ -1077,7 +1083,10 @@ def suggest_broll_slots(
             max_slot_duration_sec=max_slot_duration_sec,
         )
         slots = _drop_screen_slots(
-            slots, scene_map, avoid_screen_recording=avoid_screen_recording
+            slots,
+            scene_map,
+            avoid_screen_recording=avoid_screen_recording,
+            warnings_out=warnings_out,
         )
         return _truncate_balanced(slots, max_slots)
     legacy = _legacy_slots(
@@ -1092,5 +1101,8 @@ def suggest_broll_slots(
         max_slot_duration_sec=max_slot_duration_sec,
     )
     return _drop_screen_slots(
-        legacy, scene_map, avoid_screen_recording=avoid_screen_recording
+        legacy,
+        scene_map,
+        avoid_screen_recording=avoid_screen_recording,
+        warnings_out=warnings_out,
     )

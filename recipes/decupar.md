@@ -15,7 +15,8 @@ Digite `/decupar` ou peça *"decupa o vídeo na pasta raiz"*.
    usuário não passou glossário — já devolve `post_glossary_candidates`;
    **no máximo 2 passadas de ASR**) → `cut_transcript` (ler 100%) →
    `cut_plan` (resolver gates + `verify_audio=True` até
-   `verify_passed == true`; `update_mode="replace"` para lista
+   `verify_passed == true`; com `align_scope="all_kept"` no plano
+   final; `update_mode="replace"` para lista
    completa, `"merge"` apenas com `add_*` / `verify_audio=True`) →
    `cut_export(targets=["kdenlive"], output_dir="decupar_out")`.
    Passe `channel_profile` 1 vez no analyze/export (herdado via

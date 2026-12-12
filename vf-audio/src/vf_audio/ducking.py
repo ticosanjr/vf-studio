@@ -15,8 +15,27 @@ def build_speech_intervals(
     transcript: EditedTranscript,
     *,
     merge_pause_sec: float = 0.40,
+    audio_envelope: AudioEnvelope | None = None,
 ) -> list[tuple[float, float]]:
-    """Merge sentence bounds separated by pauses below the threshold."""
+    """Merge sentence bounds separated by pauses below the threshold.
+
+    With a non-empty ``audio_envelope``, speech spans come from the
+    edited RMS bins (real pauses at/below noise floor + 6 dB);
+    the transcript is only the fallback when the envelope is absent.
+    """
+    if audio_envelope is not None and audio_envelope.rms_db_10ms:
+        derived = _speech_intervals_from_envelope(
+            audio_envelope,
+            clip_start_sec=0.0,
+            clip_end_sec=max(
+                float(transcript.edited_duration_sec),
+                len(audio_envelope.rms_db_10ms)
+                * max(1, int(audio_envelope.hop_ms))
+                / 1000.0,
+            ),
+        )
+        if derived:
+            return derived
     sentences = sorted(
         transcript.sentences,
         key=lambda item: item.edited_start_sec,
@@ -100,7 +119,9 @@ def _speech_intervals_from_envelope(
 ) -> list[tuple[float, float]]:
     """Speech spans from edited RMS bins above the noise floor."""
     hop_sec = max(1, int(envelope.hop_ms)) / 1000.0
-    threshold = float(envelope.noise_floor_db) + 12.0
+    # Real pauses: bins at/below noise floor + 6 dB for >= 0.55 s
+    # split speech (shorter blips are merged back below).
+    threshold = float(envelope.noise_floor_db) + 6.0
     raw: list[tuple[float, float]] = []
     start: float | None = None
     prev_end = 0.0

@@ -4,7 +4,7 @@
     {
       "name": "vf-core",
       "path": "vf-core",
-      "extras": ["asr"],
+      "extras": ["asr", "vision"],
       "health_entry": "vf-core"
     },
     {

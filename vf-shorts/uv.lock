@@ -1890,7 +1890,7 @@ wheels = [
 
 [[package]]
 name = "vf-core"
-version = "1.10.0"
+version = "1.10.1"
 source = { editable = "../vf-core" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -1903,10 +1903,11 @@ dependencies = [
 requires-dist = [
     { name = "faster-whisper", marker = "extra == 'asr'", specifier = ">=1.1" },
     { name = "numpy", specifier = ">=1.26" },
+    { name = "opencv-python-headless", marker = "extra == 'vision'", specifier = ">=4.10,<5" },
     { name = "pillow", specifier = ">=10" },
     { name = "pydantic", specifier = ">=2.8" },
 ]
-provides-extras = ["asr"]
+provides-extras = ["asr", "vision"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1916,7 +1917,7 @@ dev = [
 
 [[package]]
 name = "vf-shorts"
-version = "1.8.0"
+version = "1.8.1"
 source = { editable = "." }
 dependencies = [
     { name = "fastmcp" },

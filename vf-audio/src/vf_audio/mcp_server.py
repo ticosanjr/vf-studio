@@ -26,6 +26,7 @@ from vf_core.contracts import (
 from vf_core.env import configure_clean_cli
 from vf_core.envelope import BaseTimeline, base_timeline_from_video
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
+from vf_core.mcp_common import resolve_job_profile
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
 from vf_core.timeline_occupancy import load_timeline_occupancy
@@ -410,19 +411,32 @@ def audio_search_impl(
     shared_cache_dir: str = "",
     source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
     approved_dir: str = "",
+    job_state_path: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid audio."""
+    effective_min = min_duration_sec
+    effective_local = local_audio_dir
+    if job_state_path:
+        _profile = resolve_job_profile(job_state_path)
+        if effective_min is None and kind == "music":
+            effective_min = _profile.music_min_duration_sec
+        if not effective_local:
+            effective_local = (
+                _profile.local_music_dir
+                if kind == "music"
+                else _profile.local_sfx_dir
+            )
     candidates, warnings = search_audio(
         query,
         Path(output_dir),
         kind=kind,
         limit=limit,
-        local_audio_dir=local_audio_dir or None,
+        local_audio_dir=effective_local or None,
         prefer_local=prefer_local,
         allow_attribution=allow_attribution,
         providers=providers,
         allow_vocals=allow_vocals,
-        min_duration_sec=min_duration_sec,
+        min_duration_sec=effective_min,
         max_duration_sec=max_duration_sec,
         shared_cache_dir=shared_cache_dir or None,
         source_mode=source_mode,
@@ -459,6 +473,7 @@ def audio_search(
     shared_cache_dir: str = "",
     source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
     approved_dir: str = "",
+    job_state_path: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid audio."""
     return audio_search_impl(
@@ -477,6 +492,7 @@ def audio_search(
         shared_cache_dir=shared_cache_dir,
         source_mode=source_mode,
         approved_dir=approved_dir,
+        job_state_path=job_state_path,
     )
 
 

@@ -86,7 +86,7 @@ def test_registry_has_all_packages_and_mcps() -> None:
         package["name"]: package["extras"]
         for package in registry["packages"]
     }
-    assert extras["vf-core"] == ["asr"]
+    assert extras["vf-core"] == ["asr", "vision"]
     assert extras["vf-cut"] == ["align"]
     assert extras["vf-captions"] == ["asr", "align"]
     assert extras["vf-broll"] == []
@@ -154,7 +154,8 @@ def test_sync_and_health_commands_cover_all_packages() -> None:
     ]
     assert len(sync_commands) == 7
     assert len(health_commands) == 7
-    assert sync_commands[0][-1] == "asr"
+    assert sync_commands[0][-1] == "vision"
+    assert "asr" in sync_commands[0]
     assert "align" in sync_commands[1]
     assert sync_commands[2][-1] == "align"
     assert "asr" in sync_commands[2]
@@ -421,7 +422,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-audio-mcp.exe",
         "taskkill /f /im vf-shorts-mcp.exe",
         "taskkill /f /im vf-motion-mcp.exe",
-        "vf-studio v2.12.0",
+        "vf-studio v2.12.1",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -441,15 +442,15 @@ def test_unified_bats_and_wrappers_contract() -> None:
     assert "pause" in prepared
     assert "--profile" in preparer
     assert "PROFILE" in preparer
-    assert "vf-studio v2.12.0" in preparer
+    assert "vf-studio v2.12.1" in preparer
 
     for package, version, root_bat, root_prepare in (
-        ("vf-core", "v1.10.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-core", "v1.10.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-cut", "v4.4.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-captions", "v1.11.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-broll", "v1.11.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-audio", "v1.11.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-shorts", "v1.8.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-broll", "v1.11.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-audio", "v1.11.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-shorts", "v1.8.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-motion", "v1.10.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
     ):
         install_wrapper = (
@@ -466,7 +467,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
-    assert "vf-studio v2.12.0" in preparer
+    assert "vf-studio v2.12.1" in preparer
 
 
 def test_register_recipes_preserve_custom_agents_and_commands(
@@ -914,6 +915,15 @@ def test_recipe_v290_pipeline_order_and_terms() -> None:
     assert (
         "locate_phrase" in recipe or "anchor_phrase" in recipe
     )
+    assert not (REPO_ROOT / "PLAN-vf-studio-v2.12.0.md").exists()
+    decupar = (
+        REPO_ROOT / "recipes" / "decupar.md"
+    ).read_text(encoding="utf-8")
+    assert 'align_scope="all_kept"' in decupar
+    channels_doc = (
+        REPO_ROOT / "docs" / "CHANNELS.md"
+    ).read_text(encoding="utf-8")
+    assert "local_broll_dir" in channels_doc
 
 
 def test_write_config_retries_permission_error(
