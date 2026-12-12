@@ -6,6 +6,7 @@ import html
 import json
 import os
 import re
+import threading
 import time
 import unicodedata
 from collections.abc import Sequence
@@ -18,7 +19,7 @@ import httpx
 from PIL import Image, UnidentifiedImageError
 from vf_core.env import load_workspace_env
 from vf_core.ffmpeg import CoreMediaError, probe_media
-from vf_core.workspace import SearchCache
+from vf_core.workspace import SearchCache, resolve_shared_cache_dir
 
 from .models import BrollCandidate
 
@@ -58,6 +59,51 @@ _OPENVERSE_LICENSES = ("cc0", "pdm", "by", "by-sa")
 _WIKIMEDIA_API = "https://commons.wikimedia.org/w/api.php"
 RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 RETRY_DELAYS = (0.4, 1.2)
+_RATE_LIMIT_THRESHOLD = 3
+_MAX_BATCH_WARNINGS = 25
+
+
+class _RateLimitBreaker:
+    """Per-batch circuit breaker: opens after 3 HTTP 429 per provider."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._counts: dict[str, int] = {}
+        self._open: set[str] = set()
+
+    def is_open(self, provider: str) -> bool:
+        with self._lock:
+            return provider in self._open
+
+    def record_rate_limit(self, provider: str) -> bool:
+        """Count one 429 failure; True only on the transition to open."""
+        with self._lock:
+            if provider in self._open:
+                return False
+            self._counts[provider] = self._counts.get(provider, 0) + 1
+            if self._counts[provider] >= _RATE_LIMIT_THRESHOLD:
+                self._open.add(provider)
+                return True
+            return False
+
+
+def _is_rate_limit_error(exc: BaseException) -> bool:
+    response = getattr(exc, "response", None)
+    return bool(
+        isinstance(exc, httpx.HTTPStatusError)
+        and response is not None
+        and response.status_code == 429
+    )
+
+
+def _cap_batch_warnings(warnings: Sequence[str]) -> list[str]:
+    """Deduplicate (order-preserving) and cap batch warnings at 25."""
+    unique = list(dict.fromkeys(warnings))
+    if len(unique) <= _MAX_BATCH_WARNINGS:
+        return unique
+    return unique[: _MAX_BATCH_WARNINGS - 1] + [
+        "warnings_truncated_count"
+    ]
 
 
 def providers_status() -> dict[str, Any]:
@@ -1162,6 +1208,7 @@ def _persist_catalog(
         if not candidate.local_path:
             continue
         catalog[candidate.candidate_id] = {
+            "candidate_id": candidate.candidate_id,
             "local_path": candidate.local_path,
             "kind": candidate.kind,
             "title": candidate.title,
@@ -1210,6 +1257,8 @@ def search_broll(
     use_cache: bool = True,
     client: httpx.Client | None = None,
     persist_catalog: bool = True,
+    shared_cache_dir: str | Path | None = None,
+    rate_limit_state: _RateLimitBreaker | None = None,
 ) -> tuple[list[BrollCandidate], list[str]]:
     """Cascade free providers, download valid media and return warnings."""
     load_workspace_env()
@@ -1229,7 +1278,10 @@ def search_broll(
     results: list[BrollCandidate] = []
     warnings: list[str] = []
     cache = (
-        SearchCache(output / "cache", ttl_sec=86400.0)
+        SearchCache(
+            resolve_shared_cache_dir(output, shared_cache_dir),
+            ttl_sec=86400.0,
+        )
         if use_cache
         else None
     )
@@ -1279,6 +1331,10 @@ def search_broll(
             if len(results) >= limit:
                 break
             if provider == "local" and not local_media_dir:
+                continue
+            if rate_limit_state is not None and rate_limit_state.is_open(
+                provider
+            ):
                 continue
             remaining = limit - len(results)
             fetch_limit = min(50, max(remaining * 6, 12))
@@ -1360,6 +1416,13 @@ def search_broll(
                 warnings.append(
                     f"{provider}: {type(exc).__name__}: {exc}"
                 )
+                if rate_limit_state is not None and _is_rate_limit_error(
+                    exc
+                ):
+                    if rate_limit_state.record_rate_limit(provider):
+                        warnings.append(
+                            f"{provider}_rate_limited_circuit_open"
+                        )
                 continue
             if current_kind == "video":
                 kept_videos: list[BrollCandidate] = []
@@ -1490,6 +1553,7 @@ def search_broll_batch(
     allow_ai_generated: bool = False,
     use_cache: bool = True,
     client: httpx.Client | None = None,
+    shared_cache_dir: str | Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Run N searches sharing one HTTP client and one catalog write.
 
@@ -1553,11 +1617,14 @@ def search_broll_batch(
                 use_cache=use_cache,
                 client=shared_client,
                 persist_catalog=False,
+                shared_cache_dir=shared_cache_dir,
+                rate_limit_state=breaker,
             )
         except ValueError as exc:
             return [], [str(exc)]
 
     results_by_key: dict[tuple[str, str, str, int], tuple[list[BrollCandidate], list[str]]] = {}
+    breaker = _RateLimitBreaker()
     client_ctx = (
         nullcontext(client)
         if client is not None
@@ -1597,4 +1664,4 @@ def search_broll_batch(
             }
         )
         all_warnings.extend(warnings)
-    return results_by_query, all_warnings
+    return results_by_query, _cap_batch_warnings(all_warnings)

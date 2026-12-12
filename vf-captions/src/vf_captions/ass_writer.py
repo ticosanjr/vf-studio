@@ -97,11 +97,14 @@ def _active_word_events(
             if index + 1 < len(chunk.words):
                 end = max(
                     start + 0.01,
-                    chunk.words[index + 1].start_sec,
+                    min(
+                        active.end_sec + 0.12,
+                        chunk.words[index + 1].start_sec,
+                    ),
                 )
             else:
                 raw_end = min(
-                    chunk.end_sec, active.end_sec + 0.14
+                    chunk.end_sec, active.end_sec + 0.12
                 )
                 end = max(start + 0.01, raw_end)
             if end <= start:
@@ -114,8 +117,12 @@ def _active_word_events(
                     if word is active:
                         color = chunk.preset.active_ass_color
                         scale = chunk.preset.active_scale_pct
-                        if animate and chunk.preset.animate_pop:
-                            pop = scale + 6
+                        if chunk.preset.border_style == 3:
+                            parts.append(
+                                f"{{\\c{color}&\\fscx100\\fscy100\\b1}}{text}"
+                            )
+                        elif animate and chunk.preset.animate_pop:
+                            pop = min(scale + 2, 108)
                             parts.append(
                                 f"{{\\c{color}&\\fscx100\\fscy100"
                                 f"\\t(0,70,\\fscx{pop}\\fscy{pop})"

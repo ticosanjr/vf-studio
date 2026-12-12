@@ -21,9 +21,15 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
    - `short_02/short_02.kdenlive` com `layout="split_screen"` usando um
      B-roll da etapa de vídeo longo em `bottom_media_path` (`.mp4` ou
      `.mkv`; `bottom_fit_mode="cover"`, metade inferior 100% preenchida);
-   - `short_03/short_03.kdenlive` com `layout="split_screen"` e
-     `bottom_fit_mode="blur_bg"` (fundo desfocado), ou `"full_face"` se
-     não houver mídia inferior adequada.
+   - `short_03/short_03.kdenlive` com `layout="screen_speaker_split"`
+     (cabeça/ombros na metade superior com crop seguro `tight_head` —
+     rosto inteiro, nunca cortado na borda — e a tela apresentada na
+     inferior: mesma fonte recortada longe da facecam de canto ou
+     `bottom_media_path`; `bottom_fit_mode="blur_bg"` compõe fundo
+     desfocado quando a mídia inferior não for 16:9).
+   Os três layouts (`full_face`, `split_screen`,
+   `screen_speaker_split`) usam `compute_safe_face_crop`: 100% da
+   caixa facial (`bw`/`bh`) dentro do crop, sem corte na borda.
    Confira `tracking_method`/`speaker_cx_median`/`warnings` de cada um
    (`face_tracking_fallback_centered` quando centrado; `speaker_x_hint`
    força `manual_hint`) e o diagnóstico `segment_tracking`

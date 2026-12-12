@@ -2300,6 +2300,28 @@ def _is_rhetorical_parallelism(
         prefix_len += 1
     if not 2 <= prefix_len <= 6:
         return False
+    # Enumeration/anaphora with a repeated marker phrase (e.g.
+    # "nao tem MP4, nao tem arquivo de audio" or "outra guarda
+    # xicara, outra guarda cha"): complements are disjoint lists,
+    # never a retake -- even when the marker tokens are contentful.
+    def _enum_content(tokens: Sequence[str]) -> set[str]:
+        return {
+            token
+            for token in tokens
+            if token not in _STOPWORDS and len(token) >= 2
+        }
+
+    enum_left = _enum_content(left_tokens[prefix_len:])
+    enum_right = _enum_content(right_tokens[prefix_len:])
+    _enum_markers = {"nao", "nunca", "sem", "outra", "outro", "nenhum", "nem"}
+    if (
+        prefix_len >= 2
+        and left_tokens[0] in _enum_markers
+        and enum_left
+        and enum_right
+        and enum_left.isdisjoint(enum_right)
+    ):
+        return True
     prefix = left_tokens[:prefix_len]
     if any(token not in _RHETORICAL_PREFIX_TOKENS for token in prefix):
         # Tolerate one shared auxiliary verb right after the valid
@@ -2376,11 +2398,16 @@ def _internal_restart_residuals(
             )
             if span is not None:
                 all_tokens = _clip_text_tokens(clip.text)
-                span_start, _span_end = span
-                if not _is_rhetorical_parallelism(
+                span_start, span_end = span
+                span_len = span_end - span_start
+                is_enumeration = _is_rhetorical_parallelism(
                     all_tokens[:span_start],
                     all_tokens[span_start:],
-                ):
+                ) or _is_rhetorical_parallelism(
+                    all_tokens[span_start:span_end],
+                    all_tokens[span_end : span_end + span_len],
+                )
+                if not is_enumeration:
                     candidates.append(span)
         if not candidates:
             continue
@@ -2564,6 +2591,23 @@ def _validate_suggested_action(
         else:
             validated["trim_start_at_word_index"] = resolved[0]
             validated["expected_start_word"] = resolved[1]
+    if validated.get("trim_end_before_word_index") == 0 and not isinstance(
+        validated.get("trim_end_before_word_index"), bool
+    ):
+        # Trimming before the first word keeps nothing: drop the clip.
+        validated.pop("trim_end_before_word_index", None)
+        validated.pop("expected_end_before_word", None)
+        validated.pop("trim_start_at_word_index", None)
+        validated.pop("expected_start_word", None)
+        validated.pop("excise_ranges", None)
+        validated.pop("clip_id", None)
+        drops = validated.get("drop_clip_ids")
+        drop_list = list(drops) if isinstance(drops, list) else []
+        if clip_id is not None and clip_id not in drop_list:
+            drop_list.append(clip_id)
+        if drop_list:
+            validated["drop_clip_ids"] = drop_list
+        return validated or None
     if "trim_end_before_word_index" in validated:
         resolved = resolve_trim(
             validated.get("trim_end_before_word_index")

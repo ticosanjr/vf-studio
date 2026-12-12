@@ -950,29 +950,27 @@ def clamp_chunks_to_edited_audio(
     sample_rate: int = 16000,
     *,
     tail_linger_sec: float = 0.14,
-) -> list[CaptionChunk]:
-    """Pull chunk-final words out of trailing silence (edited clock).
+) -> tuple[list[CaptionChunk], int]:
+    """Pull chunk words out of trailing silence (edited clock).
 
-    RMS 10 ms envelope over the edited audio: when the last word of
-    a chunk ends in >= 100 ms of continuous silence (at/below the
-    local floor + 8 dB), its end (and the chunk end) recedes to the
-    last active bin plus ``min(tail_linger_sec, 0.14)`` (minimum
-    word duration 0.08 s). Uniform audio (silence or steady tone)
-    has no contrast and leaves timings untouched.
+    Covers the last word of every chunk (linger-capped) and any
+    internal word longer than 0.75 s (receded to last active bin
+    + 0.10 s). Returns ``(chunks, clamped_chunk_count)``. Uniform
+    audio (silence or steady tone) leaves timings untouched.
     """
     result = list(chunks)
     if not result:
-        return result
+        return result, 0
     try:
         audio = np.asarray(audio_16k, dtype=np.float64).reshape(-1)
     except (TypeError, ValueError):
-        return result
+        return result, 0
     if audio.size == 0 or sample_rate <= 0:
-        return result
+        return result, 0
     bin_len = max(1, int(round(sample_rate * 0.010)))
     usable = (audio.size // bin_len) * bin_len
     if usable <= 0:
-        return result
+        return result, 0
     frames = audio[:usable].reshape(-1, bin_len)
     rms = np.sqrt(np.mean(frames * frames, axis=1))
     db = np.maximum(20.0 * np.log10(np.maximum(rms, 1e-9)), -120.0)
@@ -980,38 +978,54 @@ def clamp_chunks_to_edited_audio(
     threshold_db = floor_db + 8.0
     bin_sec = bin_len / float(sample_rate)
     linger = min(float(tail_linger_sec), 0.14)
+    clamped_chunks = 0
     for chunk in result:
         if not chunk.words:
             continue
-        word = chunk.words[-1]
-        if word.end_sec - word.start_sec <= 0.08:
-            continue
-        first_bin = max(
-            0, int(math.floor(word.start_sec / bin_sec))
-        )
-        end_bin = min(len(db), int(math.ceil(word.end_sec / bin_sec)))
-        if end_bin - first_bin < 1:
-            continue
-        tail_bins = 0
-        cursor = end_bin - 1
-        while cursor >= first_bin and db[cursor] <= threshold_db:
-            tail_bins += 1
-            cursor -= 1
-        if tail_bins < 10 or cursor < first_bin:
-            continue
-        last_active_end = (cursor + 1) * bin_sec
-        new_end = min(
-            word.end_sec,
-            max(word.start_sec + 0.08, last_active_end + linger),
-        )
-        if new_end >= word.end_sec:
-            continue
-        word.end_sec = round(new_end, 6)
-        chunk.end_sec = round(
-            max(word.start_sec + 0.08, min(chunk.end_sec, new_end)),
-            6,
-        )
-    return result
+        chunk_clamped = False
+        for index, word in enumerate(chunk.words):
+            is_last = index == len(chunk.words) - 1
+            duration = word.end_sec - word.start_sec
+            if duration <= 0.08:
+                continue
+            if not is_last and duration <= 0.75:
+                continue
+            first_bin = max(
+                0, int(math.floor(word.start_sec / bin_sec))
+            )
+            end_bin = min(
+                len(db), int(math.ceil(word.end_sec / bin_sec))
+            )
+            if end_bin - first_bin < 1:
+                continue
+            tail_bins = 0
+            cursor = end_bin - 1
+            while cursor >= first_bin and db[cursor] <= threshold_db:
+                tail_bins += 1
+                cursor -= 1
+            if tail_bins < 10 or cursor < first_bin:
+                continue
+            last_active_end = (cursor + 1) * bin_sec
+            release = linger if is_last else 0.10
+            new_end = min(
+                word.end_sec,
+                max(word.start_sec + 0.08, last_active_end + release),
+            )
+            if new_end >= word.end_sec:
+                continue
+            word.end_sec = round(new_end, 6)
+            chunk_clamped = True
+            if is_last:
+                chunk.end_sec = round(
+                    max(
+                        word.start_sec + 0.08,
+                        min(chunk.end_sec, new_end),
+                    ),
+                    6,
+                )
+        if chunk_clamped:
+            clamped_chunks += 1
+    return result, clamped_chunks
 
 def align_transcript_ranges(
     transcript: EditedTranscript,

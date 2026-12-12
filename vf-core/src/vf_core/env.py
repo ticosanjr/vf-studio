@@ -159,6 +159,11 @@ def upsert_env_key(env_path: Path, key: str, value: str) -> Path:
     return write_text_atomic(target, content)
 
 
+def user_env_path() -> Path:
+    """Persistent per-user .env that survives studio updates."""
+    return Path.home() / ".vf-studio" / ".env"
+
+
 def load_workspace_env(search_from: Path | None = None) -> list[str]:
     """Load the first ``.env`` found, filling only absent/empty values.
 
@@ -174,5 +179,19 @@ def load_workspace_env(search_from: Path | None = None) -> list[str]:
                 continue
             os.environ[key] = value
             loaded.append(key)
+        _fill_from_user_env(loaded)
         return loaded
-    return []
+    loaded = _fill_from_user_env([])
+    return loaded
+
+
+def _fill_from_user_env(loaded: list[str]) -> list[str]:
+    user_path = user_env_path()
+    if not user_path.is_file():
+        return loaded
+    for key, value in _parse_env_file(user_path).items():
+        if os.environ.get(key) or key in loaded:
+            continue
+        os.environ[key] = value
+        loaded.append(key)
+    return loaded

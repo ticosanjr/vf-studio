@@ -1050,3 +1050,72 @@ def test_apply_sfx_peak_alignment_trims_silence(
     assert asset.start_sec == pytest.approx(
         2.0 - asset.meta["peak_offset_sec"], abs=0.03
     )
+
+
+def test_apply_music_without_asset_id_by_local_path(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    job_path, _ass = _job(tmp_path, video, with_layers=True)
+    bed = _make_tone_wav(tmp_path / "bed_tone.wav", seconds=3.0, freq=220)
+    result = apply_audio_project(
+        output_dir=tmp_path / "noasset out",
+        job_state_path=job_path,
+        music=[{"local_path": str(bed), "title": "Sem asset id"}],
+        normalize_dialogue=False,
+    )
+    assert result.music_count == 1
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    music_assets = [a for a in manifest.assets if a.kind == "music"]
+    assert music_assets
+    # Derived from the local file stem (loop segments append _s1/_s2).
+    bases = {a.asset_id.rsplit("_s", 1)[0] for a in music_assets}
+    assert bases == {"bed_tone"}
+
+
+def test_apply_music_candidate_id_pure_without_asset_id(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    job_path, _ass = _job(tmp_path, video, with_layers=True)
+    bed = _make_tone_wav(tmp_path / "bed_cand.wav", seconds=3.0, freq=220)
+    output = tmp_path / "cand out"
+    output.mkdir(parents=True)
+    (output / "audio_catalog.json").write_text(
+        json.dumps(
+            {
+                "cand-99": {
+                    "candidate_id": "cand-99",
+                    "local_path": str(bed),
+                    "kind": "music",
+                    "provider": "local",
+                    "title": "Cama catalogada",
+                    "creator": "Studio",
+                    "license": "local_curated",
+                    "license_version": "",
+                    "license_safe": True,
+                    "attribution_required": False,
+                    "source_url": "",
+                    "download_url": "",
+                    "duration_sec": 3.0,
+                    "sample_rate": 48000,
+                    "channels": 1,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = apply_audio_project(
+        output_dir=output,
+        job_state_path=job_path,
+        music=[{"candidate_id": "cand-99"}],
+        normalize_dialogue=False,
+    )
+    assert result.music_count == 1
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    music_assets = [a for a in manifest.assets if a.kind == "music"]
+    assert music_assets
+    # Derived from candidate_id; local_path resolved via catalog.
+    bases = {a.asset_id.rsplit("_s", 1)[0] for a in music_assets}
+    assert bases == {"cand-99"}
+    assert music_assets[0].creator == "Studio"

@@ -1297,13 +1297,26 @@ def _plan_impl(
     verify_audio: bool = False,
     verify_model_factory: Callable[..., object] | None = None,
 ) -> dict[str, object]:
+    if update_mode == "merge" and confirm_verify_clip_ids:
+        # Merge mode unions confirmations: treat the non-add fields
+        # as additions instead of rejecting them (discard/trim/drop
+        # still require the add_* params in merge mode).
+        add_confirm_verify_clip_ids = [
+            *(add_confirm_verify_clip_ids or []),
+            *confirm_verify_clip_ids,
+        ]
+        confirm_verify_clip_ids = None
+    if update_mode == "merge" and confirm_keep_clip_ids:
+        add_confirm_keep_clip_ids = [
+            *(add_confirm_keep_clip_ids or []),
+            *confirm_keep_clip_ids,
+        ]
+        confirm_keep_clip_ids = None
     if update_mode == "merge" and any(
         [
             discard_clip_ids,
             trim_clips,
-            confirm_keep_clip_ids,
             confirm_drop_clip_ids,
-            confirm_verify_clip_ids,
         ]
     ):
         raise ValueError(
@@ -1471,6 +1484,7 @@ def _plan_impl(
         "aggressiveness": plan.aggressiveness,
         "stats": plan.stats.model_dump(),
         "repetition_gate_passed": plan.repetition_gate_passed,
+        "gate_evaluated": plan.aligner_error is None,
         "residual_repetitions": [
             item.model_dump(mode="json") for item in plan.residual_repetitions
         ],

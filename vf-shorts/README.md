@@ -1,4 +1,4 @@
-# vf-shorts v1.4.0
+# vf-shorts v1.5.0
 
 Projetos `.kdenlive` verticais 9:16 (Shorts) a partir do envelope do vídeo
 longo, em modo Kdenlive-first (`2b`, sem MP4 intermediário).
@@ -47,6 +47,14 @@ vf-shorts render ./shorts/short_01/short_01.kdenlive ./short_01.mp4 --mode previ
 - `split_screen`: apresentador recortado na metade superior; metade
   inferior com `bottom_media_path` (imagem cover-cropped ou vídeo) ou
   segunda instância do vídeo original.
+- `screen_speaker_split`: cabeça/ombros do apresentador na metade
+  superior (`tight_head`, rosto inteiro via `compute_safe_face_crop`) e
+  a tela apresentada na inferior — mesma fonte recortada longe da
+  facecam de canto (`in_corner`) ou `bottom_media_path` explícito.
+- Rosto nunca cortado na borda: `compute_safe_face_crop` garante 100%
+  da caixa facial (`bw`/`bh` do tracker) dentro do crop em todos os
+  layouts; `aligned_words.json` do `vf-cut` é propagado ao Short para
+  reuso CTC nas legendas.
 - Cada Short grava `<nome>_base_timeline.json`,
   `<nome>_edited_transcript.json`, `<nome>_job_state.json` e
   `<nome>.kdenlive` em `output_dir/<nome>/`.

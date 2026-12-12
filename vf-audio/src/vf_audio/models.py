@@ -63,7 +63,9 @@ class AudioCandidate(BaseModel):
 class MusicPlacement(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    asset_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    asset_id: str = Field(
+        default="", pattern=r"^[a-zA-Z0-9_-]{0,64}$"
+    )
     candidate_id: str = ""
     local_path: str = ""
     start_sec: float = Field(default=0.0, ge=0.0)

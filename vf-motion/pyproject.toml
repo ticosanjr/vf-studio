@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vf-motion"
-version = "1.6.0"
+version = "1.7.0"
 description = "Web Animation alpha graphics and Kdenlive motion for VF Studio"
 requires-python = ">=3.11"
 dependencies = [

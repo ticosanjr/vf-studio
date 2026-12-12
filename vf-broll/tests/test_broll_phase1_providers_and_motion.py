@@ -1828,3 +1828,281 @@ def test_suggest_slots_variable_pacing_varies() -> None:
             min_slot_duration_sec=6.0,
             max_slot_duration_sec=2.0,
         )
+
+
+def test_anchor_word_sanitization_and_sentence_floor() -> None:
+    from vf_core.contracts import (
+        EditedSentence,
+        EditedTranscript,
+        EditedWord,
+    )
+
+    from vf_broll.slot_selector import (
+        _is_valid_anchor_word,
+        _pick_anchor_word,
+        suggest_broll_slots,
+    )
+
+    assert not _is_valid_anchor_word(".5")
+    assert not _is_valid_anchor_word(".168")
+    assert not _is_valid_anchor_word("3,")
+    assert not _is_valid_anchor_word("42")
+    assert _is_valid_anchor_word("IA")
+    assert _is_valid_anchor_word("mercado")
+
+    def _sentence(sid: int, start: float, specs: list[tuple[str, float, float]]):
+        return EditedSentence(
+            id=sid,
+            edited_start_sec=start,
+            edited_end_sec=specs[-1][2],
+            source_start_sec=start,
+            source_end_sec=specs[-1][2],
+            text=" ".join(word for word, _s, _e in specs),
+            words=[
+                EditedWord(
+                    word=word,
+                    edited_start_sec=s,
+                    edited_end_sec=e,
+                    source_start_sec=s,
+                    source_end_sec=e,
+                )
+                for word, s, e in specs
+            ],
+        )
+
+    first = _sentence(
+        0,
+        10.0,
+        [
+            ("hoje", 10.0, 10.5),
+            (".5", 10.5, 10.8),
+            ("3,", 10.8, 11.1),
+            ("mercado", 11.1, 11.9),
+            ("subiu", 11.9, 12.4),
+        ],
+    )
+    picked = _pick_anchor_word(first)
+    assert picked is not None
+    assert picked.word == "mercado"
+
+    anchor_first = _sentence(
+        1,
+        30.0,
+        [
+            ("cidade", 30.0, 30.6),
+            ("grande", 30.6, 31.4),
+            ("agora", 31.4, 32.0),
+        ],
+    )
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=40.0,
+        sentences=[first, anchor_first],
+    )
+    slots = suggest_broll_slots(
+        transcript,
+        pair_video_and_image=False,
+        skip_initial_sec=0.0,
+        min_gap_sec=0.0,
+        variable_pacing=False,
+        slot_duration_sec=4.0,
+    )
+    by_anchor = {slot.anchor_word: slot for slot in slots}
+    assert by_anchor["mercado"].start_sec == pytest.approx(
+        11.1 - 0.15
+    )
+    # Anchor is the first word: start never precedes the sentence.
+    city_slot = by_anchor["cidade"]
+    assert city_slot.start_sec == pytest.approx(30.0)
+    assert city_slot.start_sec >= 30.0
+    banned = {"stock footage", "technology innovation", "abstract background"}
+    for slot in slots:
+        assert not (set(slot.suggested_queries) & banned)
+    assert "city" in " ".join(by_anchor["cidade"].suggested_queries)
+
+
+def _openverse_handler(calls: dict | None = None, title_infix: str = ""):
+    image_bytes = _png_bytes(800, 600)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if calls is not None:
+            calls["total"] = calls.get("total", 0) + 1
+            if "api.openverse.org" in url:
+                calls["api"] = calls.get("api", 0) + 1
+        if url.startswith("https://api.openverse.org/v1/images/"):
+            query = request.url.params.get("q", "")
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-cat-1",
+                            "title": f"{query} {title_infix}".strip(),
+                            "license": "cc0",
+                            "url": "https://cdn.test/cat.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/cat"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        }
+                    ]
+                },
+            )
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=image_bytes)
+        return httpx.Response(404)
+
+    return handler
+
+
+def test_catalog_entries_carry_candidate_id(tmp_path: Path) -> None:
+    candidates, _warnings = search_broll(
+        "gato",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(_openverse_handler()),
+    )
+    assert len(candidates) == 1
+    catalog = json.loads(
+        (tmp_path / "out" / "broll_catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    entry = catalog[candidates[0].candidate_id]
+    assert entry["candidate_id"] == candidates[0].candidate_id
+
+
+def test_search_batch_429_circuit_breaker_opens(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from vf_broll.providers import search_broll_batch
+
+    monkeypatch.setenv("PEXELS_API_KEY", "secret")
+    counts = {"pexels": 0}
+    lock = threading.Lock()
+    base_handler = _openverse_handler()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://api.pexels.com/"):
+            with lock:
+                counts["pexels"] += 1
+            return httpx.Response(429, json={"error": "rate limited"})
+        return base_handler(request)
+
+    queries = [f"tema{index} gato" for index in range(5)]
+    results, warnings = search_broll_batch(
+        queries,
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["pexels", "openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+    )
+    assert warnings.count("pexels_rate_limited_circuit_open") == 1
+    # Without a breaker every query would retry pexels (>= 15 calls);
+    # the breaker opens after 3 failed invocations (<= 12 raw calls).
+    assert counts["pexels"] <= 12
+    assert all(entry["items"] for entry in results)
+
+
+def test_search_batch_warnings_deduped_and_capped(tmp_path: Path) -> None:
+    from vf_broll.providers import search_broll_batch
+
+    image_bytes = _png_bytes(800, 600)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://api.openverse.org/v1/images/"):
+            query = request.url.params.get("q", "")
+            results = [
+                {
+                    "id": f"ov-{query}-ok",
+                    "title": f"{query} foto",
+                    "license": "cc0",
+                    "url": "https://cdn.test/ok.png",
+                    "foreign_landing_url": "https://openverse.test/ok",
+                    "width": 800,
+                    "height": 600,
+                }
+            ]
+            for index in range(6):
+                results.append(
+                    {
+                        "id": f"ov-{query}-noise-{index}",
+                        "title": "zzz unrelated thing",
+                        "license": "cc0",
+                        "url": f"https://cdn.test/noise{index}.png",
+                        "foreign_landing_url": (
+                            "https://openverse.test/noise"
+                        ),
+                        "width": 800,
+                        "height": 600,
+                    }
+                )
+            return httpx.Response(200, json={"results": results})
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=image_bytes)
+        return httpx.Response(404)
+
+    queries = [f"tema{index}" for index in range(5)]
+    _results, warnings = search_broll_batch(
+        queries,
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+    )
+    assert len(warnings) <= 25
+    assert len(set(warnings)) == len(warnings)
+    assert warnings[-1] == "warnings_truncated_count"
+
+
+def test_search_broll_shared_cache_dir_across_outputs(
+    tmp_path: Path,
+) -> None:
+    calls: dict = {}
+    transport = httpx.MockTransport(_openverse_handler(calls))
+    shared = tmp_path / "shared-cache"
+    first, _w1 = search_broll(
+        "gato",
+        tmp_path / "out1",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+        shared_cache_dir=str(shared),
+    )
+    assert len(first) == 1
+    assert (shared / "search_cache.json").is_file()
+    calls_after_first = calls.get("api", 0)
+    second, _w2 = search_broll(
+        "gato",
+        tmp_path / "out2",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+        shared_cache_dir=str(shared),
+    )
+    assert second[0].candidate_id == first[0].candidate_id
+    assert calls.get("api", 0) == calls_after_first

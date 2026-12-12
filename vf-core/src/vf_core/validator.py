@@ -278,6 +278,7 @@ def _collect_attributions(
                 continue
             entry = {
                 "asset_id": str(asset.get("asset_id") or ""),
+                "kind": str(asset.get("kind") or ""),
                 "stage": stage,
                 "path": str(asset.get("path") or ""),
                 "creator": str(asset.get("creator") or ""),
@@ -316,10 +317,20 @@ def _collect_attributions(
             generated_exempt = (
                 stage in {"captions", "motion"}
                 and entry["license"].strip().casefold() == "generated"
+            ) or (
+                entry["kind"].strip().casefold()
+                in {"captions", "subtitle", "subtitles"}
+                or entry["asset_id"] == "captions_ass"
+                or entry["provider"].strip().casefold()
+                in {"generated", "vf-captions", "vf-motion"}
+                or entry["license"].strip().casefold()
+                in {"generated", "local_curated"}
             )
             provider_exempt = entry["provider"].strip().casefold() in {
                 "local",
                 "generated",
+                "vf-captions",
+                "vf-motion",
             }
             unknown_license = entry["license"].strip().casefold() in {
                 "",
@@ -592,7 +603,11 @@ def validate_final_project(
                 _z_by_band["V2"] = True
             elif 15 <= _z <= 25:
                 _z_by_band["V3"] = True
-            elif _z >= 26:
+            if _z >= 30 and str(_asset.get("kind") or "") in {
+                "video",
+                "image",
+                "card",
+            }:
                 _z_by_band["V4"] = True
     if _z_by_band.get("V2"):
         video_track_roles["V2"] = "broll"

@@ -231,8 +231,10 @@ def test_repeated_prefix_with_number_correction_blocks() -> None:
     )
     assert echo is not None
     assert echo.suggested_action is not None
-    assert echo.suggested_action.get("clip_id") == 80
-    assert "expected_end_before_word" in echo.suggested_action
+    # v2.9: trim_end_before_word_index=0 (echo at the first word)
+    # converts to dropping the aborted left take entirely.
+    assert echo.suggested_action.get("drop_clip_ids") == [80]
+    assert "trim_end_before_word_index" not in echo.suggested_action
 
 
 def test_repeated_prefix_with_inserted_word_blocks() -> None:

@@ -1,4 +1,4 @@
-# vf-broll v1.7.0 — B-roll free Kdenlive-first
+# vf-broll v1.8.0 — B-roll free Kdenlive-first
 
 Você opera o `vf-broll` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -12,7 +12,7 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
 
 1. `broll_health`: confira FFmpeg/ffprobe, `melt_ok`, NVENC e provedores.
 2. `broll_suggest_slots`: slots do transcript com `spoken_context`,
-   `suggested_queries`, `anchor_word` (pré-roll `pre_roll_sec=0.75`),
+   `suggested_queries`, `anchor_word` (pré-roll `pre_roll_sec=0.15`),
    `covered_text` e pacing variável (`variable_pacing`, 2.5–5.5 s).
 3. `broll_search`: busque mídia free em cascata e baixe só o que for validado.
    - `PEXELS_API_KEY`/`PIXABAY_API_KEY`/`UNSPLASH_ACCESS_KEY`/
@@ -23,10 +23,9 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
      por título; downloads vão para `broll_pool/` (nada solto na raiz);
      imagem menor que o canvas gera `broll_image_upscaled`;
    - nunca invente mídia procedural; se nada for válido, retorne `warnings`.
-   - `broll_search_batch`: lote de queries com 1 cliente/catálogo (`limit=2` por slot).
+   - `broll_search_batch`: lote de queries com 1 cliente/catálogo (`limit=2` por slot), circuit-breaker 429 por provedor (3× abre) e warnings deduplicados (máx. 25); `shared_cache_dir` compartilha o cache de busca entre vídeos e `broll_health.capability_summary` avisa vídeo keyless degradado.
 4. `broll_apply`: envie os `items` aprovados por `local_path` ou
-   `candidate_id` puro (só `candidate_id`+`start_sec`+`end_sec`; créditos
-   vêm do catálogo `broll_catalog.json`), com `start_sec`,
+   `candidate_id` puro (só `candidate_id`+`start_sec`+`end_sec`; créditos do catálogo `broll_catalog.json`), janelas aprovadas sem sobreposição em V2 (apara/empurra/descarta), com `start_sec`,
    `end_sec`, `kind`, `motion` (10 movimentos: `zoom_in`, `zoom_out`,
    `pan_left`, `pan_right`, `tilt_up`, `tilt_down`, `diagonal_kb`,
    `slide_in_right`, `slide_in_bottom` ou `static`) e fades **dentro

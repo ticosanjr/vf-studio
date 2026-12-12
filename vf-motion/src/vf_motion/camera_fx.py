@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -15,18 +16,18 @@ PUNCH_IN_INTENSITY = 1.14
 ZOOM_IN_END_SCALE = 1.12
 DRIFT_PAN_SCALE = 1.06
 
-_TURN_TERMS = {
-    "mas",
+_PIVOT_PHRASES = (
+    "mas na verdade",
+    "o problema",
+    "so que",
+    "a verdade",
+    "o segredo",
     "porem",
-    "contudo",
-    "entretanto",
-    "segredo",
-    "erro",
+    "na pratica",
     "cuidado",
-    "resultado",
-    "however",
-    "but",
-}
+    "atencao",
+    "olha isso",
+)
 _CLOSING_MARKERS = (
     "portanto",
     "conclusao",
@@ -36,6 +37,12 @@ _CLOSING_MARKERS = (
     "para concluir",
     "finalmente",
 )
+_METRIC_UNIT_RE = re.compile(
+    r"\d+(?:[.,]\d+)?\s*(?:%|(?:x|mil|milhoes|bilhoes|vezes|"
+    r"dolares|reais|horas|minutos|segundos|dias)\b)"
+)
+_MIN_SEMANTIC_SCORE = 2.5
+
 
 
 def _rect_keyframe(
@@ -248,46 +255,30 @@ def _sentence_text(sentence: EditedSentence) -> str:
     )
 
 
-def _broll_windows(
-    broll_manifest: StageManifest | None,
+def _manifest_windows(
+    manifest: StageManifest | None,
 ) -> list[tuple[float, float]]:
-    if broll_manifest is None:
+    if manifest is None:
         return []
     windows: list[tuple[float, float]] = []
-    for asset in broll_manifest.assets:
+    for asset in manifest.assets:
         if not asset.approved:
             continue
         windows.append((float(asset.start_sec), float(asset.end_sec)))
     return windows
 
 
-def _intersects_broll(
+def _intersects_windows(
     start: float,
     end: float,
     windows: Sequence[tuple[float, float]],
 ) -> bool:
-    return any(start < win_end and end > win_start for win_start, win_end in windows)
+    return any(
+        start < win_end and end > win_start
+        for win_start, win_end in windows
+    )
 
 
-def _continuous_runs(
-    sentences: list[EditedSentence],
-) -> list[tuple[float, float]]:
-    runs: list[tuple[float, float]] = []
-    run_start: float | None = None
-    run_end = 0.0
-    previous_end: float | None = None
-    for sentence in sentences:
-        start = float(sentence.edited_start_sec)
-        end = float(sentence.edited_end_sec)
-        if previous_end is None or start - previous_end > 1.5:
-            if run_start is not None:
-                runs.append((run_start, run_end))
-            run_start = start
-        run_end = max(run_end, end)
-        previous_end = end
-    if run_start is not None:
-        runs.append((run_start, run_end))
-    return runs
 
 
 def _snap_to_v1_boundaries(
@@ -343,19 +334,40 @@ def _snap_to_v1_boundaries(
             )
     return snapped
 
+def _word_count(folded: str) -> int:
+    return sum(
+        1
+        for token in folded.split()
+        if token.strip(".,;:!?()[]{}'\"")
+    )
+
+
 def suggest_camera_fx(
     transcript: EditedTranscript,
     *,
     broll_manifest: StageManifest | None = None,
+    motion_manifest: StageManifest | None = None,
     base_timeline: Any = None,
-    max_effects: int = 12,
-    min_gap_sec: float = 18.0,
+    max_effects: int | None = None,
+    min_gap_sec: float = 35.0,
 ) -> list[CameraFxSuggestion]:
-    """Suggest V1 camera effects from spoken content, avoiding B-roll."""
-    if max_effects <= 0:
-        return []
+    """Suggest V1 camera effects only on real semantic emphasis.
+
+    Triggers (score >= 2.5): hook opening (< 15 s, snap_zoom_in
+    3.5), explicit contrast pivot (jump_punch_in 3.2), metric with
+    a real unit (jump_punch_in 3.0), direct question with >= 4 words
+    (punch_in 2.8) and final closing/CTA (zoom_out 3.0). Generic
+    speech and isolated numbers never trigger. Windows covered by
+    approved B-roll (V2) or motion graphics (V3) are avoided.
+    """
     duration = float(transcript.edited_duration_sec)
     if duration <= 0:
+        return []
+    if max_effects is None:
+        quota = max(3, min(10, int(duration // 75)))
+    else:
+        quota = int(max_effects)
+    if quota <= 0:
         return []
     sentences = sorted(
         transcript.sentences,
@@ -363,15 +375,19 @@ def suggest_camera_fx(
     )
     if not sentences:
         return []
-    broll_windows = _broll_windows(broll_manifest)
+    blocked_windows = _manifest_windows(broll_manifest) + _manifest_windows(
+        motion_manifest
+    )
 
     def usable(start: float, end: float) -> bool:
         end = min(end, duration)
         if end - start < 0.5:
             return False
-        return not _intersects_broll(start, end, broll_windows)
+        return not _intersects_windows(start, end, blocked_windows)
 
-    candidates: list[tuple[float, float, CameraFxKind, str, float, list[str]]] = []
+    candidates: list[
+        tuple[float, float, CameraFxKind, str, float, list[str], str, str]
+    ] = []
 
     def consider(
         start: float,
@@ -380,72 +396,88 @@ def suggest_camera_fx(
         reason: str,
         score: float,
         signals: list[str],
+        spoken_text: str,
+        trigger_reason: str,
     ) -> None:
         candidates.append(
-            (float(start), float(end), effect, reason, score, signals)
+            (
+                float(start),
+                float(end),
+                effect,
+                reason,
+                score,
+                signals,
+                spoken_text,
+                trigger_reason,
+            )
         )
 
     last_index = len(sentences) - 1
     for index, sentence in enumerate(sentences):
         text = _sentence_text(sentence)
         folded = _fold(text)
-        tokens = {
-            token.strip(".,;:!?()[]{}\"'")
-            for token in folded.split()
-        }
         start = float(sentence.edited_start_sec)
         end = float(sentence.edited_end_sec)
+        pivot = next(
+            (
+                phrase
+                for phrase in _PIVOT_PHRASES
+                if re.search(r"\b" + re.escape(phrase) + r"\b", folded)
+            ),
+            None,
+        )
+        if pivot is not None:
+            consider(
+                start, end, "jump_punch_in", "pivot", 3.2,
+                ["pivot"], text, f"semantic_pivot:{pivot}",
+            )
+            continue
+        if _METRIC_UNIT_RE.search(folded):
+            consider(
+                start, end, "jump_punch_in", "metric", 3.0,
+                ["metric"], text, "metric_with_unit",
+            )
+            continue
+        if "?" in text and _word_count(folded) >= 4:
+            consider(
+                start, end, "punch_in", "question", 2.8,
+                ["question"], text, "direct_question",
+            )
+            continue
         is_closing = index == last_index or any(
             marker in folded for marker in _CLOSING_MARKERS
         )
-        is_turn = bool(tokens & _TURN_TERMS)
-        is_question = "?" in text
-        is_metric = any(character.isdigit() for character in text)
-        is_hook = start < 30.0
-        if is_closing and not is_turn:
-            consider(start, end, "zoom_out", "closing", 3.0, ["closing"])
-        elif is_turn:
+        if is_closing:
             consider(
-                start,
-                end,
-                "snap_zoom_out",
-                "editorial_turn",
-                4.0,
-                ["turn"],
+                start, end, "zoom_out", "closing", 3.0,
+                ["closing"], text, "closing_cta",
             )
-        elif is_question:
-            consider(
-                start, end, "jump_punch_in", "question", 5.0, ["question"]
-            )
-        elif is_metric:
-            consider(
-                start, end, "jump_punch_in", "metric", 5.0, ["metric"]
-            )
-        elif is_hook:
-            consider(
-                start, end, "snap_zoom_in", "hook", 5.0, ["hook"]
-            )
-
-    for run_start, run_end in _continuous_runs(sentences):
-        if run_end - run_start <= 20.0:
             continue
-        consider(
-            run_start,
-            min(run_end, run_start + 40.0),
-            "micro_drift",
-            "continuous_speech",
-            2.0,
-            ["continuous"],
-        )
+        if start < 15.0:
+            consider(
+                start, end, "snap_zoom_in", "hook", 3.5,
+                ["hook"], text, "hook_opening",
+            )
 
     # Chronological greedy pass: earlier (then higher-score) candidates
-    # win; min_gap and B-roll coverage prune the rest.
+    # win; min_gap and V2/V3 coverage prune the rest.
     candidates.sort(key=lambda item: (item[0], -item[4]))
     suggestions: list[CameraFxSuggestion] = []
     last_start: float | None = None
-    for start, end, effect, reason, score, signals in candidates:
-        if len(suggestions) >= max_effects:
+    for (
+        start,
+        end,
+        effect,
+        reason,
+        score,
+        signals,
+        spoken_text,
+        trigger_reason,
+    ) in candidates:
+        if len(suggestions) >= quota:
             break
+        if score < _MIN_SEMANTIC_SCORE:
+            continue
         end = min(end, duration)
         if not usable(start, end):
             continue
@@ -459,12 +491,14 @@ def suggest_camera_fx(
                 reason=reason,
                 score=score,
                 signals=signals,
+                spoken_text=spoken_text,
+                trigger_reason=trigger_reason,
             )
         )
         last_start = float(start)
 
     suggestions.sort(key=lambda item: item.start_sec)
-    selected = suggestions[:max_effects]
+    selected = suggestions[:quota]
     if base_timeline is not None:
         selected = _snap_to_v1_boundaries(selected, base_timeline)
     return selected

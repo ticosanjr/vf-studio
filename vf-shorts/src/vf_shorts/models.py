@@ -11,7 +11,11 @@ from pydantic import (
     model_validator,
 )
 
-ShortLayout = Literal["full_face", "split_screen"]
+ShortLayout = Literal[
+    "full_face",
+    "split_screen",
+    "screen_speaker_split",
+]
 
 
 class ShortHookCandidate(BaseModel):
@@ -38,6 +42,9 @@ class FaceTrackPoint(BaseModel):
     time_sec: float = Field(ge=0.0)
     cx: float = Field(ge=0.0, le=1.0)
     cy: float = Field(ge=0.0, le=1.0)
+    bw: float = Field(default=0.0, ge=0.0, le=1.0)
+    bh: float = Field(default=0.0, ge=0.0, le=1.0)
+    in_corner: bool = False
     detected: bool = True
 
 

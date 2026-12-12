@@ -43,6 +43,7 @@ class TaskProgress:
         self.filename = filename
         self._started = time.monotonic()
         self._lock = threading.Lock()
+        self._last_write_error = ""
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
     def _write(self, current: int, message: str) -> None:
@@ -82,7 +83,14 @@ class TaskProgress:
             if stage_target != targets[0]:
                 targets.append(stage_target)
         for target in targets:
-            write_text_atomic(target, payload_text)
+            try:
+                write_text_atomic(target, payload_text)
+            except PermissionError as exc:
+                # Heartbeat is best-effort: a transiently locked file
+                # (antivirus/indexer) must not abort long renders.
+                self._last_write_error = str(exc)
+                continue
+            self._last_write_error = ""
 
     def update(self, current: int, message: str = "") -> None:
         self._write(current, message)

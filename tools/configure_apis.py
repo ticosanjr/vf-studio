@@ -24,6 +24,7 @@ from vf_core.env import (
     mask_secret,
     resolve_workspace_env_path,
     upsert_env_key,
+    user_env_path,
 )
 
 HttpGetFn = Callable[..., Any]
@@ -156,8 +157,13 @@ def _normalise_key(value: str) -> str:
     return text
 
 
-def _configured_values(env_path: Path) -> dict[str, str]:
+def _configured_values(
+    env_path: Path,
+    fallback_path: Path | None = None,
+) -> dict[str, str]:
     values: dict[str, str] = {}
+    if fallback_path is not None and fallback_path.is_file():
+        values.update(_parse_env_file(fallback_path))
     if env_path.is_file():
         values.update(_parse_env_file(env_path))
     for spec in API_SPECS:
@@ -272,10 +278,11 @@ def _verdict(provider: str, status_code: int) -> dict[str, Any]:
 
 def _print_status_table(
     env_path: Path,
+    fallback_path: Path | None = None,
     *,
     print_fn: Callable[[str], Any] = print,
 ) -> dict[str, str]:
-    values = _configured_values(env_path)
+    values = _configured_values(env_path, fallback_path)
     print_fn(f"Arquivo .env: {env_path}")
     for spec in API_SPECS:
         print_fn(
@@ -285,6 +292,16 @@ def _print_status_table(
     return values
 
 
+def _upsert_both(
+    env_path: Path,
+    mirror_path: Path | None,
+    key: str,
+    value: str,
+) -> None:
+    upsert_env_key(env_path, key, value)
+    if mirror_path is not None and mirror_path != env_path:
+        upsert_env_key(mirror_path, key, value)
+
 def interactive_menu(
     env_path: Path,
     *,
@@ -292,11 +309,12 @@ def interactive_menu(
     print_fn: Callable[[str], Any] = print,
     open_fn: Callable[[str], Any] | None = None,
     http_get_fn: HttpGetFn | None = None,
+    mirror_path: Path | None = None,
 ) -> int:
     """Numbered interactive menu; returns 0 on exit."""
     opener = open_fn or webbrowser.open
     while True:
-        values = _configured_values(env_path)
+        values = _configured_values(env_path, mirror_path)
         print_fn("")
         print_fn("VF Studio — Configurar chaves de API")
         print_fn(f".env: {env_path}")
@@ -380,10 +398,10 @@ def interactive_menu(
             print_fn("Valor mantido.")
             continue
         if normalised.casefold() == "limpar":
-            upsert_env_key(env_path, str(spec["env_key"]), "")
+            _upsert_both(env_path, mirror_path, str(spec["env_key"]), "")
             print_fn(f"{spec['env_key']} removida.")
             continue
-        upsert_env_key(env_path, str(spec["env_key"]), normalised)
+        _upsert_both(env_path, mirror_path, str(spec["env_key"]), normalised)
         print_fn(
             f"{spec['env_key']} salva: {mask_secret(normalised)}"
         )
@@ -453,11 +471,16 @@ def main(
     )
     args = parser.parse_args(argv)
     load_workspace_env()
-    env_path = (
-        Path(args.env_file).expanduser()
-        if args.env_file
-        else resolve_workspace_env_path()
-    )
+    mirror_path: Path | None = None
+    fallback_path: Path | None = None
+    if args.env_file:
+        env_path = Path(args.env_file).expanduser()
+    else:
+        env_path = user_env_path()
+        local_env = resolve_workspace_env_path()
+        if local_env.is_file() and local_env != env_path:
+            mirror_path = local_env
+            fallback_path = local_env
 
     if args.set_value:
         key, separator, value = str(args.set_value).partition("=")
@@ -469,7 +492,7 @@ def main(
             )
             return 1
         normalised = _normalise_key(value)
-        upsert_env_key(env_path, key.strip(), normalised)
+        _upsert_both(env_path, mirror_path, key.strip(), normalised)
         print(
             f"{key.strip()} salva em {env_path}: "
             f"{mask_secret(normalised)}"
@@ -481,7 +504,7 @@ def main(
         if spec is None:
             print("Erro: chave não suportada para --unset.")
             return 1
-        upsert_env_key(env_path, str(spec["env_key"]), "")
+        _upsert_both(env_path, mirror_path, str(spec["env_key"]), "")
         print(f"{spec['env_key']} removida de {env_path}.")
         return 0
 
@@ -506,7 +529,7 @@ def main(
                 print(f"Erro: provedor desconhecido: {args.test}")
                 return 1
             explicit = True
-        values = _configured_values(env_path)
+        values = _configured_values(env_path, mirror_path)
         tested_ok = True
         tested_any = False
         for spec in selected:
@@ -532,10 +555,12 @@ def main(
         return 0 if tested_ok and tested_any else 1
 
     if args.status:
-        _print_status_table(env_path)
+        _print_status_table(env_path, fallback_path)
         return 0
 
-    return interactive_menu(env_path, http_get_fn=http_get_fn)
+    return interactive_menu(
+        env_path, http_get_fn=http_get_fn, mirror_path=mirror_path
+    )
 
 
 if __name__ == "__main__":

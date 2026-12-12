@@ -35,6 +35,7 @@ from vf_motion.camera_fx import (
 )
 from vf_motion.models import (
     MotionGraphicSpec,
+    MotionPlacement,
     MotionTemplateKind,
     Perspective25DSpec,
     TextBehindSpec,
@@ -48,7 +49,11 @@ from vf_motion.subject_matte import (
     matte_health_check,
     render_foreground_alpha_webm,
 )
-from vf_motion.templates import list_templates, render_template
+from vf_motion.templates import (
+    compute_min_readable_duration,
+    list_templates,
+    render_template,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 _ALLOWED_THIRD_PARTY = {
@@ -700,30 +705,37 @@ def test_suggest_camera_fx_rules_and_broll_avoidance() -> None:
     transcript = _fx_transcript(
         [
             (0.0, "gancho inicial forte aqui"),
-            (20.0, "mas o segredo revela um erro"),
-            (45.0, "sao 42 itens finais agora"),
-            (75.0, "pergunta importante para voce?"),
-            (110.0, "em resumo e isso tudo"),
-            (140.0, "fechamento final obrigado"),
+            (40.0, "mas na verdade o segredo e outro"),
+            (80.0, "sao 42% de aumento real agora"),
+            (120.0, "pergunta importante para voce?"),
+            (160.0, "em resumo e isso tudo agora"),
+            (200.0, "fechamento final obrigado a todos"),
         ],
-        duration=150.0,
+        duration=210.0,
     )
     broll = _broll_manifest(
         [
-            (75.0, 79.0, True),
-            (20.0, 24.0, False),
+            (120.0, 124.0, True),
+            (40.0, 44.0, False),
         ]
     )
 
-    suggestions = suggest_camera_fx(transcript, broll_manifest=broll)
+    suggestions = suggest_camera_fx(
+        transcript, broll_manifest=broll, max_effects=10
+    )
 
     by_start = {round(item.start_sec): item.effect for item in suggestions}
     assert by_start[0] == "snap_zoom_in"
-    assert by_start[20] == "snap_zoom_out"
-    assert by_start[45] == "jump_punch_in"
-    assert 75 not in by_start
-    assert by_start[110] == "zoom_out"
-    assert by_start[140] == "zoom_out"
+    assert by_start[40] == "jump_punch_in"
+    assert by_start[80] == "jump_punch_in"
+    assert 120 not in by_start
+    assert by_start[160] == "zoom_out"
+    assert by_start[200] == "zoom_out"
+    assert all(item.score >= 2.5 for item in suggestions)
+    pivot = next(item for item in suggestions if item.start_sec == 40.0)
+    assert pivot.spoken_text == "mas na verdade o segredo e outro"
+    assert pivot.trigger_reason.startswith("semantic_pivot")
+
 
 
 def test_suggest_camera_fx_all_broll_covered_returns_empty() -> None:
@@ -740,20 +752,151 @@ def test_suggest_camera_fx_all_broll_covered_returns_empty() -> None:
     assert suggest_camera_fx(transcript, broll_manifest=broll) == []
 
 
-def test_suggest_camera_fx_drift_pan_on_continuous_speech() -> None:
+def test_suggest_camera_fx_ignores_generic_continuous_speech() -> None:
     specs = [
         (100.0 + index * 4.0, "linha calma continua sempre")
         for index in range(11)
     ]
-    transcript = _fx_transcript(specs, duration=150.0)
+    specs.append((200.0, "em resumo final agora"))
+    transcript = _fx_transcript(specs, duration=210.0)
 
     suggestions = suggest_camera_fx(transcript)
 
     effects = [item.effect for item in suggestions]
-    assert "micro_drift" in effects
-    drift = next(item for item in suggestions if item.effect == "micro_drift")
-    assert drift.start_sec == pytest.approx(100.0)
-    assert drift.end_sec > drift.start_sec + 25.0
+    assert "micro_drift" not in effects
+    assert [item.effect for item in suggestions] == ["zoom_out"]
+    assert suggestions[0].start_sec == pytest.approx(200.0)
+
+
+def test_suggest_camera_fx_ignores_isolated_number_without_unit() -> None:
+    transcript = _fx_transcript(
+        [
+            (20.0, "sao 42 itens finais agora"),
+            (60.0, "em resumo final agora"),
+        ],
+        duration=70.0,
+    )
+
+    suggestions = suggest_camera_fx(transcript)
+
+    assert [item.start_sec for item in suggestions] == [60.0]
+    assert suggestions[0].effect == "zoom_out"
+
+
+def test_suggest_camera_fx_avoids_motion_manifest_windows() -> None:
+    transcript = _fx_transcript(
+        [
+            (0.0, "gancho inicial forte aqui"),
+            (40.0, "mas na verdade o segredo e outro"),
+            (120.0, "em resumo final agora"),
+        ],
+        duration=130.0,
+    )
+    motion = _broll_manifest([(40.0, 44.0, True)]).model_copy(
+        update={"stage": "motion"}
+    )
+
+    suggestions = suggest_camera_fx(transcript, motion_manifest=motion)
+
+    starts = {round(item.start_sec) for item in suggestions}
+    assert starts == {0, 120}
+
+
+def test_compute_min_readable_duration_floors_and_cap() -> None:
+    rows = [
+        {"criterion": "Tempo", "left": "2h", "right": "20min"},
+        {"criterion": "Custo", "left": "alto", "right": "baixo"},
+        {"criterion": "Risco", "left": "maior", "right": "menor"},
+        {"criterion": "Escala", "left": "local", "right": "global"},
+    ]
+    table = compute_min_readable_duration(
+        "comparison_table",
+        {
+            "title": "Antes x depois",
+            "left_header": "Antes",
+            "right_header": "Depois",
+            "rows": rows,
+        },
+    )
+    assert table >= 7.5
+    assert (
+        compute_min_readable_duration(
+            "kpi_counter", {"value_to": 42, "label": "receita"}
+        )
+        == 4.5
+    )
+    assert (
+        compute_min_readable_duration(
+            "timeline_steps",
+            {
+                "heading": "Roteiro",
+                "steps": [
+                    {"title": "Um", "subtitle": "dois"},
+                    {"title": "Tres", "subtitle": "quatro"},
+                ],
+            },
+        )
+        >= 7.5
+    )
+    many_words = " ".join(["palavra"] * 40)
+    assert (
+        compute_min_readable_duration(
+            "kinetic_title", {"title": many_words}
+        )
+        == 12.0
+    )
+
+
+def test_no_template_font_below_readable_floor() -> None:
+    import re as _re
+
+    all_params = {**_VALID_PARAMS, **_NEW_TEMPLATE_PARAMS}
+    assert len(all_params) == 12
+    for name, params in all_params.items():
+        html_content = render_template(
+            name,  # type: ignore[arg-type]
+            params,
+            width=1920,
+            height=1080,
+            duration_sec=2.0,
+        )
+        css_sizes = [
+            int(value)
+            for value in _re.findall(r"font-size:\s*(\d+)px", html_content)
+        ]
+        svg_sizes = [
+            int(value)
+            for value in _re.findall(r'font-size="(\d+)"', html_content)
+        ]
+        assert css_sizes, name
+        assert min(css_sizes) >= 26, (name, css_sizes)
+        assert all(value >= 26 for value in svg_sizes), (name, svg_sizes)
+        assert "max-width: 1580px" in html_content or name in {
+            "kinetic_title",
+            "quote_card",
+            "lower_third",
+        }
+
+
+def test_motion_placement_prerendered_webm_without_template() -> None:
+    placement = MotionPlacement(
+        kind="graphic",
+        start_sec=1.0,
+        end_sec=3.0,
+        local_path="/tmp/g01.webm",
+    )
+    assert placement.asset_id == ""
+    assert placement.template is None
+    assert placement.anchor_text == ""
+    assert placement.enforce_reading_time is True
+    assert placement.allow_broll_overlap is False
+    with pytest.raises(ValidationError, match="missing_motion_template"):
+        MotionPlacement(
+            kind="graphic",
+            start_sec=1.0,
+            end_sec=3.0,
+        )
+
 
 
 def test_matte_preflight_not_cached_fails_fast(

@@ -381,7 +381,8 @@ def test_suggest_broll_slots_contract() -> None:
         max_slots=1,
         min_gap_sec=0.0,
     )
-    assert len(filler[0].suggested_queries) == 2
+    assert len(filler[0].suggested_queries) == 1
+    assert "stock footage" not in filler[0].suggested_queries[0]
 
 
 def test_apply_broll_validation_errors(tmp_path: Path) -> None:
@@ -491,23 +492,93 @@ def test_approved_false_and_overlap_tracks(tmp_path: Path) -> None:
             },
         ],
     )
-    assert result.placement_count == 3
-    assert result.approved_count == 2
+    # Approved V2 windows never overlap: the second clip cannot keep
+    # >= 1.5 s after being pushed past the first, so it is dropped.
+    # The unapproved review-only placement is untouched.
+    assert result.placement_count == 2
+    assert result.approved_count == 1
+    assert "broll_overlap_dropped" in result.warnings
     report = validate_kdenlive_file(Path(result.kdenlive_path))
     assert report["ok"] is True
-    assert report["video_tracks"] >= 3
     review = Path(result.review_html_path).read_text(encoding="utf-8")
     assert "rejeitado" in review
     manifest = read_json_model(
         Path(result.manifest_path),
         StageManifest,
     )
-    assert len(manifest.assets) == 3
+    assert len(manifest.assets) == 2
     assert [asset.approved for asset in manifest.assets] == [
         False,
         True,
-        True,
     ]
+    approved = [a for a in manifest.assets if a.approved]
+    for previous, following in zip(approved, approved[1:], strict=False):
+        assert following.start_sec >= previous.end_sec
+
+
+def test_apply_resolves_v2_overlap_trim_and_push(tmp_path: Path) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4",
+        seconds=8.0,
+        color="blue",
+    )
+    job_path = _job_fixture(
+        tmp_path,
+        video,
+        duration_sec=8.0,
+        cuts=1,
+    )
+    first = _make_small_png(tmp_path / "first.png", (0, 255, 0))
+    second = _make_small_png(tmp_path / "second.png", (0, 0, 255))
+    third = _make_small_png(tmp_path / "third.png", (255, 255, 0))
+    result = apply_broll_project(
+        output_dir=tmp_path / "overlap out",
+        job_state_path=job_path,
+        placements=[
+            {
+                "asset_id": "ov_first",
+                "local_path": str(first),
+                "kind": "image",
+                "start_sec": 0.5,
+                "end_sec": 3.5,
+            },
+            {
+                "asset_id": "ov_second",
+                "local_path": str(second),
+                "kind": "image",
+                "start_sec": 3.0,
+                "end_sec": 6.0,
+            },
+            {
+                "asset_id": "ov_third",
+                "local_path": str(third),
+                "kind": "image",
+                "start_sec": 5.8,
+                "end_sec": 7.8,
+            },
+        ],
+    )
+    manifest = read_json_model(
+        Path(result.manifest_path),
+        StageManifest,
+    )
+    main = [
+        asset
+        for asset in manifest.assets
+        if not asset.asset_id.endswith("_bg")
+    ]
+    by_id = {asset.asset_id: asset for asset in main}
+    # Trim branch: first end trimmed to 3.0 - 0.10 keeping >= 1.8 s.
+    assert by_id["ov_first"].end_sec == pytest.approx(2.9)
+    assert by_id["ov_second"].start_sec == pytest.approx(3.0)
+    # Push branch: third trimmed would keep < 1.8 s on the second, so
+    # it is pushed to second.end + 0.10 instead (keeps >= 1.5 s) --
+    # unless trimming wins; either way windows must not overlap.
+    ordered = sorted(main, key=lambda asset: asset.start_sec)
+    for previous, following in zip(ordered, ordered[1:], strict=False):
+        assert following.start_sec >= previous.end_sec
+        assert following.start_sec - previous.end_sec >= 0.10 - 1e-9
+
 
 
 @pytest.mark.integration
@@ -1634,7 +1705,8 @@ def test_slot_anchor_word_preroll_and_covered() -> None:
     slot = slots[0]
     assert slot.anchor_word == "xadrez"
     assert slot.anchor_word_sec == pytest.approx(10.0)
-    assert slot.start_sec == pytest.approx(9.25)
+    # Default pre-roll is now 0.15 s (was 0.75 s): 10.0 - 0.15.
+    assert slot.start_sec == pytest.approx(9.85)
     assert slot.end_sec >= 11.5
     assert slot.covered_text == "xadrez com meu irmao"
 

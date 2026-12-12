@@ -46,7 +46,11 @@ def main(argv: list[str] | None = None) -> int:
     create_parser.add_argument("--transcript", default="")
     create_parser.add_argument(
         "--layout",
-        choices=("full_face", "split_screen"),
+        choices=(
+            "full_face",
+            "split_screen",
+            "screen_speaker_split",
+        ),
         default="full_face",
     )
     create_parser.add_argument("--bottom-media", default="")

@@ -658,10 +658,59 @@ def _find_unpunctuated_repeat_span(
     return _fuzzy_unpunctuated_repeat_span(tokens)
 
 
+def _is_enumeration_pair(
+    left_tokens: Sequence[str],
+    right_tokens: Sequence[str],
+) -> bool:
+    """Repeated-marker list items with disjoint contents.
+
+    Enumeration pairs such as "nao tem MP4, nao tem arquivo de
+    audio" or "outra guarda xicara, outra guarda cha" share a
+    2-4 token marker but list different things; they are rhetoric,
+    not a restarted take.
+    """
+    prefix_len = 0
+    for left_token, right_token in zip(
+        left_tokens, right_tokens, strict=False
+    ):
+        if left_token != right_token:
+            break
+        prefix_len += 1
+    if prefix_len < 2:
+        return False
+    _markers = {"nao", "nunca", "sem", "outra", "outro", "nenhum", "nem"}
+    if left_tokens[0] not in _markers:
+        return False
+
+    def _content(tokens: Sequence[str]) -> set[str]:
+        return {
+            token
+            for token in tokens
+            if token not in _STOPWORDS and len(token) >= 2
+        }
+
+    left_content = _content(left_tokens[prefix_len:])
+    right_content = _content(right_tokens[prefix_len:])
+    return bool(
+        left_content
+        and right_content
+        and left_content.isdisjoint(right_content)
+    )
+
+
 def _detect_internal_restart(text: str) -> bool:
     """Return True when a repeated phrase restarts after a pause marker."""
-    if _find_unpunctuated_repeat_span(_normalize_tokens(text)) is not None:
-        return True
+    tokens = _normalize_tokens(text)
+    span = _find_unpunctuated_repeat_span(tokens)
+    if span is not None:
+        span_len = span[1] - span[0]
+        repeated = tokens[span[0] : span[1]]
+        following = tokens[span[1] : span[1] + span_len]
+        is_enumeration = _is_enumeration_pair(
+            tokens[: span[0]], tokens[span[0] :]
+        ) or _is_enumeration_pair(repeated, following)
+        if not is_enumeration:
+            return True
     parts = [
         part
         for part in _RESTART_BOUNDARY_RE.split(text)
@@ -671,6 +720,8 @@ def _detect_internal_restart(text: str) -> bool:
         left_tokens = _normalize_tokens(left)
         right_tokens = _normalize_tokens(right)
         if len(left_tokens) < 2 or len(right_tokens) < 2:
+            continue
+        if _is_enumeration_pair(left_tokens, right_tokens):
             continue
         if _find_restart_match(left_tokens, right_tokens) is not None:
             return True

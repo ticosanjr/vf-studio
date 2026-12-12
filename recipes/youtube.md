@@ -1,9 +1,9 @@
 # YouTube — `/youtube`
 
 Vídeo longo completo em um único `.kdenlive` cumulativo, sem MP4
-automático: decupagem + legendas smart + B-roll denso + áudio
-nivelado/ducked + motion com `camera_fx` na V1, com validação final
-(`validate-project`) e QA visual (`qa-sheet`).
+automático: decupagem + B-roll denso + motion + áudio
+nivelado/ducked + legendas smart, com validação final
+(`validate-project --summary`) e QA visual (`qa-sheet`).
 
 ## Ativação
 
@@ -19,23 +19,16 @@ pasta raiz"*.
    até `read_progress.complete == true`, plan com gates/`verify_audio=True`
    até `export_blocked == false` (semântica unificada:
    `update_mode="replace"` para lista completa, `update_mode="merge"`
-   apenas com `add_*` / `verify_audio=True`) →
+   apenas com `add_*` / `verify_audio=True`;
+   `confirm_verify_clip_ids`/`confirm_keep_clip_ids` também são
+   aceitos em merge, unidos aos `add_*`) →
    export `targets=["kdenlive"]` (grava `stages/<stem>_cut.kdenlive` +
    `<stem>_final.kdenlive`). Guarde o `job_state_path`.
-2. **Legendas (`vf-captions`)**: `captions_health` →
-   `captions_suggest_smart` → `captions_generate` com
-   `caption_mode="smart"`, `smart_max_moments=0`,
-   `smart_hook_preset="opus_punch"`,
-   `style_rotation=["editorial_gold", "cyber_neon", "cinema_pill", "mono_terminal", "opus_punch"]`,
-   `highlight_mode="active_word"`, `align_words="auto"`,
-   opcionalmente `channel_profile="bernardes_ai"` e
-   `text_corrections` se necessário e, opcionalmente,
-   `theme="bernardes_ai"` (BrandTheme). Sem `project_name`, grava
-   `stages/<stem>_captions.kdenlive` + `<stem>_final.kdenlive`.
-3. **B-roll (`vf-broll`)**: `broll_health` →
-   `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.75, variable_pacing=True)`
-   (alinhado à `anchor_word`) + `broll_search_batch` em lote
-   → busque/aplique pelo menos 1 vídeo e 1 imagem para cada 45 segundos
+2. **B-roll (`vf-broll`)**: `broll_health` →
+   `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.15, variable_pacing=True)`
+   (alinhado à `anchor_word`, nunca antes da sentença) +
+   `broll_search_batch` em lote (`shared_cache_dir` opcional) →
+   busque/aplique pelo menos 1 vídeo e 1 imagem para cada 45 segundos
    (variedade `zoom_in`/`zoom_out`/`pan_left`/`pan_right`/`tilt_up`/
    `diagonal_kb`/`slide_in_right`, cover-crop
    full-frame; mídia não-16:9 com `fit_mode="blur_bg"` dentro do item;
@@ -46,32 +39,52 @@ pasta raiz"*.
    `review.html` destaca a `anchor_word` e traz seletor de alternativas;
    trocas pós-review via `broll_apply_review` em 1 passo;
    `broll_cleanup_unused` só no fim, após a validação).
+3. **Motion (`vf-motion`)**: `motion_health` (confira `matte_ok`,
+   sem download implícito de pesos do matte) →
+   `motion_suggest_camera_fx` (só ênfases semânticas reais, desviando
+   de B-roll e WebMs) → `motion_apply` direto (pelo menos 3 animações
+   HTML distintas, ex.: `kpi_counter`, `line_chart`, `comparison_table`,
+   opcionalmente com `theme="bernardes_ai"`; placements com
+   `anchor_text` exato da fala e `enforce_reading_time=True`, sem
+   `motion_render_graphic` duplicado separadamente — `local_path` de
+   `.webm` pré-renderizado com alfa é reusado sem re-renderizar) sem
+   `project_name` (default `<stem>_final.kdenlive` + `stages/`) com
+   itens `camera_fx` na V1, >= 1 gráfico em V3, 1 `perspective_25d` e,
+   se `[matte]` estiver disponível, 1 `text_behind` com
+   `fallback_on_matte_error=True`; confira também o
+   `motion_apply_result.json` persistido na saída.
 4. **Áudio (`vf-audio`)**: `audio_health` → `audio_suggest_cues`
-   (lê manifestos `broll` + `motion`; SFX clássicos sutis ancorados
-   em mudanças na tela, `gain_db` de `-20` a `-14 dB`, `align_peak=True`) →
-   `audio_search` com `allow_vocals=False` e `min_duration_sec=60`
-   (1 música instrumental, ou playlist `music_tracks` com crossfade, +
-   >= 3 SFX anti-voz distribuídos) → `audio_apply` por `candidate_id`
-   com schema SFX `at_sec`/`max_duration_sec`/`category`/`gain_db`,
+   (lê manifestos `broll` + `motion`; SFX **básicos** — `whoosh`,
+   `click`, `pop`, `hit` — só em mudanças reais na tela, zero cue em
+   midpoint, `gain_db` de `-20` a `-14 dB`, `align_peak=True`) →
+   `audio_search` com `allow_vocals=False`, `allow_attribution=True`
+   (música/SFX CC-BY com crédito) e `min_duration_sec=60` para música
+   (SFX usa fonte ≤ 3,5 s; 1 música instrumental, ou playlist
+   `music_tracks` com crossfade, + >= 3 SFX básicos distribuídos) →
+   `audio_apply` por `candidate_id` (`MusicPlacement.asset_id`
+   opcional) com schema SFX `at_sec`/`max_duration_sec`/`category`/`gain_db`,
    `voice_polish="clean"` e `ducking_mode="tight_adaptive"`,
    `dialogue_mode="auto"`, `normalize_dialogue=True` e
    `dialogue_target_lufs=-16.0` (downloads em `audio_pool/`; ganhos/loop
    da cama dentro do item de música; `audio_cleanup_unused` só no fim);
    confira `target_reached` (warning
    `dialogue_lufs_target_not_reached` se `-16 LUFS` não for atingido).
-5. **Motion (`vf-motion`)**: `motion_health` (confira `matte_ok`,
-   sem download implícito de pesos do matte) →
-   `motion_suggest_camera_fx` → `motion_render_graphic` (pelo menos 3 animações HTML distintas, ex.:
-   `kpi_counter`, `line_chart`, `comparison_table`, opcionalmente com
-   `theme="bernardes_ai"`) → `motion_apply` sem
-   `project_name` (default `<stem>_final.kdenlive` + `stages/`) com
-   itens `camera_fx` na V1, >= 1 gráfico em V3, 1 `perspective_25d` e,
-   se `[matte]` estiver disponível, 1 `text_behind` com
-   `fallback_on_matte_error=True`; confira também o
-   `motion_apply_result.json` persistido na saída.
+5. **Legendas (`vf-captions`)**: `captions_health` →
+   `captions_suggest_smart` → `captions_generate` com
+   `caption_mode="smart"` (lê o `dialogue_a1_norm.wav` da etapa de
+   áudio + manifestos `broll`/`motion`: zero legenda sobre WebM ou
+   B-roll, zero legenda travada), `smart_max_moments=0`,
+   `smart_hook_preset="opus_punch"`,
+   `style_rotation=["editorial_gold", "cyber_neon", "cinema_pill", "mono_terminal", "opus_punch"]`,
+   `highlight_mode="active_word"`, `align_words="auto"`,
+   opcionalmente `channel_profile="bernardes_ai"` e
+   `text_corrections` se necessário e, opcionalmente,
+   `theme="bernardes_ai"` (BrandTheme). Sem `project_name`, grava
+   `stages/<stem>_captions.kdenlive` + `<stem>_final.kdenlive`.
 6. **Validação (`vf-core`)**: via
    `uv run --project <raiz>/vf-core vf-core validate-project
-   <saida>/<stem>_final.kdenlive --job-state <job_state_path>` →
+   <saida>/<stem>_final.kdenlive --job-state <job_state_path>
+   --summary` →
    confira `ok == true` e `attributions_complete == true`,
    `final_validation_report.json` e `CREDITS.md`; rode os cleanups
    (`broll_cleanup_unused`/`audio_cleanup_unused`) só agora, no fim;

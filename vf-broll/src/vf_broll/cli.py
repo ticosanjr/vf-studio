@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
         dest="pair_video_and_image",
     )
     slots_parser.add_argument(
-        "--pre-roll", type=float, default=0.75, dest="pre_roll_sec"
+        "--pre-roll", type=float, default=0.15, dest="pre_roll_sec"
     )
     slots_parser.add_argument(
         "--variable-pacing",
@@ -101,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
         "--allow-ai-generated", action="store_true"
     )
     search_parser.add_argument("--no-cache", action="store_true")
+    search_parser.add_argument("--shared-cache-dir", default="")
 
     batch_parser = subparsers.add_parser("search-batch")
     batch_parser.add_argument("--queries-file", required=True)
@@ -122,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         "--allow-ai-generated", action="store_true"
     )
     batch_parser.add_argument("--no-cache", action="store_true")
+    batch_parser.add_argument("--shared-cache-dir", default="")
 
     apply_parser = subparsers.add_parser("apply")
     apply_parser.add_argument("--output-dir", required=True)
@@ -225,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
                 providers=providers or None,
                 allow_ai_generated=args.allow_ai_generated,
                 use_cache=not args.no_cache,
+                shared_cache_dir=args.shared_cache_dir,
             )
         )
     if args.command == "search-batch":
@@ -266,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
                 providers=providers or None,
                 allow_ai_generated=args.allow_ai_generated,
                 use_cache=not args.no_cache,
+                shared_cache_dir=args.shared_cache_dir,
             )
         )
     if args.command == "apply":

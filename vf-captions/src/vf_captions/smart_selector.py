@@ -345,6 +345,8 @@ def select_smart_caption_ranges(
     body_preset: str = "",
     style_rotation: Sequence[str] = (),
     exclude_terms: Sequence[str] | None = None,
+    blocked_windows: Sequence[tuple[float, float]] = (),
+    soft_windows: Sequence[tuple[float, float]] = (),
 ) -> list[SmartCaptionMoment]:
     rotation = [str(name) for name in style_rotation if str(name).strip()]
     if rotation:
@@ -373,6 +375,28 @@ def select_smart_caption_ranges(
         max_moment_sec=max_moment_sec,
         exclude_terms=resolved_exclude_terms,
     )
+
+    def _overlaps(
+        candidate: SmartCaptionMoment,
+        windows: Sequence[tuple[float, float]],
+    ) -> bool:
+        return any(
+            candidate.start_sec < w_end
+            and candidate.end_sec > w_start
+            for w_start, w_end in windows
+        )
+
+    rigid_free = [
+        item
+        for item in candidates
+        if not _overlaps(item, blocked_windows)
+    ]
+    preferred = [
+        item
+        for item in rigid_free
+        if not _overlaps(item, soft_windows)
+    ]
+    candidates = preferred if preferred else rigid_free
     selected: list[SmartCaptionMoment] = []
     if always_include_hook:
         hooks = sorted(

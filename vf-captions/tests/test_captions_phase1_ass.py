@@ -459,3 +459,79 @@ def test_ass_avoid_bottom_overlap_emits_an8_with_highlight() -> None:
     assert "\\an8" in document
     assert "\\c" in document
     assert preset.active_ass_color in document
+
+
+def test_chunker_splits_on_long_pause() -> None:
+    from vf_core.contracts import (
+        EditedSentence,
+        EditedTranscript,
+        EditedWord,
+    )
+
+    from vf_captions.chunker import build_caption_chunks
+
+    def _w(word: str, start: float, end: float) -> EditedWord:
+        return EditedWord(
+            word=word,
+            edited_start_sec=start,
+            edited_end_sec=end,
+            source_start_sec=start,
+            source_end_sec=end,
+        )
+
+    sentence = EditedSentence(
+        id=0,
+        edited_start_sec=0.0,
+        edited_end_sec=4.0,
+        source_start_sec=0.0,
+        source_end_sec=4.0,
+        text="antes depois",
+        words=[_w("antes", 0.0, 0.5), _w("depois", 2.3, 2.8)],
+    )
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=4.0,
+        sentences=[sentence],
+    )
+    chunks = build_caption_chunks(
+        transcript,
+        [{"start_sec": 0.0, "end_sec": 4.0}],
+        preset="editorial_gold",
+        tail_linger_sec=0.0,
+    )
+    assert len(chunks) == 2
+    assert chunks[1].start_sec - chunks[0].end_sec >= 1.5
+
+
+def test_border_style3_no_scale_zoom() -> None:
+    from vf_captions.models import CaptionChunk, CaptionWordTiming
+    from vf_captions.presets import PRESETS
+
+    preset = PRESETS["yt_minimal_box"]
+    assert preset.border_style == 3
+    assert preset.max_lines == 1
+    assert preset.outline <= 6.0
+    assert preset.active_scale_pct == 100
+    chunk = CaptionChunk(
+        words=[
+            CaptionWordTiming(
+                text="aa", start_sec=0.0, end_sec=0.5, line_index=0
+            ),
+            CaptionWordTiming(
+                text="bb", start_sec=0.5, end_sec=1.0, line_index=0
+            ),
+        ],
+        start_sec=0.0,
+        end_sec=1.0,
+        preset=preset,
+    )
+    import re as _re
+
+    document = render_ass([chunk])
+    scales = _re.findall(r"\\fsc[xy](\d+)", document)
+    assert scales
+    assert all(int(value) <= 100 for value in scales)

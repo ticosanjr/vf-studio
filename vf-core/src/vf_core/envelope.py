@@ -974,6 +974,77 @@ def compile_envelope_kdenlive(
         video_entries,
         key=lambda item: (item[1].z_hint, item[1].start_sec, item[0]),
     )
+    # Anticollision V2 x V3: B-roll clips overlapping motion
+    # windows (unless allow_broll_overlap) are trimmed to the
+    # longest free segment of >= 2.0 s, or suppressed entirely.
+    _v3_windows = sorted(
+        (float(entry.start_sec), float(entry.end_sec))
+        for _stage, entry in video_entries
+        if _video_z_band(entry.z_hint) == "V3"
+        and not (entry.meta or {}).get("allow_broll_overlap")
+    )
+    if _v3_windows:
+        _filtered: list[tuple[str, AssetEntry]] = []
+        for _stage_name, _entry in video_entries:
+            if _video_z_band(_entry.z_hint) != "V2":
+                _filtered.append((_stage_name, _entry))
+                continue
+            _segments: list[tuple[float, float]] = [
+                (float(_entry.start_sec), float(_entry.end_sec))
+            ]
+            for _ws, _we in _v3_windows:
+                _remaining: list[tuple[float, float]] = []
+                for _seg_s, _seg_e in _segments:
+                    if _we <= _seg_s or _ws >= _seg_e:
+                        _remaining.append((_seg_s, _seg_e))
+                        continue
+                    if _ws > _seg_s:
+                        _remaining.append((_seg_s, min(_ws, _seg_e)))
+                    if _we < _seg_e:
+                        _remaining.append((max(_we, _seg_s), _seg_e))
+                _segments = _remaining
+                if not _segments:
+                    break
+            if not any(
+                _entry.start_sec < _we and _entry.end_sec > _ws
+                for _ws, _we in _v3_windows
+            ):
+                _filtered.append((_stage_name, _entry))
+                continue
+            _segments = [
+                seg for seg in _segments if seg[1] - seg[0] >= 2.0
+            ]
+            if not _segments:
+                continue
+            _seg_start, _seg_end = max(
+                _segments, key=lambda seg: seg[1] - seg[0]
+            )
+            if (
+                _seg_start == float(_entry.start_sec)
+                and _seg_end == float(_entry.end_sec)
+            ):
+                _filtered.append((_stage_name, _entry))
+                continue
+            _meta = dict(_entry.meta or {})
+            _meta["source_in_frame"] = int(
+                _meta.get("source_in_frame") or 0
+            ) + _frame_at(
+                _seg_start - float(_entry.start_sec), base.profile
+            )
+            _filtered.append(
+                (
+                    _stage_name,
+                    _entry.model_copy(
+                        update={
+                            "start_sec": _seg_start,
+                            "end_sec": _seg_end,
+                            "duration_sec": _seg_end - _seg_start,
+                            "meta": _meta,
+                        }
+                    ),
+                )
+            )
+        video_entries = _filtered
     # Logical bands: z 1..14 (B-roll) -> V2, 15..25 (graphics /
     # perspective / web_scroll / sign) -> V3, 26+ (presenter matte)
     # -> V4. Bands never share a bucket track; V4 is only allocated

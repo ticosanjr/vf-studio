@@ -216,6 +216,8 @@ class CameraFxSuggestion(BaseModel):
     reason: str = ""
     score: float = 0.0
     signals: list[str] = Field(default_factory=list)
+    spoken_text: str = ""
+    trigger_reason: str = ""
 
     @model_validator(mode="after")
     def _check_bounds(self) -> CameraFxSuggestion:
@@ -227,11 +229,16 @@ class CameraFxSuggestion(BaseModel):
 class MotionPlacement(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    asset_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    asset_id: str = Field(
+        default="", pattern=r"^[a-zA-Z0-9_-]{0,64}$"
+    )
     kind: MotionPlacementKind
     start_sec: float = Field(ge=0.0)
     end_sec: float = Field(gt=0.0)
     local_path: str = ""
+    anchor_text: str = ""
+    enforce_reading_time: bool = True
+    allow_broll_overlap: bool = False
     template: MotionTemplateKind | None = None
     params: dict[str, Any] = Field(default_factory=dict)
     duration_sec: float = Field(default=0.0, ge=0.0)
@@ -263,9 +270,12 @@ class MotionPlacement(BaseModel):
         if self.end_sec <= self.start_sec:
             raise ValueError("placement_invalid_bounds")
         if self.kind == "graphic":
+            is_webm = self.local_path.casefold().endswith(".webm")
             if self.template is None:
-                raise ValueError("missing_motion_template")
-            _validate_template_params(self.template, self.params)
+                if not is_webm:
+                    raise ValueError("missing_motion_template")
+            else:
+                _validate_template_params(self.template, self.params)
         if self.kind == "perspective_25d":
             if not self.preset and self.corners is None:
                 raise ValueError("missing_perspective_preset")

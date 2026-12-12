@@ -348,12 +348,14 @@ def test_suggest_audio_cues_music_broll_and_gaps(tmp_path: Path) -> None:
     assert music[0].start_sec == 0.0
     assert music[0].end_sec == 60.0
     assert "ambient instrumental" in music[0].suggested_queries
-    assert len(sfx) == 5
-    assert any(
-        cue.start_sec == 20.0 and "whoosh" in cue.suggested_queries
-        for cue in sfx
+    # B-roll manifest present: only real visual-change anchors cue,
+    # never invented midpoints (buckets 24-36 and 48-60 stay empty).
+    assert len(sfx) == 1
+    assert sfx[0].start_sec == 20.0
+    assert sfx[0].category == "whoosh"
+    assert all(
+        cue.category in {"whoosh", "click", "pop", "hit"} for cue in sfx
     )
-    assert sfx[-1].start_sec >= 48.0
     assert {
         query
         for cue in sfx
@@ -613,7 +615,7 @@ def test_suggest_cues_anchored_to_visual_changes() -> None:
     assert by_start[5.0].category == "whoosh"
     assert by_start[5.0].reason == "broll_transition"
     assert by_start[15.0].category == "hit"
-    assert by_start[22.0].category == "shutter"
+    assert by_start[22.0].category == "whoosh"  # basic_only: perspective
     assert by_start[27.0].category == "whoosh"
     assert by_start[27.0].reason == "motion_camera_fx"
     for cue in cues:
@@ -780,3 +782,68 @@ def test_analyze_sfx_envelope_leading_silence_and_peak(
         handle.setframerate(sample_rate)
         handle.writeframes(np.zeros(4800, dtype="<i2").tobytes())
     assert analyze_sfx_envelope(silent) == (0.0, 0.0)
+
+
+def test_suggest_cues_visual_manifests_only_basic_at_visual_starts() -> None:
+    from vf_audio.cues import BASIC_SFX_CATEGORIES, suggest_audio_cues
+
+    transcript = _transcript(
+        [
+            _sentence(0, 0.0, 3.0, "gancho inicial generico"),
+            _sentence(1, 50.0, 54.0, "numero 42 importante aqui"),
+            _sentence(2, 80.0, 84.0, "atencao segredo final"),
+        ],
+        duration=100.0,
+    )
+    broll = StageManifest(
+        stage="broll",
+        base_video="/tmp/x.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="b1",
+                stage="broll",
+                kind="video",
+                path="/tmp/b.mp4",
+                start_sec=10.0,
+                end_sec=14.0,
+                duration_sec=4.0,
+                z_hint=10,
+                approved=True,
+            )
+        ],
+        created_at_utc="2026-01-01T00:00:00Z",
+    )
+    motion = StageManifest(
+        stage="motion",
+        base_video="/tmp/x.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="m1",
+                stage="motion",
+                kind="video",
+                path="/tmp/m.webm",
+                start_sec=60.0,
+                end_sec=64.0,
+                duration_sec=4.0,
+                z_hint=20,
+                approved=True,
+                meta={"template": "kpi_counter"},
+            )
+        ],
+        created_at_utc="2026-01-01T00:00:00Z",
+    )
+    cues = suggest_audio_cues(
+        transcript,
+        broll_manifest=broll,
+        motion_manifest=motion,
+        max_sfx=10,
+        min_sfx_gap_sec=1.0,
+    )
+    sfx = [cue for cue in cues if cue.kind == "sfx"]
+    assert {cue.category for cue in sfx} <= set(BASIC_SFX_CATEGORIES)
+    starts = {cue.start_sec for cue in sfx}
+    # Visual starts (10, 60) plus the motion block end (64) only.
+    assert starts <= {10.0, 60.0, 64.0}
+    assert 10.0 in starts and 60.0 in starts
+    assert all(cue.start_sec >= 0.5 for cue in sfx)
+    assert all(cue.reason != "uniform_distribution" for cue in sfx)

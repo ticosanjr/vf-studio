@@ -7,13 +7,13 @@ sem exportadores para outros editores):
 
 | Componente | Versão | Papel |
 | --- | --- | --- |
-| [`vf-core`](vf-core/README.md) | 1.6.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
+| [`vf-core`](vf-core/README.md) | 1.7.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
 | [`vf-cut`](vf-cut/README.md) | 4.4.1 | Motor standalone de decupagem com MCP, planner e export Kdenlive-first |
-| [`vf-captions`](vf-captions/README.md) | 1.7.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
-| [`vf-broll`](vf-broll/README.md) | 1.7.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
-| [`vf-audio`](vf-audio/README.md) | 1.7.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
-| [`vf-shorts`](vf-shorts/README.md) | 1.4.0 | Shorts 9:16 com face tracking, full-face e split-screen |
-| [`vf-motion`](vf-motion/README.md) | 1.6.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
+| [`vf-captions`](vf-captions/README.md) | 1.8.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
+| [`vf-broll`](vf-broll/README.md) | 1.8.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
+| [`vf-audio`](vf-audio/README.md) | 1.8.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
+| [`vf-shorts`](vf-shorts/README.md) | 1.5.0 | Shorts 9:16 com face tracking, full-face, split-screen e screen_speaker_split |
+| [`vf-motion`](vf-motion/README.md) | 1.7.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
 
 ## Origem
 
@@ -46,6 +46,34 @@ vf-studio/
 ├── .env.example                    # modelo de chaves gratuitas opcionais
 └── releases/                       # uma pasta por versão, no máximo 3
 ```
+
+## Novidades v2.9.0
+
+- **Windows sem `PermissionError`**: retry com backoff no
+  `write_text_atomic`, heartbeat tolerante no `TaskProgress`,
+  anticolisão `V2×V3` no envelope e `--summary` no
+  `validate-project`; `captions_ass` gerado não derruba mais
+  `attributions_complete`.
+- **Chaves persistentes**: `configurar_apis.bat` grava em
+  `~/.vf-studio/.env` (lê workspace + persistente, local vence).
+- **Legendas sem travamento/sobreposição** (`vf-captions` 1.8.0):
+  quebra em pausas ≥ 0,40 s, teto físico em toda palavra, clamp
+  RMS em palavras internas, caixas `BorderStyle=3` sem zoom e
+  modo `smart` desviando de WebMs/B-rolls.
+- **WebMs legíveis** (`vf-motion` 1.7.0): tipografia grande,
+  tempo mínimo de leitura, sync por `anchor_text`, reuso de WebM
+  pré-renderizado sem re-renderizar e `camera_fx` só em ênfases
+  semânticas reais.
+- **B-roll na palavra** (`vf-broll` 1.8.0): `pre_roll_sec=0.15`
+  nunca antes da sentença, queries nominais EN, breaker 429 por
+  lote, cache compartilhado e zero sobreposição em `V2`.
+- **SFX básicos** (`vf-audio` 1.8.0): só `whoosh`/`click`/`pop`/
+  `hit` em mudanças reais de tela, fonte ≤ 3,5 s, `min_duration`
+  por kind e `MusicPlacement.asset_id` opcional.
+- **Shorts sem rosto cortado** (`vf-shorts` 1.5.0): crop seguro
+  da caixa facial em todos os layouts + `screen_speaker_split`
+  (cabeça em cima, tela embaixo); `vf-cut` 4.4.1 cirúrgico
+  (trim=0 vira drop, merge com `confirm_*`, enumerações livres).
 
 ## Novidades v2.8.0
 
@@ -271,8 +299,8 @@ são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe o bundle único `vf-studio-v2.8.0-windows.zip` em
-   [`releases/v2.8.0/`](releases/v2.8.0/) e extraia.
+1. Baixe o bundle único `vf-studio-v2.9.0-windows.zip` em
+   [`releases/v2.9.0/`](releases/v2.9.0/) e extraia.
 2. Execute **`instalar_vf_studio.bat`** uma única vez.
    Ele instala `vf-core[asr]`, `vf-cut[align]`, `vf-captions[asr,align]`,
    `vf-broll`, `vf-audio`, `vf-shorts` e `vf-motion[matte]`, valida
@@ -293,8 +321,8 @@ são apenas wrappers de compatibilidade.
 Coloque um vídeo (`.mp4`/`.mkv`/`.mov`) na raiz da pasta preparada, abra o
 OpenCode nela e digite `/teste-completo` (ou peça *"faça um teste completo
 usando o vídeo na pasta raiz"*). A receita encadeia `vf-cut` →
-`vf-captions` (smart alinhado) → `vf-broll` (1+1 a cada 45 s) →
-`vf-audio` → `vf-motion` → `vf-shorts` em modo `2b`, sem MP4 automático,
+`vf-broll` (1+1 a cada 45 s) → `vf-motion` → `vf-audio` →
+`vf-captions` (smart alinhado) → `vf-shorts` em modo `2b`, sem MP4 automático,
 e entrega o `.kdenlive` longo unificado (`<stem>_final.kdenlive`, com
 intermediários em `stages/` e validação `vf-core validate-project` +
 `CREDITS.md`) mais 3 Shorts (`short_01`–`short_03`) em
@@ -332,15 +360,15 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v2.8.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.8.0):
-**vf-studio v2.8.0 — 100% Kdenlive com acabamento de canal:
-micro-clipes zerados, guias nativos, ChannelProfile, B-roll na
-palavra-chave e anticolisão legenda↔motion**, com
-`vf-core` 1.6.0, `vf-cut` 4.4.1, `vf-captions` 1.7.0,
-`vf-broll` 1.7.0, `vf-audio` 1.7.0, `vf-shorts` 1.4.0 e
-`vf-motion` 1.6.0. Assets e checksums em
-[`releases/v2.8.0/`](releases/v2.8.0/); o histórico fica nas pastas
-por versão em [`releases/`](releases/). O `v2.7.0` otimizou sem
+O release atual é [`v2.9.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.9.0):
+**vf-studio v2.9.0 — Windows sem travar, `.env` persistente,
+legendas sem travar, WebMs legíveis e pipeline na ordem certa**,
+com `vf-core` 1.7.0, `vf-cut` 4.4.1, `vf-captions` 1.8.0,
+`vf-broll` 1.8.0, `vf-audio` 1.8.0, `vf-shorts` 1.5.0 e
+`vf-motion` 1.7.0. Assets e checksums em
+[`releases/v2.9.0/`](releases/v2.9.0/); o histórico fica nas pastas
+por versão em [`releases/`](releases/). O `v2.8.0` fechou o canal
+100% Kdenlive; o `v2.7.0` otimizou sem
 funcionalidades novas (thread-safety e fim dos N+1); o `v2.6.0` fechou a produção
 sem travamentos; o `v2.5.0` foi a refatoração
 técnica (Windows, paralelismo e setups unificados); o `v2.4.0` trouxe

@@ -594,7 +594,7 @@ def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
 
 
 def test_public_phase5_api() -> None:
-    assert vf_core.__version__ == "1.6.0"
+    assert vf_core.__version__ == "1.7.0"
     assert callable(vf_core.configure_clean_cli)
     assert callable(vf_core.map_edited_window_to_source)
     assert callable(vf_core.canonical_final_kdenlive_path)
@@ -1371,3 +1371,76 @@ def test_review_html_anchor_covered_and_alternatives(
     assert "&lt;script&gt;x&lt;/script&gt;" in unsafe_doc
     assert "<script>x</script>" not in unsafe_doc
     assert 'class="alternative-picker"' not in unsafe_doc
+
+
+def test_attribution_captions_ass_exempt_unknown() -> None:
+    _entries, incomplete = _collect_attributions(
+        [
+            (
+                "captions",
+                Path("/tmp/manifests/captions.json"),
+                {
+                    "assets": [
+                        {
+                            "asset_id": "captions_ass",
+                            "kind": "subtitle",
+                            "path": "/tmp/captions.ass",
+                            "creator": "",
+                            "license": "unknown",
+                            "provider": "vf-captions",
+                        }
+                    ]
+                },
+            )
+        ]
+    )
+    assert incomplete == []
+    # External unknown media still incomplete.
+    _entries2, incomplete2 = _collect_attributions(
+        [
+            (
+                "broll",
+                Path("/tmp/manifests/broll.json"),
+                {
+                    "assets": [
+                        {
+                            "asset_id": "ext",
+                            "kind": "video",
+                            "path": "/tmp/ext.mp4",
+                            "creator": "",
+                            "license": "unknown",
+                            "provider": "openverse",
+                        }
+                    ]
+                },
+            )
+        ]
+    )
+    assert incomplete2 == ["ext"]
+
+
+def test_validator_v4_only_at_z30(tmp_path: Path) -> None:
+    import json as _json
+
+    kdenlive, job_path, out_dir = _project(tmp_path)
+    manifest_dir = Path(job_path).parent / "manifests"
+    broll_manifest = manifest_dir / "broll.json"
+    payload = _json.loads(broll_manifest.read_text(encoding="utf-8"))
+    asset = dict(payload["assets"][0])
+    asset["asset_id"] = "z28_clip"
+    asset["z_hint"] = 28
+    payload["assets"].append(asset)
+    broll_manifest.write_text(
+        _json.dumps(payload), encoding="utf-8"
+    )
+    result28 = validate_final_project(kdenlive, job_path)
+    assert "V4" not in result28["video_track_roles"]
+    asset["z_hint"] = 30
+    payload["assets"][-1] = asset
+    broll_manifest.write_text(
+        _json.dumps(payload), encoding="utf-8"
+    )
+    result30 = validate_final_project(kdenlive, job_path)
+    assert result30["video_track_roles"].get("V4") == (
+        "presenter_matte"
+    )

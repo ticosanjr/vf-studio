@@ -73,7 +73,7 @@ _STYLE_CONTRACT: dict[str, dict[str, object]] = {
         "border_style": 1,
         "outline": 4.2,
         "shadow": 2.2,
-        "active_scale": 110,
+        "active_scale": 106,
         "variants": {
             "16:9": (70, 4, 1, 24, 82),
             "9:16": (88, 3, 2, 18, 420),
@@ -105,12 +105,12 @@ _STYLE_CONTRACT: dict[str, dict[str, object]] = {
         "outline_color": "&H6614100C",
         "back_color": "&H6614100C",
         "border_style": 3,
-        "outline": 8.0,
+        "outline": 6.0,
         "shadow": 0.0,
-        "active_scale": 102,
+        "active_scale": 100,
         "variants": {
-            "16:9": (54, 6, 2, 40, 74),
-            "9:16": (68, 4, 2, 22, 420),
+            "16:9": (54, 6, 1, 40, 74),
+            "9:16": (68, 4, 1, 22, 420),
         },
     },
     "mono_terminal": {
@@ -122,12 +122,12 @@ _STYLE_CONTRACT: dict[str, dict[str, object]] = {
         "outline_color": "&H5518120B",
         "back_color": "&H5518120B",
         "border_style": 3,
-        "outline": 7.0,
+        "outline": 6.0,
         "shadow": 0.0,
-        "active_scale": 103,
+        "active_scale": 100,
         "variants": {
-            "16:9": (50, 5, 2, 34, 74),
-            "9:16": (62, 3, 2, 19, 420),
+            "16:9": (50, 5, 1, 34, 74),
+            "9:16": (62, 3, 1, 19, 420),
         },
     },
 }
@@ -324,7 +324,8 @@ def test_five_elegant_styles_adapt_to_orientation() -> None:
             scale = int(str(contract["active_scale"]))
             assert f"\\fscx{scale}\\fscy{scale}" in ass_text
     assert len(outline_colors) == len(_STYLE_CONTRACT)
-    assert len(active_scales) == len(_STYLE_CONTRACT)
+    # v1.8 caps: border_style=3 -> 100, border_style=1 -> <=106.
+    assert active_scales == {100, 104, 106}
 
 
 def test_legacy_presets_remain_available() -> None:
@@ -909,7 +910,7 @@ def test_pop_animation_tags_preserve_active_scale() -> None:
     )
     ass_text = render_ass(chunks)
 
-    assert "\\t(0,70,\\fscx110\\fscy110)" in ass_text
+    assert "\\t(0,70,\\fscx106\\fscy106)" in ass_text
     assert "\\t(70,170,\\fscx104\\fscy104)" in ass_text
     assert "{\\fad(50,30)}" in ass_text
 
@@ -1303,3 +1304,20 @@ def test_generate_channel_profile_applies_theme_and_preset(
     ass_text = Path(result.ass_path).read_text(encoding="utf-8")
     assert expected_color in ass_text
     assert result.collision_shifts == 0
+
+
+def test_smart_selector_blocked_windows() -> None:
+    from vf_captions.smart_selector import (
+        select_smart_caption_ranges,
+    )
+
+    transcript = _transcript_from_texts(_LONG_TEXTS)
+    moments = select_smart_caption_ranges(
+        transcript,
+        blocked_windows=[(0.0, 30.0)],
+    )
+    assert moments
+    assert all(
+        moment.start_sec >= 30.0 or moment.end_sec <= 0.0
+        for moment in moments
+    )

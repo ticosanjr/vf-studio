@@ -1,4 +1,4 @@
-# vf-motion v1.6.0 — Web Animation Kdenlive-first
+# vf-motion v1.7.0 — Web Animation Kdenlive-first
 
 Você opera o `vf-motion` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -22,11 +22,16 @@ local para perspectiva.
 3. `motion_render_graphic` (opcional): gere só o asset WebM VP9 com alfa
    real a partir de template + params (deadline proporcional, sem travar).
    `motion_capture_web_scroll`: capture uma página rolando para MP4.
-   `motion_suggest_camera_fx`: sugira efeitos de câmera na V1 a partir
-   da fala, desviando de janelas com B-roll aprovado.
+   `motion_suggest_camera_fx`: sugira efeitos de câmera na V1 só em
+   ênfases semânticas reais (hook, pivô, métrica com unidade, pergunta,
+   fechamento), desviando de B-roll e WebMs aprovados.
 4. `motion_apply`: aplique os itens ao envelope cumulativo:
    - `kind="graphic"`: Web Animation transparente (`z_hint=20`, sobre V1;
      `screen_zone` + anticolisão com legendas via `--vf-bottom-safe`);
+     `asset_id` é opcional (auto `g01`/`persp01`/`tb01`), `anchor_text`
+     sincroniza o início à palavra falada, `enforce_reading_time=True`
+     garante o tempo mínimo de leitura e `local_path` de `.webm` com alfa
+     é reusado sem re-renderizar; `allow_broll_overlap` vai para a meta;
    - `kind="perspective_25d"`: mídia com `corners` 2.5D (`z_hint=15`),
      polida por padrão (`polish=True`: PNG emoldurado + `qtblend` suave);
    - `kind="web_scroll"`: captura rolando (`url`, `z_hint=20`);

@@ -25,49 +25,51 @@ html, body {
 }
 .stage { position: relative; width: 100%; height: 100%; }
 .card {
-  background: rgba(8, 12, 20, 0.82);
+  max-width: 1580px;
+  background: rgba(10, 15, 28, 0.94);
   border-radius: 18px;
   padding: 28px 34px;
   box-shadow: 0 12px 40px rgba(0,0,0,0.45);
 }
 .bottom-left { position: absolute; left: 48px; bottom: 48px; }
-.kpi-label { font-size: 22px; letter-spacing: 3px; text-transform: uppercase; opacity: 0.85; }
+.kpi-label { font-size: 28px; letter-spacing: 3px; text-transform: uppercase; opacity: 0.85; }
 .kpi-value { font-size: 84px; font-weight: 800; line-height: 1.05; margin-top: 8px; }
-.chart-title { font-size: 40px; font-weight: 800; margin-bottom: 24px; }
-.chart { position: absolute; left: 64px; top: 64px; width: 62%;
-  background: rgba(8, 12, 20, 0.82); border-radius: 18px; padding: 30px 34px; }
+.chart-title { font-size: 54px; font-weight: 800; margin-bottom: 24px; }
+.chart { position: absolute; left: 64px; top: 64px; width: 82%;
+  max-width: 1580px;
+  background: rgba(10, 15, 28, 0.94); border-radius: 18px; padding: 30px 34px; }
 .bar-row { display: flex; align-items: center; gap: 16px; margin: 14px 0; }
-.bar-label { width: 180px; font-size: 22px; text-align: right; }
+.bar-label { width: 220px; font-size: 30px; text-align: right; }
 .bar-track { flex: 1; height: 26px; background: rgba(255,255,255,0.16);
   border-radius: 13px; overflow: hidden; }
 .bar-fill { height: 100%; width: 0%; border-radius: 13px; }
-.bar-value { width: 90px; font-size: 22px; font-weight: 700; }
+.bar-value { width: 110px; font-size: 30px; font-weight: 700; }
 .lower-third { position: absolute; left: 56px; bottom: 64px; display: flex; align-items: stretch; }
 .lt-bar { width: 10px; border-radius: 5px; }
-.lt-text { background: rgba(8, 12, 20, 0.85); padding: 18px 26px; border-radius: 0 14px 14px 0; }
-.lt-name { font-size: 36px; font-weight: 800; }
-.lt-role { font-size: 20px; opacity: 0.85; margin-top: 4px; }
+.lt-text { background: rgba(10, 15, 28, 0.94); padding: 18px 26px; border-radius: 0 14px 14px 0; }
+.lt-name { font-size: 42px; font-weight: 800; }
+.lt-role { font-size: 28px; opacity: 0.85; margin-top: 4px; }
 .news-card { position: absolute; left: 56px; top: 56px; max-width: 58%; }
-.news-source { display: inline-block; font-size: 18px; font-weight: 800;
+.news-source { display: inline-block; font-size: 26px; font-weight: 800;
   letter-spacing: 2px; padding: 8px 14px; border-radius: 8px; color: #111111; }
-.news-headline { font-size: 44px; font-weight: 800; line-height: 1.15; margin-top: 16px; }
+.news-headline { font-size: 56px; font-weight: 800; line-height: 1.15; margin-top: 16px; }
 .kinetic { position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; text-align: center; }
 .kinetic-title { font-size: 96px; font-weight: 900; line-height: 1.05;
   text-shadow: 0 6px 30px rgba(0,0,0,0.55); }
-.kinetic-sub { font-size: 32px; margin-top: 18px; opacity: 0.9;
+.kinetic-sub { font-size: 36px; margin-top: 18px; opacity: 0.9;
   text-shadow: 0 4px 18px rgba(0,0,0,0.55); }
-.callout { position: absolute; max-width: 420px; }
+.callout { position: absolute; max-width: 640px; }
 .callout.top_right { top: 48px; right: 48px; }
 .callout.top_left { top: 48px; left: 48px; }
 .callout.bottom_center { bottom: 48px; left: 50%; }
-.callout-badge { display: inline-block; font-size: 16px; font-weight: 800;
+.callout-badge { display: inline-block; font-size: 26px; font-weight: 800;
   letter-spacing: 2px; padding: 7px 12px; border-radius: 8px; color: #111111; }
-.callout-text { font-size: 30px; font-weight: 700; line-height: 1.25; margin-top: 12px; }
-.wide-card { position: absolute; left: 64px; top: 64px; width: 62%; }
-.kicker { font-size: 20px; letter-spacing: 3px; text-transform: uppercase;
+.callout-text { font-size: 34px; font-weight: 700; line-height: 1.25; margin-top: 12px; }
+.wide-card { position: absolute; left: 64px; top: 64px; width: 82%; max-width: 1580px; }
+.kicker { font-size: 26px; letter-spacing: 3px; text-transform: uppercase;
   color: var(--vf-muted, #94A3B8); margin-bottom: 10px; }
-.compare-table { width: 100%; border-collapse: collapse; font-size: 26px; margin-top: 18px; }
+.compare-table { width: 100%; border-collapse: collapse; font-size: 32px; margin-top: 18px; }
 .compare-table th, .compare-table td { padding: 14px 16px;
   border-bottom: 1px solid var(--vf-border, rgba(148,163,184,0.25)); text-align: left; }
 .compare-table td.win { background: var(--vf-accent, #38BDF8); color: #111111;
@@ -77,30 +79,30 @@ html, body {
 .step-dot { width: 54px; height: 54px; border-radius: 50%; margin: 0 auto 14px;
   background: var(--vf-accent, #38BDF8); }
 .step.alt .step-dot { background: var(--vf-accent-2, #22D3EE); }
-.step-title { font-size: 26px; font-weight: 800; }
-.step-sub { font-size: 20px; opacity: 0.85; margin-top: 6px; }
+.step-title { font-size: 32px; font-weight: 800; }
+.step-sub { font-size: 28px; opacity: 0.85; margin-top: 6px; }
 .quote-wrap { position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; text-align: center; padding: 0 10%; }
 .quote-text { font-size: 54px; font-weight: 800; line-height: 1.25; }
-.quote-author { font-size: 28px; font-weight: 800; margin-top: 24px; }
-.quote-role { font-size: 22px; opacity: 0.85; margin-top: 6px; }
-.checklist { position: absolute; top: 64px; max-width: 560px; }
+.quote-author { font-size: 32px; font-weight: 800; margin-top: 24px; }
+.quote-role { font-size: 28px; opacity: 0.85; margin-top: 6px; }
+.checklist { position: absolute; top: 64px; max-width: 760px; }
 .checklist.right { right: 64px; }
 .checklist.left { left: 64px; }
-.check-item { display: flex; gap: 14px; font-size: 30px; font-weight: 700; margin: 18px 0; }
+.check-item { display: flex; gap: 14px; font-size: 34px; font-weight: 700; margin: 18px 0; }
 .check-mark { color: var(--vf-accent, #38BDF8); font-weight: 900; }
-.legend { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 18px; font-size: 20px; }
+.legend { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 18px; font-size: 28px; }
 .legend-dot { width: 16px; height: 16px; border-radius: 4px;
   display: inline-block; margin-right: 8px; }
 .donut-val { font-size: 52px; font-weight: 900; text-anchor: middle; }
-.donut-lab { font-size: 22px; opacity: 0.85; text-anchor: middle; }
+.donut-lab { font-size: 28px; opacity: 0.85; text-anchor: middle; }
 """
 
 _COMMON_JS = """
 function __vfClamp01(x) { return Math.max(0, Math.min(1, x)); }
 function __vfEaseOut(x) { var v = __vfClamp01(x); return 1 - Math.pow(1 - v, 3); }
 function __vfInOut(t, dur) {
-  var fade = 0.4;
+  var fade = 0.45;
   var pin = __vfEaseOut(t / fade);
   var pout = __vfEaseOut(Math.max(0, dur - t) / fade);
   return Math.min(pin, pout);
@@ -181,13 +183,13 @@ _PORTRAIT_CSS = """
 .stage.portrait .news-headline { font-size: 40px; }
 .stage.portrait .kinetic { padding: 0 6%; }
 .stage.portrait .kinetic-title { font-size: 68px; }
-.stage.portrait .kinetic-sub { font-size: 28px; }
+.stage.portrait .kinetic-sub { font-size: 30px; }
 .stage.portrait .callout { max-width: 72%; }
 .stage.portrait .callout.top_right { top: 4%; right: 4%; }
 .stage.portrait .callout.top_left { top: 4%; left: 4%; }
 .stage.portrait .callout.bottom_center { bottom: 6%; left: 50%; }
 .stage.portrait .wide-card { left: 4%; right: 4%; top: 5%; width: auto; }
-.stage.portrait .compare-table { font-size: 20px; }
+.stage.portrait .compare-table { font-size: 26px; }
 .stage.portrait .steps { flex-direction: column; gap: 18px; }
 .stage.portrait .checklist { left: 4%; right: 4%; max-width: none; }
 .stage.portrait .quote-text { font-size: 40px; }
@@ -343,7 +345,7 @@ def _news_card(params: dict[str, Any], theme: BrandTheme | None = None) -> tuple
     )
     script = (
         "window.__vfSetTime = function(t) {"
-        + "var p = __vfEaseOut(t / 0.55);"
+        + "var p = __vfEaseOut(t / 0.45);"
         + "var el = document.getElementById('news');"
         + "if (el) { el.style.opacity = String(p);"
         + "el.style.transform = 'translateX(' + ((1-p)*-48) + 'px)'; }"
@@ -364,7 +366,7 @@ def _kinetic_title(params: dict[str, Any], theme: BrandTheme | None = None) -> t
     )
     script = (
         "window.__vfSetTime = function(t) {"
-        + "var p = __vfEaseOut(t / 0.7);"
+        + "var p = __vfEaseOut(t / 0.45);"
         + "var el = document.getElementById('kinetic');"
         + "if (el) { el.style.opacity = String(p);"
         + "el.style.transform = 'scale(' + (0.92 + 0.08 * p) + ')'; }"
@@ -388,7 +390,7 @@ def _callout_box(params: dict[str, Any], theme: BrandTheme | None = None) -> tup
     )
     script = (
         "window.__vfSetTime = function(t) {"
-        + "var ease = __vfEaseOut(t / 0.5);"
+        + "var ease = __vfEaseOut(t / 0.45);"
         + "var pop = 0.82 + 0.18 * ease;"
         + "var el = document.getElementById('callout');"
         + "if (el) { el.style.opacity = String(ease);"
@@ -433,9 +435,9 @@ def _line_chart(
             f'<circle id="pt{index}" cx="{x:.1f}" cy="{y:.1f}" r="7" '
             f'fill="{secondary}"/>'
             f'<text x="{x:.1f}" y="{y - 16:.1f}" text-anchor="middle" '
-            f'font-size="20" fill="#FFFFFF">{_esc(value)}</text>'
+            f'font-size="28" fill="#FFFFFF">{_esc(value)}</text>'
             f'<text x="{x:.1f}" y="{height_vb - 8}" text-anchor="middle" '
-            f'font-size="18" fill="#94A3B8">{label}</text>'
+            f'font-size="26" fill="#94A3B8">{label}</text>'
         )
     body = (
         '<div class="card wide-card" id="lineCard">'
@@ -461,7 +463,7 @@ def _line_chart(
         + "if (el) { el.style.opacity = String(__vfEaseOut((t - i * 0.12) / 0.4)); }"
         + "}"
         + "var card = document.getElementById('lineCard');"
-        + "if (card) { card.style.opacity = String(__vfEaseOut(t / 0.5)); }"
+        + "if (card) { card.style.opacity = String(__vfEaseOut(t / 0.45)); }"
         + "};"
     )
     return body, script
@@ -581,7 +583,7 @@ def _comparison_table(
     )
     script = (
         "window.__vfSetTime = function(t) {"
-        + "var p = __vfEaseOut(t / 0.6);"
+        + "var p = __vfEaseOut(t / 0.45);"
         + "var el = document.getElementById('compareCard');"
         + "if (el) { el.style.opacity = String(p);"
         + "el.style.transform = 'translateY(' + ((1-p)*24) + 'px)'; }"
@@ -623,7 +625,7 @@ def _timeline_steps(
         + "el.style.transform = 'translateY(' + ((1-p)*20) + 'px)'; }"
         + "}"
         + "var card = document.getElementById('stepsCard');"
-        + "if (card) { card.style.opacity = String(__vfEaseOut(t / 0.5)); }"
+        + "if (card) { card.style.opacity = String(__vfEaseOut(t / 0.45)); }"
         + "};"
     )
     return body, script
@@ -646,7 +648,7 @@ def _quote_card(
     )
     script = (
         "window.__vfSetTime = function(t) {"
-        + "var p = __vfEaseOut(t / 0.7);"
+        + "var p = __vfEaseOut(t / 0.45);"
         + "var el = document.getElementById('quoteCard');"
         + "if (el) { el.style.opacity = String(p);"
         + "el.style.transform = 'scale(' + (0.94 + 0.06 * p) + ')'; }"
@@ -688,10 +690,55 @@ def _bullet_checklist(
         + "el.style.transform = 'translateX(' + ((1-p)*24) + 'px)'; }"
         + "}"
         + "var card = document.getElementById('checkCard');"
-        + "if (card) { card.style.opacity = String(__vfEaseOut(t / 0.5)); }"
+        + "if (card) { card.style.opacity = String(__vfEaseOut(t / 0.45)); }"
         + "};"
     )
     return body, script
+
+
+_MIN_READABLE_FLOOR_SEC: dict[str, float] = {
+    "lower_third": 4.5,
+    "kpi_counter": 4.5,
+    "kinetic_title": 4.5,
+    "callout_box": 5.5,
+    "news_card": 5.5,
+    "quote_card": 5.5,
+    "bar_chart": 6.5,
+    "line_chart": 6.5,
+    "donut_chart": 6.5,
+    "bullet_checklist": 6.5,
+    "comparison_table": 7.5,
+    "timeline_steps": 7.5,
+}
+_SKIP_WORD_KEYS = {"accent_color", "color"}
+
+
+def _count_param_words(value: Any) -> int:
+    if isinstance(value, str):
+        return sum(
+            1 for token in value.split()
+            if any(character.isalnum() for character in token)
+        )
+    if isinstance(value, dict):
+        return sum(
+            _count_param_words(item)
+            for key, item in value.items()
+            if str(key) not in _SKIP_WORD_KEYS
+        )
+    if isinstance(value, (list, tuple, set)):
+        return sum(_count_param_words(item) for item in value)
+    return 0
+
+
+def compute_min_readable_duration(
+    template: str,
+    params: dict[str, Any] | None = None,
+) -> float:
+    """Minimum on-screen time so the graphic text can be read."""
+    floor = _MIN_READABLE_FLOOR_SEC.get(str(template), 4.5)
+    words = _count_param_words(params or {})
+    by_words = min(12.0, round(words / 2.5 + 1.8, 1))
+    return max(floor, by_words)
 
 
 TEMPLATE_SCREEN_ZONES: dict[str, str] = {

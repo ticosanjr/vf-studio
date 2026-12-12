@@ -1104,6 +1104,60 @@ def cleanup_unused_broll_pool(output_dir: Path) -> dict[str, Any]:
     }
 
 
+def _resolve_v2_overlaps(
+    placements: list[BrollPlacement],
+) -> tuple[list[BrollPlacement], list[str]]:
+    """Guarantee strict non-overlap of approved placements in V2.
+
+    Approved placements are processed in start order: when the next
+    starts before ``prev.end + 0.10``, the previous end is trimmed if
+    it keeps >= 1.8 s; otherwise the next start is pushed to
+    ``prev.end + 0.10`` if it keeps >= 1.5 s, else it is dropped with
+    a ``broll_overlap_dropped`` warning. Unapproved placements keep
+    their windows (review-only). Output is chronological.
+    """
+    warnings: list[str] = []
+    approved = sorted(
+        (item for item in placements if item.approved),
+        key=lambda item: (float(item.start_sec), float(item.end_sec)),
+    )
+    kept_approved: list[BrollPlacement] = []
+    for placement in approved:
+        if not kept_approved:
+            kept_approved.append(placement)
+            continue
+        previous = kept_approved[-1]
+        if float(placement.start_sec) >= float(previous.end_sec) + 0.10 - 1e-9:
+            kept_approved.append(placement)
+            continue
+        trimmed_end = float(placement.start_sec) - 0.10
+        if trimmed_end - float(previous.start_sec) >= 1.8:
+            kept_approved[-1] = previous.model_copy(
+                update={"end_sec": round(trimmed_end, 6)}
+            )
+            kept_approved.append(placement)
+            continue
+        pushed_start = float(previous.end_sec) + 0.10
+        if float(placement.end_sec) - pushed_start >= 1.5:
+            kept_approved.append(
+                placement.model_copy(
+                    update={"start_sec": round(pushed_start, 6)}
+                )
+            )
+            continue
+        warnings.append("broll_overlap_dropped")
+    # Unapproved placements keep their windows; output chronological.
+    normalized = [
+        item for item in placements if not item.approved
+    ] + kept_approved
+    return (
+        sorted(
+            normalized,
+            key=lambda item: (float(item.start_sec), float(item.end_sec)),
+        ),
+        warnings,
+    )
+
 def apply_broll_project(
     *,
     output_dir: Path,
@@ -1141,6 +1195,7 @@ def apply_broll_project(
     output.mkdir(parents=True, exist_ok=True)
     if overrides_path is not None:
         parsed = _apply_review_overrides(parsed, Path(overrides_path))
+    parsed, _overlap_warnings = _resolve_v2_overlaps(parsed)
     transcript: EditedTranscript | None
     if job_state_path is not None:
         job_path = _prepare_job_copy(Path(job_state_path), output)
@@ -1186,7 +1241,7 @@ def apply_broll_project(
     prepared_dir.mkdir(parents=True, exist_ok=True)
     assets: list[AssetEntry] = []
     review_items: list[ReviewItem] = []
-    warnings: list[str] = []
+    warnings: list[str] = list(_overlap_warnings)
     _seen_sources: set[str] = set()
     for _placement, _local in resolved:
         for _key in {

@@ -91,9 +91,9 @@ def test_last_word_extends_to_sentence_end() -> None:
     )
     rows = _dialogue_rows(render_ass(chunks))
     last_end = _ass_seconds(rows[-1][2])
-    # v2.6 hard ceiling: "ultima" (6 chars) caps at 0.91 s from 1.0 s,
-    # so the extended tail no longer reaches the sentence end.
-    assert 1.85 <= last_end <= 1.97
+    # v2.9 ceiling: "ultima" (6 chars) caps at 0.88 s from 1.0 s;
+    # ASS last event ends at word end + 0.12 linger allowance.
+    assert 1.85 <= last_end <= 2.05
 
 
 def test_active_word_slots_have_zero_flicker() -> None:
@@ -873,8 +873,8 @@ def test_final_word_duration_cap_with_gap() -> None:
         preset="editorial_gold",
         tail_linger_sec=0.0,
     )
-    # cap = 0 + max(0.38, 4*0.12+0.24) = 0.72
-    assert chunks[0].words[0].end_sec == pytest.approx(0.72, abs=0.02)
+    # cap = max(0.45, min(1.25, 4*0.11+0.22)) = 0.66
+    assert chunks[0].words[0].end_sec == pytest.approx(0.66, abs=0.02)
 
 
 def test_aligner_partial_cut_cache_reason_trimmed_clips(
@@ -981,7 +981,9 @@ def test_clamp_chunks_to_edited_audio_stretched_word() -> None:
         end_sec=4.5,
         preset=preset,
     )
-    clamped = clamp_chunks_to_edited_audio([chunk], audio, sample_rate)
+    clamped, _n = clamp_chunks_to_edited_audio(
+        [chunk], audio, sample_rate
+    )
     assert clamped[0].words[-1].end_sec <= 1.40
     assert clamped[0].words[-1].end_sec >= 1.28
     assert clamped[0].end_sec == clamped[0].words[-1].end_sec
@@ -999,7 +1001,7 @@ def test_clamp_chunks_to_edited_audio_stretched_word() -> None:
         end_sec=4.5,
         preset=preset,
     )
-    untouched = clamp_chunks_to_edited_audio(
+    untouched, _n2 = clamp_chunks_to_edited_audio(
         [muted], np.zeros_like(audio), sample_rate
     )
     assert untouched[0].words[-1].end_sec == pytest.approx(4.5)
@@ -1024,7 +1026,7 @@ def test_chunker_last_word_ceiling_without_audio() -> None:
     last = chunks[-1].words[-1]
     assert last.text == "brilha"
     assert last.end_sec - last.start_sec <= 0.95
-    assert chunks[-1].end_sec == last.end_sec
+    assert last.end_sec <= chunks[-1].end_sec <= last.end_sec + 0.12 + 1e-6
 
 
 def test_aligner_textual_reuse_with_temporal_shift(
@@ -1139,3 +1141,50 @@ def test_aligner_textual_reuse_picks_nearest_occurrence(
     assert sentence.words[0].source_start_sec == pytest.approx(198.0)
     assert sentence.words[0].source_end_sec == pytest.approx(198.2)
     assert sentence.words[1].source_end_sec == pytest.approx(198.4)
+
+
+def test_clamp_chunks_internal_long_word() -> None:
+    from vf_captions.aligner import clamp_chunks_to_edited_audio
+    from vf_captions.models import CaptionChunk, CaptionWordTiming
+    from vf_captions.presets import resolve_preset
+
+    sample_rate = 16000
+
+    def _tone(seconds: float) -> np.ndarray:
+        return (
+            np.sin(
+                2
+                * np.pi
+                * 440
+                * np.arange(int(seconds * sample_rate))
+                / sample_rate
+            )
+            * 0.5
+        )
+
+    audio = np.concatenate(
+        [_tone(1.0), np.zeros(sample_rate), _tone(1.0)]
+    ).astype(np.float32)
+    preset = resolve_preset("editorial_gold", 1920, 1080)
+    chunk = CaptionChunk(
+        words=[
+            CaptionWordTiming(
+                text="aa", start_sec=0.0, end_sec=0.5, line_index=0
+            ),
+            CaptionWordTiming(
+                text="longa", start_sec=0.5, end_sec=2.0, line_index=0
+            ),
+            CaptionWordTiming(
+                text="cc", start_sec=2.0, end_sec=2.5, line_index=0
+            ),
+        ],
+        start_sec=0.0,
+        end_sec=2.5,
+        preset=preset,
+    )
+    clamped, count = clamp_chunks_to_edited_audio(
+        [chunk], audio, sample_rate
+    )
+    assert count == 1
+    assert clamped[0].words[1].end_sec <= 1.2
+    assert clamped[0].words[1].end_sec >= 1.0

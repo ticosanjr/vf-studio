@@ -24,15 +24,36 @@ def write_text_atomic(
     temporary = target.with_name(
         f".{target.name}.{uuid4().hex}.tmp"
     )
+    delays = (0.02, 0.05, 0.10, 0.20, 0.40)
     try:
         temporary.write_text(content, encoding=encoding)
-        temporary.replace(target)
+        for attempt in range(len(delays) + 1):
+            try:
+                os.replace(temporary, target)
+                break
+            except PermissionError:
+                if attempt >= len(delays):
+                    raise
+                time.sleep(delays[attempt])
     finally:
         temporary.unlink(missing_ok=True)
     return target
 
 
 _write_text_atomic = write_text_atomic
+
+
+def resolve_shared_cache_dir(
+    output_dir: Path,
+    shared_cache_dir: str | Path | None = None,
+) -> Path:
+    """Explicit arg > ``VF_STUDIO_CACHE_DIR`` > ``output/cache``."""
+    if shared_cache_dir:
+        return Path(shared_cache_dir).expanduser()
+    env_value = os.environ.get("VF_STUDIO_CACHE_DIR", "").strip()
+    if env_value:
+        return Path(env_value).expanduser()
+    return Path(output_dir) / "cache"
 
 
 class SearchCache:

@@ -421,7 +421,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-audio-mcp.exe",
         "taskkill /f /im vf-shorts-mcp.exe",
         "taskkill /f /im vf-motion-mcp.exe",
-        "vf-studio v2.8.0",
+        "vf-studio v2.9.0",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -441,16 +441,16 @@ def test_unified_bats_and_wrappers_contract() -> None:
     assert "pause" in prepared
     assert "--profile" in preparer
     assert "PROFILE" in preparer
-    assert "vf-studio v2.8.0" in preparer
+    assert "vf-studio v2.9.0" in preparer
 
     for package, version, root_bat, root_prepare in (
-        ("vf-core", "v1.6.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-core", "v1.7.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-cut", "v4.4.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-captions", "v1.7.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-broll", "v1.7.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-audio", "v1.7.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-shorts", "v1.4.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-motion", "v1.6.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-captions", "v1.8.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-broll", "v1.8.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-audio", "v1.8.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-shorts", "v1.5.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-motion", "v1.7.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
     ):
         install_wrapper = (
             REPO_ROOT / package / f"instalar_{package.replace('-', '_')}.bat"
@@ -466,7 +466,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
-    assert "vf-studio v2.8.0" in preparer
+    assert "vf-studio v2.9.0" in preparer
 
 
 def test_register_recipes_preserve_custom_agents_and_commands(
@@ -831,3 +831,68 @@ def test_studio_setup_write_config_preserves_bom_no_tmp(
     assert payload == {"mcp": {"x": {}}}
     assert list(tmp_path.glob("*.tmp")) == []
     assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_recipe_v290_pipeline_order_and_terms() -> None:
+    recipe = (
+        REPO_ROOT / "recipes" / "teste_completo.md"
+    ).read_text(encoding="utf-8")
+    # Canonical order: cut -> broll -> motion -> audio -> captions.
+    order = [
+        recipe.index("## Etapa 1 — `vf-cut`"),
+        recipe.index("## Etapa 2 — `vf-broll`"),
+        recipe.index("## Etapa 3 — `vf-motion`"),
+        recipe.index("## Etapa 4 — `vf-audio`"),
+        recipe.index("## Etapa 5 — `vf-captions`"),
+        recipe.index("## Etapa 6 — `vf-shorts`"),
+        recipe.index("## Etapa 7 — Validação final"),
+    ]
+    assert order == sorted(order)
+    for fragment in (
+        "anchor_text",
+        "enforce_reading_time",
+        "screen_speaker_split",
+        "allow_attribution",
+        "--summary",
+        "shared_cache_dir",
+        "pre_roll_sec=0.15",
+        "dialogue_a1_norm.wav",
+    ):
+        assert fragment in recipe, fragment
+    # Motion renders directly via motion_apply (no duplicated
+    # standalone graphic renders), audio before captions.
+    assert "`motion_render_graphic` duplicado" in recipe
+    assert "motion_apply` direto" in recipe
+    assert recipe.index("voice_polish") < recipe.index(
+        "## Etapa 5 — `vf-captions`"
+    )
+
+    youtube = (
+        REPO_ROOT / "recipes" / "youtube.md"
+    ).read_text(encoding="utf-8")
+    youtube_order = [
+        youtube.index("**B-roll (`vf-broll`)**"),
+        youtube.index("**Motion (`vf-motion`)**"),
+        youtube.index("**Áudio (`vf-audio`)**"),
+        youtube.index("**Legendas (`vf-captions`)**"),
+        youtube.index("**Validação (`vf-core`)**"),
+    ]
+    assert youtube_order == sorted(youtube_order)
+    for fragment in (
+        "anchor_text",
+        "enforce_reading_time",
+        "allow_attribution",
+        "--summary",
+        "screen_speaker_split",
+    ):
+        assert fragment in youtube or fragment in recipe, fragment
+    assert "screen_speaker_split" in (
+        REPO_ROOT / "recipes" / "shorts.md"
+    ).read_text(encoding="utf-8")
+    assert "~/.vf-studio/.env" in (
+        REPO_ROOT / "docs" / "APIS_E_CHAVES.md"
+    ).read_text(encoding="utf-8")
+
+    # Old plan files removed in the v2.9.0 cleanup.
+    assert not (REPO_ROOT / "PLAN-vf-studio-v2.7.0.md").exists()
+    assert not (REPO_ROOT / "PLAN-vf-studio-v2.8.0.md").exists()

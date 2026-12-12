@@ -26,7 +26,7 @@ from vf_core.ffmpeg import (
     run_ffmpeg_safe,
 )
 from vf_core.progress import compute_task_timeout
-from vf_core.workspace import SearchCache
+from vf_core.workspace import SearchCache, resolve_shared_cache_dir
 
 from .cues import SFX_TAXONOMY
 from .models import AudioCandidate, AudioKind, AudioProvider
@@ -37,6 +37,29 @@ USER_AGENT = (
 )
 HTTP_TIMEOUT_SEC = 20.0
 MAX_SFX_DURATION_SEC = 45.0
+SFX_MAX_SOURCE_DURATION_SEC = 3.5
+_SFX_REJECT_TERMS = (
+    "laser",
+    "alien",
+    "horror",
+    "scream",
+    "monster",
+    "siren",
+    "alarm",
+    "explosion",
+    "gun",
+    "laugh",
+    "voice",
+    "speech",
+    "pack",
+    "collection",
+    "compilation",
+    "loop",
+    "ambience",
+    "music",
+    "song",
+    "melody",
+)
 SFX_TRIM_MAX_SEC = 2.5
 MIN_MUSIC_DURATION_SEC = 10.0
 RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
@@ -190,6 +213,13 @@ def _is_speech_blocked(
     if not folded.strip():
         return False
     return any(term in folded for term in _SFX_SPEECH_BLOCKLIST)
+
+
+def _is_rejected_sfx(*fields: str) -> bool:
+    folded = " ".join(str(field or "") for field in fields).casefold()
+    if not folded.strip():
+        return False
+    return any(term in folded for term in _SFX_REJECT_TERMS)
 
 
 def _online_candidate(
@@ -1150,6 +1180,7 @@ def _persist_audio_catalog(
             catalog = existing
     for candidate in candidates:
         catalog[candidate.candidate_id] = {
+            "candidate_id": candidate.candidate_id,
             "local_path": candidate.local_path,
             "kind": candidate.kind,
             "provider": candidate.provider,
@@ -1247,7 +1278,9 @@ def search_audio(
     transport: httpx.BaseTransport | None = None,
     allow_vocals: bool = False,
     use_cache: bool = True,
-    min_duration_sec: float = 60.0,
+    min_duration_sec: float | None = None,
+    max_duration_sec: float | None = None,
+    shared_cache_dir: str | Path | None = None,
 ) -> tuple[list[AudioCandidate], list[str]]:
     """Cascade free providers, download valid audio and return warnings."""
     load_workspace_env()
@@ -1258,6 +1291,16 @@ def search_audio(
         raise ValueError("invalid_kind")
     if limit <= 0:
         return [], []
+    resolved_min_duration = (
+        float(min_duration_sec)
+        if min_duration_sec is not None
+        else (60.0 if kind == "music" else 0.0)
+    )
+    sfx_max_duration = (
+        float(max_duration_sec)
+        if max_duration_sec is not None
+        else SFX_MAX_SOURCE_DURATION_SEC
+    )
     order = _provider_order(
         kind,
         providers,
@@ -1269,10 +1312,14 @@ def search_audio(
     if kind == "sfx" and providers and "coverr" in providers:
         warnings.append("coverr_supports_music_only")
     cache = (
-        SearchCache(output / "cache", ttl_sec=86400.0)
+        SearchCache(
+            resolve_shared_cache_dir(output, shared_cache_dir),
+            ttl_sec=86400.0,
+        )
         if use_cache
         else None
     )
+    sfx_long_filtered = {"value": False}
     cache_key = "|".join(
         [
             kind,
@@ -1282,7 +1329,8 @@ def search_audio(
             f"prefer={prefer_local}",
             f"limit={limit}",
             f"local={local_audio_dir}",
-            f"mindur={min_duration_sec}",
+            f"mindur={resolved_min_duration}",
+            f"maxdur={sfx_max_duration if kind == 'sfx' else '' }",
             query,
         ]
     )
@@ -1408,6 +1456,21 @@ def search_audio(
                     and _is_vocal_title(candidate.title)
                 ):
                     continue
+                if kind == "sfx" and _is_rejected_sfx(
+                    candidate.title,
+                    candidate.source_url,
+                    candidate.download_url,
+                    candidate.creator,
+                    candidate.local_path,
+                ):
+                    continue
+                if (
+                    kind == "sfx"
+                    and candidate.duration_sec > sfx_max_duration
+                    and candidate.duration_sec > 0
+                ):
+                    sfx_long_filtered["value"] = True
+                    continue
                 if kind == "sfx" and _is_speech_blocked(
                     candidate.title,
                     candidate.source_url,
@@ -1441,6 +1504,13 @@ def search_audio(
                     warnings.append(
                         f"{provider}: {type(exc).__name__}: {exc}"
                     )
+                    continue
+                if (
+                    kind == "sfx"
+                    and validated.duration_sec > sfx_max_duration
+                ):
+                    sfx_long_filtered["value"] = True
+                    Path(validated.local_path).unlink(missing_ok=True)
                     continue
                 if validated.query != effective_query:
                     validated = validated.model_copy(
@@ -1513,9 +1583,11 @@ def search_audio(
                         break
                 if results:
                     break
-    if kind == "music" and results and min_duration_sec > 0:
+    if kind == "music" and results and resolved_min_duration > 0:
         long_tracks = [
-            c for c in results if c.duration_sec >= min_duration_sec
+            c
+            for c in results
+            if c.duration_sec >= resolved_min_duration
         ]
         if long_tracks:
             results = long_tracks
@@ -1533,6 +1605,8 @@ def search_audio(
                 for candidate in results
             ],
         )
+    if kind == "sfx" and not results and sfx_long_filtered["value"]:
+        warnings.append("sfx_candidates_exceeded_max_duration")
     if not results:
         warnings.append(f"audio_search_no_results: {query}")
     _persist_audio_catalog(output, results)

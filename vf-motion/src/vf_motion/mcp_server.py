@@ -31,7 +31,12 @@ from vf_core.transcript import resolve_transcript
 
 from . import __version__
 from .camera_fx import suggest_camera_fx
-from .models import MotionGraphicSpec, MotionTemplateKind, WebScrollSpec
+from .models import (
+    MotionGraphicSpec,
+    MotionPlacement,
+    MotionTemplateKind,
+    WebScrollSpec,
+)
 from .pipeline import apply_motion_project, render_motion_kdenlive
 from .renderer import (
     capture_web_scroll_mp4,
@@ -59,8 +64,9 @@ _FIX_HINTS = {
         "Use start_sec/end_sec dentro da duração do BaseTimeline."
     ),
     "unknown_motion_template": (
-        "Use um dos 6 templates: kpi_counter, bar_chart, lower_third, "
-        "news_card, kinetic_title, callout_box."
+        "Use um dos 12 templates: kpi_counter, bar_chart, lower_third, "
+        "news_card, kinetic_title, callout_box, line_chart, donut_chart, "
+        "comparison_table, timeline_steps, quote_card, bullet_checklist."
     ),
     "browser_not_found": (
         "Instale Edge/Chrome local ou defina o browser do sistema."
@@ -271,7 +277,7 @@ def motion_templates_impl() -> dict[str, Any]:
 
 @mcp.tool
 def motion_templates() -> dict[str, Any]:
-    """List the six Web Animation templates and example parameters."""
+    """List the twelve Web Animation templates and example parameters."""
     return motion_templates_impl()
 
 
@@ -439,12 +445,15 @@ def _resolve_from(base: Path, raw: str) -> Path:
     return path if path.is_absolute() else base / path
 
 
-def _load_transcript_and_broll(
+def _load_transcript_and_manifests(
     job_state_path: str,
     video_path: str,
     transcript_path: str,
-) -> tuple[EditedTranscript, StageManifest | None]:
+) -> tuple[
+    EditedTranscript, StageManifest | None, StageManifest | None
+]:
     broll_manifest: StageManifest | None = None
+    motion_manifest: StageManifest | None = None
     if job_state_path:
         job_path = Path(job_state_path).expanduser()
         job = read_json_model(job_path, JobState)
@@ -468,7 +477,17 @@ def _load_transcript_and_broll(
                     )
                 except ValueError:
                     broll_manifest = None
-        return transcript, broll_manifest
+        motion_raw = job.manifests.get("motion")
+        if motion_raw:
+            motion_path = _resolve_from(job_path.parent, motion_raw)
+            if motion_path.is_file():
+                try:
+                    motion_manifest = read_json_model(
+                        motion_path, StageManifest
+                    )
+                except ValueError:
+                    motion_manifest = None
+        return transcript, broll_manifest, motion_manifest
     if not video_path:
         raise ValueError("missing_motion_input")
     video = Path(video_path).expanduser().resolve()
@@ -479,7 +498,7 @@ def _load_transcript_and_broll(
         ),
         work_dir=video.parent,
     )
-    return transcript, None
+    return transcript, None, None
 
 
 @tool_guard
@@ -487,14 +506,16 @@ def motion_suggest_camera_fx_impl(
     job_state_path: str = "",
     video_path: str = "",
     transcript_path: str = "",
-    max_effects: int = 12,
-    min_gap_sec: float = 18.0,
+    max_effects: int = 0,
+    min_gap_sec: float = 35.0,
 ) -> dict[str, Any]:
-    """Suggest V1 camera effects from spoken content, avoiding B-roll."""
-    transcript, broll_manifest = _load_transcript_and_broll(
-        job_state_path,
-        video_path,
-        transcript_path,
+    """Suggest semantic V1 camera effects, avoiding B-roll and WebMs."""
+    transcript, broll_manifest, motion_manifest = (
+        _load_transcript_and_manifests(
+            job_state_path,
+            video_path,
+            transcript_path,
+        )
     )
     base_timeline = None
     if job_state_path:
@@ -512,8 +533,9 @@ def motion_suggest_camera_fx_impl(
     suggestions = suggest_camera_fx(
         transcript,
         broll_manifest=broll_manifest,
+        motion_manifest=motion_manifest,
         base_timeline=base_timeline,
-        max_effects=max_effects,
+        max_effects=max_effects if max_effects > 0 else None,
         min_gap_sec=min_gap_sec,
     )
     return {
@@ -530,10 +552,15 @@ def motion_suggest_camera_fx(
     job_state_path: str = "",
     video_path: str = "",
     transcript_path: str = "",
-    max_effects: int = 12,
-    min_gap_sec: float = 18.0,
+    max_effects: int = 0,
+    min_gap_sec: float = 35.0,
 ) -> dict[str, Any]:
-    """Suggest V1 camera effects from spoken content, avoiding B-roll."""
+    """Suggest semantic V1 camera effects, avoiding B-roll and WebMs.
+
+    ``max_effects=0`` usa a cota proporcional automática; gatilhos
+    somente em ênfases semânticas reais (hook, pivô, métrica com
+    unidade, pergunta direta, fechamento).
+    """
     return motion_suggest_camera_fx_impl(
         job_state_path=job_state_path,
         video_path=video_path,
@@ -579,7 +606,7 @@ def motion_apply_impl(
 @mcp.tool
 def motion_apply(
     output_dir: str,
-    items: list[dict[str, Any]],
+    items: list[MotionPlacement],
     job_state_path: str = "",
     video_path: str = "",
     transcript_path: str = "",
@@ -588,7 +615,18 @@ def motion_apply(
     fallback_on_matte_error: bool = False,
     allow_matte_download: bool = False,
 ) -> dict[str, Any]:
-    """Apply motion items to a cumulative Kdenlive project."""
+    """Apply motion items to a cumulative Kdenlive project.
+
+    Cada item tem ``kind`` (graphic, perspective_25d, text_behind,
+    web_scroll, camera_fx), ``start_sec``/``end_sec`` e ``asset_id``
+    opcional (auto g01/persp01/tb01). ``graphic`` aceita ``template``
+    com ``params`` (ex.: kpi_counter com ``value_to`` float) ou
+    ``local_path`` de WebM pré-renderizado com alfa; ``anchor_text``
+    sincroniza o início à palavra falada e
+    ``enforce_reading_time`` garante o tempo mínimo de leitura.
+    ``perspective_25d`` usa ``preset`` tilt_left/tilt_right (ou
+    ``corners`` custom) com ``local_path``.
+    """
     return motion_apply_impl(
         output_dir=output_dir,
         items=items,

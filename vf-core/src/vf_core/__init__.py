@@ -1,6 +1,6 @@
 """vf-core: shared media, transcript and review primitives."""
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 
 from .contracts import KdenliveGuide
 from .env import (
@@ -9,6 +9,7 @@ from .env import (
     mask_secret,
     resolve_workspace_env_path,
     upsert_env_key,
+    user_env_path,
 )
 from .envelope import (
     BaseTimeline,
@@ -50,11 +51,14 @@ from .workspace import (
     build_project_dashboard_html,
     build_youtube_upload_md,
     clean_project_cache,
+    resolve_shared_cache_dir,
     write_text_atomic,
 )
 
 __all__ = [
     "__version__",
+    "resolve_shared_cache_dir",
+    "user_env_path",
     "load_channel_profile",
     "list_channel_profiles",
     "build_youtube_upload_md",

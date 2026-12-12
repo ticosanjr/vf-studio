@@ -28,6 +28,7 @@ from vf_core.transcript import resolve_transcript
 
 from . import __version__
 from .cues import suggest_audio_cues
+from .models import MusicPlacement, SfxPlacement
 from .pipeline import apply_audio_project, render_audio_kdenlive
 from .providers import cleanup_unused_audio_pool, providers_status, search_audio
 
@@ -158,6 +159,29 @@ def _health_payload() -> dict[str, Any]:
     except CoreMediaError:
         pass
     melt = find_melt()
+    provider_status = providers_status()
+    keyed = [
+        name
+        for name in ("freesound", "jamendo", "coverr")
+        if provider_status[name]["configured"]
+    ]
+    keyless = [
+        name
+        for name in ("openverse", "wikimedia", "archive", "local")
+        if provider_status[name]["configured"]
+    ]
+    capability_summary = {
+        "keyed_providers": keyed,
+        "keyless_providers": keyless,
+        "degraded_keyless": not keyed,
+        "hint": (
+            "Sem FREESOUND/JAMENDO/COVERR configurados: a busca usa "
+            "apenas provedores keyless/locais (openverse/wikimedia/"
+            "archive), com menor cobertura de SFX/música curada."
+            if not keyed
+            else "Provedores com chave configurados."
+        ),
+    }
     return {
         "ok": bool(ffmpeg and ffprobe),
         "version": __version__,
@@ -167,7 +191,8 @@ def _health_payload() -> dict[str, Any]:
         "melt_path": str(melt) if melt is not None else None,
         "melt_ok": melt is not None,
         "nvenc": nvenc_payload,
-        "providers": providers_status(),
+        "providers": provider_status,
+        "capability_summary": capability_summary,
     }
 
 
@@ -302,6 +327,7 @@ def audio_suggest_cues_impl(
     transcript_path: str = "",
     max_sfx: int = 10,
     min_sfx_gap_sec: float = 6.0,
+    basic_only: bool = True,
 ) -> dict[str, Any]:
     """Suggest one music bed plus spaced SFX cues from the timeline."""
     transcript, job, job_path = _load_transcript(
@@ -317,6 +343,7 @@ def audio_suggest_cues_impl(
         captions_plan_path=_find_captions_plan(job, job_path),
         max_sfx=max_sfx,
         min_sfx_gap_sec=min_sfx_gap_sec,
+        basic_only=basic_only,
     )
     return {
         "ok": True,
@@ -334,6 +361,7 @@ def audio_suggest_cues(
     transcript_path: str = "",
     max_sfx: int = 10,
     min_sfx_gap_sec: float = 6.0,
+    basic_only: bool = True,
 ) -> dict[str, Any]:
     """Suggest one music bed plus spaced SFX cues from the timeline."""
     return audio_suggest_cues_impl(
@@ -342,6 +370,7 @@ def audio_suggest_cues(
         transcript_path=transcript_path,
         max_sfx=max_sfx,
         min_sfx_gap_sec=min_sfx_gap_sec,
+        basic_only=basic_only,
     )
 
 
@@ -357,7 +386,9 @@ def audio_search_impl(
     providers: list[str] | None = None,
     allow_vocals: bool = False,
     use_cache: bool = True,
-    min_duration_sec: float = 60.0,
+    min_duration_sec: float | None = None,
+    max_duration_sec: float | None = None,
+    shared_cache_dir: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid audio."""
     candidates, warnings = search_audio(
@@ -371,6 +402,8 @@ def audio_search_impl(
         providers=providers,
         allow_vocals=allow_vocals,
         min_duration_sec=min_duration_sec,
+        max_duration_sec=max_duration_sec,
+        shared_cache_dir=shared_cache_dir or None,
         use_cache=use_cache,
     )
     return {
@@ -398,7 +431,9 @@ def audio_search(
     providers: list[str] | None = None,
     allow_vocals: bool = False,
     use_cache: bool = True,
-    min_duration_sec: float = 60.0,
+    min_duration_sec: float | None = None,
+    max_duration_sec: float | None = None,
+    shared_cache_dir: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid audio."""
     return audio_search_impl(
@@ -413,6 +448,8 @@ def audio_search(
         allow_vocals=allow_vocals,
         use_cache=use_cache,
         min_duration_sec=min_duration_sec,
+        max_duration_sec=max_duration_sec,
+        shared_cache_dir=shared_cache_dir,
     )
 
 
@@ -469,10 +506,10 @@ def audio_apply(
     job_state_path: str = "",
     video_path: str = "",
     transcript_path: str = "",
-    music: list[dict[str, Any]] | None = None,
-    music_tracks: list[dict[str, Any]] | None = None,
+    music: list[MusicPlacement] | None = None,
+    music_tracks: list[MusicPlacement] | None = None,
     crossfade_sec: float = 2.0,
-    sfx: list[dict[str, Any]] | None = None,
+    sfx: list[SfxPlacement] | None = None,
     voice_polish: str = "clean",
     ducking_mode: str = "tight_adaptive",
     normalize_dialogue: bool = True,
@@ -482,7 +519,14 @@ def audio_apply(
     generate_review_html: bool = True,
     project_name: str = "",
 ) -> dict[str, Any]:
-    """Apply dialogue gain, ducked music and SFX without generating MP4."""
+    """Apply dialogue gain, ducked music and SFX without generating MP4.
+
+    ``music``/``music_tracks`` são ``MusicPlacement`` (``asset_id``
+    opcional: derivado de ``candidate_id``, do stem de ``local_path``
+    ou ``music_XX``) e ``sfx`` são ``SfxPlacement``
+    (``at_sec``/``max_duration_sec``/``category``); ``candidate_id``
+    puro resolve ``local_path`` e créditos via ``audio_catalog.json``.
+    """
     return audio_apply_impl(
         output_dir=output_dir,
         job_state_path=job_state_path,

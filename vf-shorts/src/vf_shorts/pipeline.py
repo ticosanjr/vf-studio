@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import statistics
 from datetime import UTC, datetime
@@ -47,6 +48,7 @@ from vf_core.transcript import resolve_transcript
 
 from .face_tracker import (
     build_smoothed_crop_keyframes,
+    compute_safe_face_crop,
     track_speaker_from_segments_detailed,
 )
 from .models import (
@@ -396,6 +398,218 @@ def _cover_crop_spec(
     )
 
 
+def _median_point_values(
+    points: list[FaceTrackPoint],
+) -> tuple[float, float, float, float, bool]:
+    """(cx, cy, bw, bh, in_corner) medians; in_corner if any point is."""
+    if not points:
+        return 0.5, 0.5, 0.0, 0.0, False
+    return (
+        float(statistics.median(point.cx for point in points)),
+        float(statistics.median(point.cy for point in points)),
+        float(statistics.median(point.bw for point in points)),
+        float(statistics.median(point.bh for point in points)),
+        any(point.in_corner for point in points),
+    )
+
+
+def _safe_face_crop_spec(
+    points: list[FaceTrackPoint],
+    *,
+    source_width: int,
+    source_height: int,
+    target_width: int,
+    target_height: int,
+    tight_head: bool = False,
+    force: bool = False,
+) -> KdenliveCropSpec | None:
+    """Safe face crop from median point (None when no size known)."""
+    if not points and not force:
+        return None
+    cx, cy, bw, bh, _corner = _median_point_values(points)
+    if not force and bw <= 0 and bh <= 0:
+        return None
+    crop_w, crop_h, crop_x, crop_y = compute_safe_face_crop(
+        int(source_width),
+        int(source_height),
+        int(target_width),
+        int(target_height),
+        cx=cx,
+        cy=cy,
+        bw=bw,
+        bh=bh,
+        tight_head=tight_head,
+    )
+    return KdenliveCropSpec(
+        left=int(crop_x),
+        top=int(crop_y),
+        right=int(source_width) - int(crop_x) - int(crop_w),
+        bottom=int(source_height) - int(crop_y) - int(crop_h),
+    )
+
+
+def _screen_area_crop_spec(
+    points: list[FaceTrackPoint],
+    *,
+    source_width: int,
+    source_height: int,
+    aspect: float,
+) -> KdenliveCropSpec:
+    """Cover-aspect screen region, shifted away from a corner facecam."""
+    base = _cover_crop_spec(
+        source_width=int(source_width),
+        source_height=int(source_height),
+        aspect=float(aspect),
+        center_x_frac=0.5,
+        center_y_frac=0.5,
+    )
+    _cx, _cy, bw, _bh, in_corner = _median_point_values(points)
+    if not in_corner or bw <= 0:
+        return base
+    cx = _median_point_values(points)[0]
+    crop_w = int(source_width) - int(base.left) - int(base.right)
+    margin = int(0.04 * source_width)
+    if cx < 0.5:
+        desired_left = int((cx + bw / 2.0) * source_width) + margin
+        left = min(
+            max(int(base.left), desired_left),
+            max(0, int(source_width) - crop_w),
+        )
+    else:
+        desired_right = int((cx - bw / 2.0) * source_width) - margin
+        left = max(
+            min(int(base.left), desired_right - crop_w),
+            0,
+        )
+    return base.model_copy(
+        update={
+            "left": int(left),
+            "right": int(source_width) - int(left) - crop_w,
+        }
+    )
+
+
+_ALIGNED_SAMPLE_RATE = 48000
+
+
+def _propagate_aligned_words(
+    original_job: JobState | None,
+    original_job_dir: Path | None,
+    short_dir: Path,
+    start_sec: float,
+    end_sec: float,
+) -> str:
+    """Copy vf-cut aligned_words entries overlapping the Short window.
+
+    Discovery mirrors vf-captions: the original job's
+    ``cut_aligned_words_path``, then ``aligned_words.json`` under the
+    project/job dirs (and their ``work/`` subdirs). Entry timestamps
+    are source-clock samples, preserved verbatim so the Short's
+    captions stage can reuse CTC timings (source times are kept by
+    the sliced transcript).
+    """
+    if original_job is None or original_job_dir is None:
+        return ""
+    candidates: list[Path] = []
+    if original_job.cut_aligned_words_path:
+        candidates.append(
+            _resolve_path(
+                original_job_dir, original_job.cut_aligned_words_path
+            )
+        )
+    project_dir = _resolve_path(original_job_dir, original_job.project_dir)
+    for base in (project_dir, original_job_dir, original_job_dir.parent):
+        candidates.extend(
+            [
+                base / "aligned_words.json",
+                base / "work" / "aligned_words.json",
+            ]
+        )
+    source_path = next(
+        (candidate for candidate in candidates if candidate.is_file()),
+        None,
+    )
+    if source_path is None:
+        return ""
+    try:
+        payload = json.loads(
+            source_path.read_text(encoding="utf-8-sig")
+        )
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+
+    def _keep(item: object) -> bool:
+        if not isinstance(item, dict):
+            return False
+        start_sample = item.get("start_sample")
+        end_sample = item.get("end_sample")
+        if (
+            isinstance(start_sample, bool)
+            or isinstance(end_sample, bool)
+            or not isinstance(start_sample, (int, float))
+            or not isinstance(end_sample, (int, float))
+        ):
+            return False
+        item_start = float(start_sample) / _ALIGNED_SAMPLE_RATE
+        item_end = float(end_sample) / _ALIGNED_SAMPLE_RATE
+        return item_end > float(start_sec) - 1.0 and (
+            item_start < float(end_sec) + 1.0
+        )
+
+    def _filter_value(value: object) -> Any:
+        if isinstance(value, dict) and isinstance(
+            value.get("entries"), list
+        ):
+            kept = [item for item in value["entries"] if _keep(item)]
+            return {**value, "entries": kept}
+        if isinstance(value, list):
+            return [item for item in value if _keep(item)]
+        return value
+
+    entries = payload.get("entries")
+    if isinstance(entries, dict):
+        filtered_entries = {
+            str(key): _filter_value(value)
+            for key, value in entries.items()
+        }
+        out_payload: dict[str, Any] = {
+            **payload,
+            "entries": filtered_entries,
+        }
+        has_items = any(
+            (
+                isinstance(value, list) and bool(value)
+            )
+            or (
+                isinstance(value, dict)
+                and bool(value.get("entries"))
+            )
+            for value in filtered_entries.values()
+        )
+    else:
+        filtered_entries = {
+            str(key): _filter_value(value)
+            for key, value in payload.items()
+            if key != "version"
+        }
+        out_payload = filtered_entries
+        if isinstance(payload.get("version"), str):
+            out_payload = {
+                "version": payload["version"],
+                **filtered_entries,
+            }
+        has_items = any(
+            isinstance(value, list) and bool(value)
+            for value in filtered_entries.values()
+        )
+    if not has_items:
+        return ""
+    dest = short_dir / "aligned_words.json"
+    write_json_atomic(dest, out_payload)
+    return str(dest.resolve())
+
 def _prepare_bottom_image(
     source: Path,
     dest: Path,
@@ -593,8 +807,10 @@ def create_short_project(
     base: BaseTimeline
     source_video: Path
     original_job: JobState | None = None
+    original_job_dir: Path | None = None
     if job_state_path is not None:
         original_job_path = Path(job_state_path).expanduser()
+        original_job_dir = original_job_path.resolve().parent
         original_job = read_json_model(original_job_path, JobState)
         base = _load_base_timeline(original_job, original_job_path)
         transcript = _load_transcript(
@@ -719,6 +935,13 @@ def create_short_project(
             target_width=int(target_width),
             target_height=int(target_height),
         )
+        safe_crop = _safe_face_crop_spec(
+            points,
+            source_width=source_width,
+            source_height=source_height,
+            target_width=int(target_width),
+            target_height=int(target_height),
+        )
         new_tracks: list[KdenliveTrackSpec] = []
         for track in sliced_base.tracks:
             if track.kind != "video":
@@ -727,13 +950,18 @@ def create_short_project(
             clips = [
                 clip.model_copy(
                     update={
+                        **(
+                            {"crop": safe_crop}
+                            if safe_crop is not None
+                            else {}
+                        ),
                         "transform_keyframes": [
                             KdenliveTransformKeyframe.model_validate(kf)
                             for kf in _keyframes_for_clip(
                                 global_keyframes,
                                 clip,
                             )
-                        ]
+                        ],
                     }
                 )
                 for clip in track.clips
@@ -745,7 +973,11 @@ def create_short_project(
             update={"tracks": new_tracks}
         )
     else:
-        top_h = int(round(int(target_height) * float(split_ratio)))
+        is_speaker_split = layout == "screen_speaker_split"
+        if is_speaker_split:
+            top_h = int(target_height) // 2
+        else:
+            top_h = int(round(int(target_height) * float(split_ratio)))
         if top_h % 2:
             top_h -= 1
         top_h = max(2, min(int(target_height) - 2, top_h))
@@ -756,13 +988,31 @@ def create_short_project(
         else:
             center_x = 0.5
             center_y = 0.5
-        presenter_crop = _cover_crop_spec(
-            source_width=source_width,
-            source_height=source_height,
-            aspect=int(target_width) / top_h,
-            center_x_frac=center_x,
-            center_y_frac=center_y,
-        )
+        if is_speaker_split:
+            presenter_crop = _safe_face_crop_spec(
+                points,
+                source_width=source_width,
+                source_height=source_height,
+                target_width=int(target_width),
+                target_height=top_h,
+                tight_head=True,
+                force=True,
+            )
+            assert presenter_crop is not None
+        else:
+            presenter_crop = _safe_face_crop_spec(
+                points,
+                source_width=source_width,
+                source_height=source_height,
+                target_width=int(target_width),
+                target_height=top_h,
+            ) or _cover_crop_spec(
+                source_width=source_width,
+                source_height=source_height,
+                aspect=int(target_width) / top_h,
+                center_x_frac=center_x,
+                center_y_frac=center_y,
+            )
         top_rect = _cover_area_rect(
             source_width=source_width,
             source_height=source_height,
@@ -995,23 +1245,41 @@ def create_short_project(
                 if first_clip
                 else _frame_at(float(start_sec), original_profile)
             )
-            bottom_crop_fallback = _cover_crop_spec(
-                source_width=source_width,
-                source_height=source_height,
-                aspect=int(target_width) / bottom_h,
-                center_x_frac=center_x,
-                center_y_frac=center_y,
-            )
-            bottom_fallback_rect = _cover_area_rect(
-                source_width=source_width,
-                source_height=source_height,
-                area_width=int(target_width),
-                area_height=bottom_h,
-                origin_x=0,
-                origin_y=top_h,
-                center_x_frac=center_x,
-                center_y_frac=center_y,
-            )
+            if is_speaker_split:
+                bottom_crop_fallback = _screen_area_crop_spec(
+                    points,
+                    source_width=source_width,
+                    source_height=source_height,
+                    aspect=int(target_width) / bottom_h,
+                )
+                bottom_fallback_rect = _cover_area_rect(
+                    source_width=source_width,
+                    source_height=source_height,
+                    area_width=int(target_width),
+                    area_height=bottom_h,
+                    origin_x=0,
+                    origin_y=top_h,
+                    center_x_frac=0.5,
+                    center_y_frac=0.5,
+                )
+            else:
+                bottom_crop_fallback = _cover_crop_spec(
+                    source_width=source_width,
+                    source_height=source_height,
+                    aspect=int(target_width) / bottom_h,
+                    center_x_frac=center_x,
+                    center_y_frac=center_y,
+                )
+                bottom_fallback_rect = _cover_area_rect(
+                    source_width=source_width,
+                    source_height=source_height,
+                    area_width=int(target_width),
+                    area_height=bottom_h,
+                    origin_x=0,
+                    origin_y=top_h,
+                    center_x_frac=center_x,
+                    center_y_frac=center_y,
+                )
             bottom_clip = KdenliveClipItem(
                 asset_id=(
                     first_clip.asset_id
@@ -1083,6 +1351,13 @@ def create_short_project(
         manifests["captions"] = str(captions_path.resolve())
         completed.append("captions")
 
+    aligned_words_path = _propagate_aligned_words(
+        original_job,
+        original_job_dir,
+        short_dir,
+        float(start_sec),
+        float(end_sec),
+    )
     job = JobState(
         job_id=clean_name,
         project_dir=str(short_dir.resolve()),
@@ -1090,6 +1365,7 @@ def create_short_project(
         base_video="",
         base_timeline_path=str(base_path.resolve()),
         edited_transcript_path=str(transcript_out.resolve()),
+        cut_aligned_words_path=aligned_words_path,
         completed_stages=completed,
         manifests=manifests,
     )

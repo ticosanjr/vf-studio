@@ -1,4 +1,4 @@
-# vf-audio v1.7.0
+# vf-audio v1.8.0
 
 Música e SFX free, ganho de diálogo `-16 LUFS`, ducking e compilação
 Kdenlive-first (`2b`, sem MP4 intermediário) para o VF Studio.
@@ -53,11 +53,17 @@ vf-audio render ./audio/projeto_audio.kdenlive ./audio/preview.mp4 --mode previe
 
 ## MCP (6 tools)
 
-- `audio_health` — FFmpeg, melt, NVENC, provedores e versões.
-- `audio_suggest_cues` — cama musical + SFX clássicos sutis ancorados em
-  mudanças na tela (B-roll, gráficos, `perspective_25d`, `camera_fx`).
-- `audio_search` — cascata free/keyless/local + download validado.
-- `audio_apply` — ganho A1, ducking A2, SFX A3, manifesto e `.kdenlive`.
+- `audio_health` — FFmpeg, melt, NVENC, provedores, versões e
+  `capability_summary` (avisa sem chaves FREESOUND/JAMENDO/COVERR).
+- `audio_suggest_cues` — cama musical + SFX básicos (`whoosh`/`click`/
+  `pop`/`hit`) só em mudanças reais na tela; com manifestos visuais,
+  zero cue inventado em midpoint (`basic_only` desliga o filtro).
+- `audio_search` — cascata free/keyless/local + download validado;
+  `min_duration_sec=None` resolve 60 s (música) / 0 s (SFX), SFX com
+  fonte > 3.5 s ou termos estranhos são rejeitados e
+  `shared_cache_dir` compartilha o cache entre vídeos.
+- `audio_apply` — ganho A1, ducking A2, SFX A3, manifesto e `.kdenlive`;
+  `MusicPlacement.asset_id` é opcional (deriva de `candidate_id`/stem).
 - `audio_render` — render opt-in via `melt`.
 - `audio_cleanup_unused` — remove downloads não referenciados de `audio_pool/`.
 

@@ -33,6 +33,7 @@ Ao adicionar um MCP futuro ao `mcp_registry.json`, some a etapa dele aqui.
 
 ## Etapa 1 — `vf-cut` (decupagem modo `2b`, sem MP4)
 
+
 `cut_health(probe_aligner=True)` → `cut_analyze` (com auto-glossário
 `sample_only=True` se o usuário não passou glossário; confira
 `post_glossary_candidates` — já devolvidos pela amostra — e, havendo
@@ -53,42 +54,17 @@ Confira a criação de `*_job_state.json`, `*_base_timeline.json` e
 `*_edited_transcript.json`, e `0` arquivos `.mp4` gerados nesta etapa.
 Guarde o `job_state_path` retornado: ele alimenta todas as etapas seguintes.
 
-## Etapa 2 — `vf-captions` (smart captions v1.3)
+## Etapa 2 — `vf-broll` (B-roll denso + Ken Burns + `review.html`)
 
-`captions_health` → `captions_presets` → `captions_suggest_smart` →
-`captions_generate` usando `job_state_path` da Etapa 1
-(opcionalmente `channel_profile="bernardes_ai"` ou
-`"canal_principal"` no início para herdar tema/preset do canal),
-`caption_mode="smart"`, `smart_max_moments=0` (auto-escala 12–22% em
-vídeos longos), `smart_hook_preset="opus_punch"`,
-`style_rotation=["editorial_gold", "cyber_neon", "cinema_pill", "mono_terminal", "opus_punch"]`
-(os 5 estilos alternam ciclicamente nos momentos do corpo; o gancho
-mantém o preset do hook), `preset="editorial_gold"` (base),
-`highlight_mode="active_word"`, `tail_linger_sec=0.22`,
-`min_last_word_sec=0.22`, `align_words="auto"`
-(reusa `aligned_words.json` do `vf-cut` quando presente) e
-`text_corrections` se necessário (ex.: `{"team minis": "Gemini"}`) e,
-opcionalmente, `theme="bernardes_ai"` (ou `"canal_principal"`) para
-herdar cor ativa e fonte do `BrandTheme` em todos os estilos.
 
-Confira `selected_moments` (gancho `is_hook` nos primeiros 30 s, nenhum
-terminando em conector suspenso), `range_presets`, o status do
-alinhamento (`alignment_applied`/`alignment_reason`/
-`reused_cut_alignments`/`reuse_reason`; confira
-`reused_cut_alignments > 0` quando o `vf-cut` já alinhou) e ausência
-de `.mp4`. As legendas passam pelo clamp acústico anti-travamento
-sobre o áudio editado (nenhuma palavra fica presa após o fim da fala). Sem
-`project_name`, grava `stages/<stem>_captions.kdenlive` +
-`<stem>_final.kdenlive`.
-
-## Etapa 3 — `vf-broll` (B-roll denso + Ken Burns + `review.html`)
-
-`broll_health` → `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.75)`
-(alinhado à `anchor_word`: o B-roll entra 0,5–1,0 s **antes** da
-palavra-chave e sai depois dela, com `covered_text` na janela)
-→ `broll_search_batch` em lote (1 cliente/catálogo, até 2 por slot)
-com `variable_pacing=True` (durações de 2.5–5.5 s pelo arco da frase)
-e `broll_search` buscando em cascata pelo menos o suficiente para aplicar
+`broll_health` → `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.15)`
+(alinhado à `anchor_word`: o B-roll entra 0,15 s **antes** da
+palavra-chave — nunca antes do início da sentença — e sai depois
+dela, com `covered_text` na janela; `variable_pacing=True` dá
+durações de 2.5–5.5 s pelo arco da frase)
+→ `broll_search_batch` em lote (1 cliente/catálogo, até 2 por slot;
+`shared_cache_dir` compartilhado opcional) e `broll_search` buscando
+em cascata pelo menos o suficiente para aplicar
 **pelo menos 1 vídeo e 1 imagem para cada 45 segundos** do vídeo editado
 (variedade de `zoom_in`,
 `zoom_out`, `pan_left`, `pan_right`, `tilt_up`, `tilt_down`,
@@ -119,14 +95,55 @@ contagem vídeo+imagem por janela de 45 s
 recompila, valida, atualiza `CREDITS.md` e o dashboard) ou passando
 `overrides_path` = `review_overrides.json` exportado no apply.
 
+## Etapa 3 — `vf-motion` (compilação final unificada do vídeo longo)
+
+
+`motion_health` (confira `matte_ok` — sempre igual a
+`matte_health.ok`, **sem download implícito** de pesos; baixe o modelo
+só com `allow_matte_download=True` explícito se quiser `text_behind`
+real) →
+`motion_suggest_camera_fx` (só ênfases semânticas reais — hook,
+pivô, métrica com unidade, pergunta, fechamento — desviando de
+B-roll/WebMs e com snap às bordas reais da `V1`) →
+`motion_apply` direto (**pelo menos 5 animações HTML distintas**
+distribuídas ao longo do vídeo inteiro — `lower_third`,
+`kpi_counter`, `line_chart` ou `bar_chart`, `comparison_table`,
+`timeline_steps` ou `bullet_checklist` ou `quote_card` —
+opcionalmente com `theme="bernardes_ai"`; **sem**
+`motion_render_graphic` duplicado separadamente: cada placement
+traz `anchor_text` exato da fala sincronizada,
+`enforce_reading_time=True`, `asset_id` opcional e pode reusar
+`local_path` de `.webm` pré-renderizado com alfa sem
+re-renderizar) sem
+`project_name` (default) e `generate_review_html=True`, incluindo
+`camera_fx` na V1 (efeitos `zoom_in`, `zoom_out`, `punch_in`,
+`punch_out`, `drift_pan`, `jump_punch_in`, `snap_zoom_in`,
+`snap_zoom_out`, `micro_drift` combinados a partir das sugestões),
+`>= 1` gráfico Web Animation em `V3`, `1` efeito `perspective_25d`
+polido (PNG emoldurado + `qtblend` suave, `polish=True`) e
+(se `[matte]` disponível) `1` efeito `text_behind` sincronizado pelos
+segmentos-fonte da decupagem, com `fallback_on_matte_error=True` para
+o letreiro nunca travar o fluxo.
+
+Isto atualiza **1 único arquivo `.kdenlive` final**
+(`teste_completo_out/<stem>_final.kdenlive`, estágios em
+`stages/<stem>_motion.kdenlive`) contendo tudo junto no mesmo projeto,
+com o retorno persistido em `motion_apply_result.json` (`status`/
+`items_status` incrementais, warnings, contagens e caminhos — mesmo
+se a sessão cair no meio — e `has_alpha == true` nos `.webm`):
+decupagem (`V1`/`A1`), B-rolls vídeo+imagem (`V2`), motion (`V3`/`V4`),
+áudio nivelado/ducked/SFX (`A1`/`A2`/`A3`) e legendas smart alinhadas
+(`.ass`). Confira o `review_motion.html` e `0` `.mp4` gerados.
+
 ## Etapa 4 — `vf-audio` (A1 `-16 LUFS` + A2 ducking + A3 SFX)
 
+
 `audio_health` → `audio_suggest_cues(max_sfx=4)` (lê os manifestos
-`broll` + `motion` do job; SFX clássicos — `whoosh`, `riser`, `hit`,
-`click`, `pop`, `typewriter`, `shutter`, `sub_drop`, `ding`, `glitch` —
-ancorados em mudanças reais na tela com `gain_db` sutil de `-20` a
-`-14 dB`) → `audio_search` buscando `1` trilha
-`kind="music"` com `allow_vocals=False` e `min_duration_sec=60`
+`broll` + `motion` do job; SFX **básicos** — `whoosh`, `click`,
+`pop`, `hit` — só em mudanças reais na tela, com `gain_db` sutil
+de `-20` a `-14 dB`; com manifestos visuais, zero cue em midpoint) → `audio_search` buscando `1` trilha
+`kind="music"` com `allow_vocals=False` e `allow_attribution=True`
+(música/SFX CC-BY entram com crédito; `shared_cache_dir` opcional) e `min_duration_sec=60`
 (sem voz; playlist `music_tracks` com 2 trilhas + `crossfade_sec`
 se disponíveis) e `>= 3` efeitos
 `kind="sfx"` sem voz falada (bloqueio anti-pronúncia da cascata
@@ -148,40 +165,42 @@ normalized_wav com `dialogue_a1_norm.wav`), `true_peak_dbtp`/
 `effective_lufs`/`target_reached` (atenção ao warning
 `dialogue_lufs_target_not_reached`) e `0` `.mp4` gerados.
 
-## Etapa 5 — `vf-motion` (compilação final unificada do vídeo longo)
+## Etapa 5 — `vf-captions` (smart captions + anticolisão V2/V3)
 
-`motion_health` (confira `matte_ok` — sempre igual a
-`matte_health.ok`, **sem download implícito** de pesos; baixe o modelo
-só com `allow_matte_download=True` explícito se quiser `text_behind`
-real) →
-`motion_suggest_camera_fx` (sugestões de câmera sincronizadas à fala,
-desviando de B-roll e com snap às bordas reais da `V1` quando o job
-fornece a `BaseTimeline`) → `motion_render_graphic` (**pelo menos 5 animações HTML distintas** distribuídas ao longo do vídeo inteiro —
-`lower_third`, `kpi_counter`, `line_chart` ou `bar_chart`,
-`comparison_table`, e `timeline_steps` ou `bullet_checklist` ou
-`quote_card` — opcionalmente com `theme="bernardes_ai"`) →
-`motion_apply` sem
-`project_name` (default) e `generate_review_html=True`, incluindo
-`camera_fx` na V1 (efeitos `zoom_in`, `zoom_out`, `punch_in`,
-`punch_out`, `drift_pan`, `jump_punch_in`, `snap_zoom_in`,
-`snap_zoom_out`, `micro_drift` combinados a partir das sugestões),
-`>= 1` gráfico Web Animation em `V3`, `1` efeito `perspective_25d`
-polido (PNG emoldurado + `qtblend` suave, `polish=True`) e
-(se `[matte]` disponível) `1` efeito `text_behind` sincronizado pelos
-segmentos-fonte da decupagem, com `fallback_on_matte_error=True` para
-o letreiro nunca travar o fluxo.
 
-Isto atualiza **1 único arquivo `.kdenlive` final**
-(`teste_completo_out/<stem>_final.kdenlive`, estágios em
-`stages/<stem>_motion.kdenlive`) contendo tudo junto no mesmo projeto,
-com o retorno persistido em `motion_apply_result.json` (`status`/
-`items_status` incrementais, warnings, contagens e caminhos — mesmo
-se a sessão cair no meio — e `has_alpha == true` nos `.webm`):
-decupagem (`V1`/`A1`), B-rolls vídeo+imagem (`V2`), motion (`V3`/`V4`),
-áudio nivelado/ducked/SFX (`A1`/`A2`/`A3`) e legendas smart alinhadas
-(`.ass`). Confira o `review_motion.html` e `0` `.mp4` gerados.
+`captions_health` → `captions_presets` → `captions_suggest_smart` →
+`captions_generate` usando `job_state_path` da Etapa 1
+(o modo `smart` lê o `dialogue_a1_norm.wav` da Etapa 4 e os
+manifestos `broll` (Etapa 2) + `motion` (Etapa 3) do job como
+janelas bloqueadas/suaves: zero legenda sobre WebM/B-roll e
+zero legenda travada; `captions_ass` sai com
+`provider/license="generated"`),
+(opcionalmente `channel_profile="bernardes_ai"` ou
+`"canal_principal"` no início para herdar tema/preset do canal),
+`caption_mode="smart"`, `smart_max_moments=0` (auto-escala 12–22% em
+vídeos longos), `smart_hook_preset="opus_punch"`,
+`style_rotation=["editorial_gold", "cyber_neon", "cinema_pill", "mono_terminal", "opus_punch"]`
+(os 5 estilos alternam ciclicamente nos momentos do corpo; o gancho
+mantém o preset do hook), `preset="editorial_gold"` (base),
+`highlight_mode="active_word"`, `tail_linger_sec=0.22`,
+`min_last_word_sec=0.22`, `align_words="auto"`
+(reusa `aligned_words.json` do `vf-cut` quando presente) e
+`text_corrections` se necessário (ex.: `{"team minis": "Gemini"}`) e,
+opcionalmente, `theme="bernardes_ai"` (ou `"canal_principal"`) para
+herdar cor ativa e fonte do `BrandTheme` em todos os estilos.
+
+Confira `selected_moments` (gancho `is_hook` nos primeiros 30 s, nenhum
+terminando em conector suspenso), `range_presets`, o status do
+alinhamento (`alignment_applied`/`alignment_reason`/
+`reused_cut_alignments`/`reuse_reason`; confira
+`reused_cut_alignments > 0` quando o `vf-cut` já alinhou) e ausência
+de `.mp4`. As legendas passam pelo clamp acústico anti-travamento
+sobre o áudio editado (nenhuma palavra fica presa após o fim da fala). Sem
+`project_name`, grava `stages/<stem>_captions.kdenlive` +
+`<stem>_final.kdenlive`.
 
 ## Etapa 6 — `vf-shorts` (3 projetos de Shorts diferentes)
+
 
 `shorts_health` → `shorts_suggest_hooks(max_hooks=5)` → escolha **3
 ganchos distintos** (sem terminar em conector suspenso) e chame
@@ -190,12 +209,16 @@ seu `qa_contact_sheet.png` vertical 9:16 para conferência visual):
 
 - `short_01/short_01.kdenlive` com `layout="full_face"`;
 - `short_02/short_02.kdenlive` com `layout="split_screen"` usando um
-  B-roll da Etapa 3 em `bottom_media_path` (`.mp4` ou `.mkv` pré-cortado
+  B-roll da Etapa 2 em `bottom_media_path` (`.mp4` ou `.mkv` pré-cortado
   são aceitos; `bottom_fit_mode="cover"`, metade inferior 100%
   preenchida com `avfilter.crop`);
-- `short_03/short_03.kdenlive` com `layout="split_screen"` e
-  `bottom_fit_mode="blur_bg"` (mídia inferior não-16:9 composta sobre
-  fundo desfocado); sem mídia inferior adequada, `layout="full_face"`.
+- `short_03/short_03.kdenlive` com `layout="screen_speaker_split"`
+  (cabeça/ombros do apresentador na metade superior via crop seguro
+  `tight_head` — rosto inteiro, nunca cortado na borda — e a tela
+  apresentada na metade inferior: mesma fonte recortada longe da
+  facecam de canto, ou `bottom_media_path` se informado;
+  `bottom_fit_mode="blur_bg"` compõe fundo desfocado quando a mídia
+  inferior não for 16:9).
 
 Confira `tracking_method`/`warnings` de cada Short
 (`face_tracking_fallback_centered` quando o rastreio cai no centro;
@@ -213,6 +236,7 @@ gere quantas couberem e avise explicitamente quais faltaram.
 
 ## Etapa 7 — Validação final (`vf-core validate-project` + QA visual)
 
+
 Só agora, após os Shorts, rode `broll_cleanup_unused` e
 `audio_cleanup_unused` (se ainda não rodaram) e a limpeza de cache
 (`clean-cache`) abaixo.
@@ -220,7 +244,7 @@ Só agora, após os Shorts, rode `broll_cleanup_unused` e
 Via CLI do `vf-core`, sem depender do binário no `PATH`:
 
 ```bash
-uv run --project <raiz>/vf-core vf-core validate-project teste_completo_out/<stem>_final.kdenlive --job-state <job_state_path>
+uv run --project <raiz>/vf-core vf-core validate-project teste_completo_out/<stem>_final.kdenlive --job-state <job_state_path> --summary
 uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/<stem>_final.kdenlive --output-dir teste_completo_out --job-state <job_state_path> --timeout 0
 uv run --project <raiz>/vf-core vf-core youtube-pack teste_completo_out --job-state <job_state_path>
 uv run --project <raiz>/vf-core vf-core dashboard teste_completo_out --job-state <job_state_path>
@@ -228,12 +252,14 @@ uv run --project <raiz>/vf-core vf-core clean-cache teste_completo_out
 ```
 
 Confira `ok == true` e `attributions_complete == true` no relatório
+(o `--summary` imprime só o resumo: contagens, atribuições e áudio)
 de validação, a geração de
 `final_validation_report.json` e **`CREDITS.md`** (tabela de
 atribuições pronta para a descrição), além das imagens da contact
 sheet de QA visual.
 
 ## Etapa 8 — Relatório final (zero `.mp4` automático)
+
 
 Entregue um resumo estruturado contendo:
 

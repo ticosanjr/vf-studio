@@ -9,7 +9,9 @@ configurar_apis.bat
 
 Ele mostra as 6 APIs com status mascarado (`[OK abcd...wxyz]` ou
 `[VAZIA]`), abre a página de cada API se você quiser, salva a chave
-no `.env` da raiz e pode testar a autenticação na hora — **nunca**
+em **`~/.vf-studio/.env`** (persistente entre atualizações e novas
+pastas de versão do `vf-studio`; espelha no `.env` local do workspace
+se ele já existir) e pode testar a autenticação na hora — **nunca**
 imprime o valor completo de nenhuma chave. Pela linha de comando:
 
 ```bash
@@ -22,6 +24,19 @@ uv run --project <raiz>/vf-core python tools/configure_apis.py --unset PIXABAY_A
 Sem nenhuma chave configurada, tudo continua funcionando com os
 provedores keyless (Openverse, Wikimedia, Archive, NASA) e pastas
 locais curadas.
+
+## Onde as chaves ficam (`~/.vf-studio/.env`)
+
+- `configurar_apis.bat` (sem `--env-file`) **grava em
+  `~/.vf-studio/.env`** e lê workspace + esse arquivo; as chaves
+  sobrevivem a novas pastas/versões do bundle.
+- Precedência de leitura: variável já definida no ambiente >
+  `.env` local do workspace/projeto > `~/.vf-studio/.env` (o local
+  vence; chaves ausentes são preenchidas do persistente).
+- Com `--env-file <caminho>` explícito, o assistente usa
+  **estritamente** esse arquivo (isolado, para testes/scripts),
+  sem ler nem gravar o persistente.
+- Nunca commite valores reais; o `.env` real está no `.gitignore`.
 
 ## Tabela das 6 APIs
 
@@ -103,7 +118,8 @@ crédito; CC-BY exige atribuição (o `CREDITS.md` do
 ## Exemplo pronto de `.env`
 
 Copie `.env.example` para `.env` na raiz do workspace (ou rode o
-`configurar_apis.bat`) e preencha só o que tiver:
+`configurar_apis.bat`, que grava no persistente
+`~/.vf-studio/.env`) e preencha só o que tiver:
 
 ```ini
 # Pixabay — fotos e vídeos (100 req/min grátis)

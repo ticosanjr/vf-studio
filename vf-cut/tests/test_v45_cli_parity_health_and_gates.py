@@ -1243,3 +1243,145 @@ def test_glossary_blocked_terms_and_sample_only(
     assert isinstance(sample_candidates, list)
     assert "Google" in sample_candidates
     assert "Google É" not in sample_candidates
+
+
+def test_validate_suggested_action_trim_zero_becomes_drop() -> None:
+    clip = _word_clip(7, "um dois tres quatro", 0.0, 2.0)
+    validated = planner_gates._validate_suggested_action(
+        {
+            "clip_id": 7,
+            "trim_end_before_word_index": 0,
+            "expected_end_before_word": "um",
+        },
+        {7: clip},
+    )
+    assert validated is not None
+    assert validated.get("drop_clip_ids") == [7]
+    assert "trim_end_before_word_index" not in validated
+    assert "clip_id" not in validated
+
+    kept = planner_gates._validate_suggested_action(
+        {
+            "clip_id": 7,
+            "trim_end_before_word_index": 2,
+            "expected_end_before_word": "tres",
+        },
+        {7: clip},
+    )
+    assert kept is not None
+    assert kept["trim_end_before_word_index"] == 2
+    assert "drop_clip_ids" not in kept
+
+
+def test_merge_mode_accepts_confirm_verify_and_keep(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = _synthetic_plan(tmp_path)
+    captured: dict[str, object] = {}
+
+    def fake_build(work_dir, **kwargs):
+        captured.update(kwargs)
+        return plan
+
+    monkeypatch.setattr(mcp_server.planner, "build_cut_plan", fake_build)
+    payload = mcp_server._plan_impl(
+        str(tmp_path),
+        "balanced",
+        "hard",
+        120,
+        True,
+        None,
+        None,
+        None,
+        None,
+        True,
+        False,
+        True,
+        update_mode="merge",
+        confirm_verify_clip_ids=[3],
+        confirm_keep_clip_ids=[2],
+    )
+    assert payload["ok"] is True
+    assert payload["gate_evaluated"] is True
+    # Non-add confirm fields are unioned via the add_* channels.
+    assert captured["confirm_verify_clip_ids"] is None
+    assert 3 in captured["add_confirm_verify_clip_ids"]  # type: ignore[operator]
+    assert captured["confirm_keep_clip_ids"] is None
+    assert 2 in captured["add_confirm_keep_clip_ids"]  # type: ignore[operator]
+
+    with pytest.raises(ValueError, match="merge_mode_requires_add_params"):
+        mcp_server._plan_impl(
+            str(tmp_path),
+            "balanced",
+            "hard",
+            120,
+            True,
+            None,
+            None,
+            None,
+            None,
+            True,
+            False,
+            True,
+            update_mode="merge",
+            discard_clip_ids=[1],
+        )
+
+
+def test_plan_impl_gate_evaluated_false_on_aligner_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = _synthetic_plan(tmp_path).model_copy(
+        update={"aligner_error": "aligner boom"}
+    )
+    monkeypatch.setattr(
+        mcp_server.planner,
+        "build_cut_plan",
+        lambda *args, **kwargs: plan,
+    )
+    payload = mcp_server._plan_impl(
+        str(tmp_path),
+        "balanced",
+        "hard",
+        120,
+        True,
+        None,
+        None,
+        None,
+        None,
+        True,
+        False,
+        True,
+    )
+    assert payload["gate_evaluated"] is False
+    assert "aligner_error" in payload["blocking_reasons"]  # type: ignore[operator]
+
+
+def test_enumeration_parallelism_not_blocked() -> None:
+    for text in (
+        "Não tem MP4, não tem arquivo de áudio, não tem arquivo de legenda",
+        "Outra guarda xícara, outra guarda chá",
+    ):
+        assert asr._detect_internal_restart(text) is False
+        clip = _flagged_clip(41, text)
+        assert (
+            planner_gates._internal_restart_residuals([clip], set())
+            == []
+        )
+    assert planner_gates._is_rhetorical_parallelism(
+        planner_gates._clip_text_tokens("Não tem MP4"),
+        planner_gates._clip_text_tokens("não tem arquivo de áudio"),
+    )
+    assert planner_gates._is_rhetorical_parallelism(
+        planner_gates._clip_text_tokens("Outra guarda xícara"),
+        planner_gates._clip_text_tokens("outra guarda chá"),
+    )
+    # Genuine restart keeps being blocked.
+    assert (
+        asr._detect_internal_restart(
+            "você não vai... você não vai conseguir abrir"
+        )
+        is True
+    )

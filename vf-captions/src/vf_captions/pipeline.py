@@ -367,6 +367,28 @@ def _motion_bottom_windows(
         and asset.end_sec > asset.start_sec
     ]
 
+def _manifest_stage_windows(
+    job: JobState,
+    job_path: Path,
+    stage: str,
+) -> list[tuple[float, float]]:
+    """Approved asset windows of one stage manifest (best-effort)."""
+    raw = (job.manifests or {}).get(stage)
+    if not raw:
+        return []
+    manifest_path = _resolve_path(job_path.parent, raw)
+    if not manifest_path.is_file():
+        return []
+    try:
+        manifest = read_json_model(manifest_path, StageManifest)
+    except ValueError:
+        return []
+    return [
+        (float(asset.start_sec), float(asset.end_sec))
+        for asset in manifest.assets
+        if asset.approved and asset.end_sec > asset.start_sec
+    ]
+
 def generate_captions_project(
     *,
     output_dir: Path,
@@ -469,6 +491,12 @@ def generate_captions_project(
             body_preset=preset,
             style_rotation=style_rotation,
             exclude_terms=exclude_terms,
+        blocked_windows=_manifest_stage_windows(
+            job, job_path, "motion"
+        ),
+        soft_windows=_manifest_stage_windows(
+            job, job_path, "broll"
+        ),
         )
         if not selected_moments:
             raise ValueError("empty_ass_events")
@@ -559,6 +587,7 @@ def generate_captions_project(
         tail_linger_note_out=tail_linger_notes,
         theme=brand_theme,
     )
+    clamped_chunks_count = 0
     edited_audio = _load_edited_audio_16k(
         job,
         job_path,
@@ -571,7 +600,7 @@ def generate_captions_project(
     )
     if edited_audio is not None:
         audio_16k, audio_sample_rate = edited_audio
-        clamp_chunks_to_edited_audio(
+        chunks, clamped_chunks_count = clamp_chunks_to_edited_audio(
             chunks,
             audio_16k,
             audio_sample_rate,
@@ -587,6 +616,9 @@ def generate_captions_project(
             ):
                 chunk.avoid_bottom_overlap = True
                 collision_shifts += 1
+    chunk_warnings = [
+        w for w in chunk_warnings if w != "tail_linger_clamped"
+    ]
     range_presets = _range_presets(computed_ranges, selected_moments)
     source_stem = Path(job.source_video).stem
     stage_path: Path | None = None
@@ -643,6 +675,7 @@ def generate_captions_project(
         range_presets=range_presets,
         reused_cut_alignments=reused_cut_alignments,
         collision_shifts=int(collision_shifts),
+        clamped_chunks_count=int(clamped_chunks_count),
         chunks=chunks,
         dialogue_count=total_dialogues,
     )
@@ -661,7 +694,8 @@ def generate_captions_project(
                 end_sec=last_end,
                 duration_sec=last_end - first_start,
                 z_hint=40,
-                provider="vf-captions",
+                provider="generated",
+                license="generated",
                 meta={
                     "highlight_mode": highlight_mode,
                     "preset": _unique_presets(chunks),
@@ -703,6 +737,7 @@ def generate_captions_project(
         ),
         reused_cut_alignments=reused_cut_alignments,
         collision_shifts=int(collision_shifts),
+        clamped_chunks_count=int(clamped_chunks_count),
         reuse_reason=str(alignment.get("reuse_reason", "")),
         effective_tail_linger_sec=float(effective_tail_linger_sec),
         tail_linger_note=tail_linger_notes[0] if tail_linger_notes else "",

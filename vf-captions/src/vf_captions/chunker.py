@@ -418,23 +418,34 @@ def _apply_chunk_tail_linger(
 
 
 def _apply_last_word_ceiling(chunks: list[CaptionChunk]) -> None:
-    """Cap chunk-final word duration (physical anti-stuck ceiling).
+    """Cap word durations at the physical anti-stuck ceiling.
 
-    A chunk-final word with no immediate following word cannot run
-    longer than ``max(0.45, min(1.35, len(text) * 0.11 + 0.25))`` s,
-    even when upstream timings left it stretched into silence.
+    Applies to every word followed by silence (>= 0.40 s gap) or
+    ending a chunk: ``max(0.45, min(1.25, len*0.11 + 0.22))`` s.
+    Also guarantees ``chunk.end_sec <= last_word.end_sec + 0.12``.
     """
     for chunk in chunks:
         if not chunk.words:
             continue
+        for index, word in enumerate(chunk.words):
+            is_last = index == len(chunk.words) - 1
+            gap_after = (
+                chunk.words[index + 1].start_sec - word.end_sec
+                if not is_last
+                else 0.40
+            )
+            if not is_last and gap_after < 0.40:
+                continue
+            cap = max(
+                0.45,
+                min(1.25, len(word.text) * 0.11 + 0.22),
+            )
+            if word.end_sec - word.start_sec > cap:
+                word.end_sec = round(word.start_sec + cap, 6)
         last = chunk.words[-1]
-        cap = max(
-            0.45,
-            min(1.35, len(last.text) * 0.11 + 0.25),
-        )
-        if last.end_sec - last.start_sec > cap:
-            last.end_sec = round(last.start_sec + cap, 6)
-            chunk.end_sec = last.end_sec
+        if chunk.end_sec > last.end_sec + 0.12:
+            chunk.end_sec = round(last.end_sec + 0.12, 6)
+
 
 def build_caption_chunks(
     transcript: EditedTranscript,
@@ -512,6 +523,11 @@ def build_caption_chunks(
 
     for text, start, end, style in normalised:
         if current_style is not None and style != current_style:
+            flush()
+        if (
+            current_words
+            and start - current_words[-1].end_sec >= 0.40
+        ):
             flush()
         current_style = style
         separator = 1 if line_words > 0 else 0

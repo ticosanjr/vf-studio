@@ -1411,3 +1411,133 @@ def test_search_music_min_duration_preference_and_fallback(
         str(short.resolve())
     ]
     assert "music_short_track_fallback" in warnings2
+
+
+def _sfx_openverse_handler(
+    tmp_path: Path,
+    *,
+    duration: float,
+    title: str,
+):
+    tone = _tone_bytes(tmp_path, "sfx_dl.mp3", seconds=duration)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-sfx-1",
+                            "title": title,
+                            "duration": duration,
+                            "license": "cc0",
+                            "url": "https://cdn.test/sfx.mp3",
+                            "foreign_landing_url": "https://ov.test/sfx",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=tone)
+
+    return handler
+
+
+def test_search_sfx_short_accepted_without_min_duration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    candidates, warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(
+            _sfx_openverse_handler(
+                tmp_path, duration=0.8, title="whoosh soft"
+            )
+        ),
+    )
+    assert len(candidates) == 1
+    assert candidates[0].duration_sec <= 3.5
+    catalog = json.loads(
+        (tmp_path / "out" / "audio_catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    entry = catalog[candidates[0].candidate_id]
+    assert entry["candidate_id"] == candidates[0].candidate_id
+
+
+def test_search_sfx_long_source_rejected_unless_max_raised(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    handler = _sfx_openverse_handler(
+        tmp_path, duration=7.0, title="whoosh soft"
+    )
+    candidates, warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+    )
+    assert candidates == []
+    assert "sfx_candidates_exceeded_max_duration" in warnings
+
+    accepted, _w = search_audio(
+        "whoosh",
+        tmp_path / "out2",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        max_duration_sec=10.0,
+        use_cache=False,
+    )
+    assert len(accepted) == 1
+    assert accepted[0].duration_sec > 3.5
+
+
+def test_search_sfx_reject_terms(tmp_path: Path) -> None:
+    candidates, _warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(
+            _sfx_openverse_handler(
+                tmp_path, duration=0.8, title="laser compilation whoosh"
+            )
+        ),
+    )
+    assert candidates == []
+
+
+def test_search_music_default_min_duration_is_60(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    short = _make_tone(
+        media / "music" / "tiny.wav", seconds=11.0, freq=440
+    )
+    candidates, warnings = search_audio(
+        "tiny",
+        tmp_path / "out",
+        kind="music",
+        limit=5,
+        local_audio_dir=media,
+        providers=["local"],
+        use_cache=False,
+    )
+    # Default resolves to 60 s: no long track -> fallback warning,
+    # but the short track is still returned (existing fallback rule).
+    assert [c.local_path for c in candidates] == [
+        str(short.resolve())
+    ]
+    assert "music_short_track_fallback" in warnings

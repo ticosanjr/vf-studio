@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 from collections.abc import Sequence
@@ -276,6 +277,8 @@ def _catalog_credit_update(
     update: dict[str, Any] = {}
     if not placement.local_path and entry.get("local_path"):
         update["local_path"] = str(entry["local_path"])
+    if not placement.candidate_id and entry.get("candidate_id"):
+        update["candidate_id"] = str(entry["candidate_id"])
     for field in ("creator", "license_version", "source_url"):
         value = entry.get(field)
         if value:
@@ -332,6 +335,21 @@ def _resolve_sfx_candidate(
     return placement.model_copy(
         update=_catalog_credit_update(placement, entry)
     )
+
+
+def _derive_music_asset_id(
+    placement: MusicPlacement,
+    index: int,
+) -> MusicPlacement:
+    """Auto-fill empty music asset_id (candidate, stem, or music_XX)."""
+    if placement.asset_id:
+        return placement
+    raw = placement.candidate_id or (
+        Path(placement.local_path).stem if placement.local_path else ""
+    )
+    sanitized = re.sub(r"[^A-Za-z0-9_-]", "-", raw).strip("-_")[:64]
+    derived = sanitized or f"music_{index + 1:02d}"
+    return placement.model_copy(update={"asset_id": derived})
 
 
 def apply_audio_project(
@@ -414,8 +432,10 @@ def apply_audio_project(
         catalog_bases.append(original_job_dir)
     catalog = _load_audio_catalogs(catalog_bases)
     parsed_music = [
-        _resolve_music_candidate(placement, catalog, output)
-        for placement in parsed_music
+        _derive_music_asset_id(
+            _resolve_music_candidate(placement, catalog, output), index
+        )
+        for index, placement in enumerate(parsed_music)
     ]
     parsed_sfx = [
         _resolve_sfx_candidate(placement, catalog, output)

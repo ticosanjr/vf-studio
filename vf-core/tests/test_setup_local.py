@@ -20,7 +20,7 @@ def test_setup_local_creates_workspace(tmp_path) -> None:
     assert (target / "VF_CORE_GUIDE.md").is_file()
     payload = json.loads((target / "vf_core.json").read_text(encoding="utf-8"))
     assert payload["tool"] == "vf-core"
-    assert payload["version"] == "1.6.0"
+    assert payload["version"] == "1.7.0"
     assert payload["project_dir"] == str(target.resolve())
 
 

@@ -158,6 +158,30 @@ def _health_payload() -> dict[str, Any]:
     except CoreMediaError:
         pass
     melt = find_melt()
+    provider_status = providers_status()
+    video_keyed = [
+        name
+        for name in ("pexels", "pixabay", "coverr")
+        if provider_status[name]["configured"]
+    ]
+    image_keyed = [
+        name
+        for name in ("pexels", "pixabay", "unsplash")
+        if provider_status[name]["configured"]
+    ]
+    video_degraded = not video_keyed
+    capability_summary = {
+        "video_keyed_providers": video_keyed,
+        "image_keyed_providers": image_keyed,
+        "video_degraded_keyless": video_degraded,
+        "hint": (
+            "Nenhuma chave de vídeo (PEXELS/PIXABAY/COVERR): a busca de "
+            "vídeo usa os provedores keyless (wikimedia/archive) e a "
+            "qualidade pode degradar até configurar uma chave."
+            if video_degraded
+            else "Provedores de vídeo com chave configurados."
+        ),
+    }
     return {
         "ok": bool(ffmpeg and ffprobe),
         "version": __version__,
@@ -167,7 +191,8 @@ def _health_payload() -> dict[str, Any]:
         "melt_path": str(melt) if melt is not None else None,
         "melt_ok": melt is not None,
         "nvenc": nvenc_payload,
-        "providers": providers_status(),
+        "providers": provider_status,
+        "capability_summary": capability_summary,
     }
 
 
@@ -231,7 +256,7 @@ def broll_suggest_slots_impl(
     slot_duration_sec: float = 4.0,
     density_sec: float = 45.0,
     pair_video_and_image: bool = True,
-    pre_roll_sec: float = 0.75,
+    pre_roll_sec: float = 0.15,
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
@@ -282,7 +307,7 @@ def broll_suggest_slots(
     slot_duration_sec: float = 4.0,
     density_sec: float = 45.0,
     pair_video_and_image: bool = True,
-    pre_roll_sec: float = 0.75,
+    pre_roll_sec: float = 0.15,
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
@@ -319,6 +344,7 @@ def broll_search_impl(
     providers: list[str] | None = None,
     allow_ai_generated: bool = False,
     use_cache: bool = True,
+    shared_cache_dir: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid media."""
     candidates, warnings = search_broll(
@@ -331,6 +357,7 @@ def broll_search_impl(
         providers=providers,
         allow_ai_generated=allow_ai_generated,
         use_cache=use_cache,
+        shared_cache_dir=shared_cache_dir or None,
     )
     return {
         "ok": True,
@@ -361,6 +388,7 @@ def broll_search(
     providers: list[str] | None = None,
     allow_ai_generated: bool = False,
     use_cache: bool = True,
+    shared_cache_dir: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid media."""
     return broll_search_impl(
@@ -373,6 +401,7 @@ def broll_search(
         providers=providers,
         allow_ai_generated=allow_ai_generated,
         use_cache=use_cache,
+        shared_cache_dir=shared_cache_dir,
     )
 
 
@@ -391,8 +420,15 @@ def broll_search_batch_impl(
     providers: list[str] | None = None,
     allow_ai_generated: bool = False,
     use_cache: bool = True,
+    shared_cache_dir: str = "",
 ) -> dict[str, Any]:
-    """Search several queries in batch sharing one HTTP client."""
+    """Search several queries in batch sharing one HTTP client.
+
+    ``queries`` aceita strings ou dicts
+    ``{"query": str, "kind": "any"|"video"|"image",
+    "limit": int, "orientation": str}``; circuit-breaker 429 por
+    provedor e warnings do lote deduplicados (máx. 25).
+    """
     results_by_query, warnings = search_broll_batch(
         queries,
         Path(output_dir),
@@ -403,6 +439,7 @@ def broll_search_batch_impl(
         providers=providers,
         allow_ai_generated=allow_ai_generated,
         use_cache=use_cache,
+        shared_cache_dir=shared_cache_dir or None,
     )
     return {
         "ok": True,
@@ -439,6 +476,7 @@ def broll_search_batch(
     providers: list[str] | None = None,
     allow_ai_generated: bool = False,
     use_cache: bool = True,
+    shared_cache_dir: str = "",
 ) -> dict[str, Any]:
     """Search several queries in batch sharing one HTTP client."""
     return broll_search_batch_impl(
@@ -451,6 +489,7 @@ def broll_search_batch(
         providers=providers,
         allow_ai_generated=allow_ai_generated,
         use_cache=use_cache,
+        shared_cache_dir=shared_cache_dir,
     )
 
 

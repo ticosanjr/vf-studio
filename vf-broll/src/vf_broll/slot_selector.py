@@ -278,30 +278,49 @@ def _clean_token(word: str) -> str:
     return word.strip(".,;:!?\"'()[]{}")
 
 
+_TECH_ACRONYMS = {"ia", "ai", "api", "gpu", "llm", "sql", "svg", "cli"}
+
+
+def _is_valid_anchor_word(word: str) -> bool:
+    """True for alphabetic anchors (len >= 3) or known tech acronyms.
+
+    Rejects punctuation/digit artefacts such as ".5", ".168" or "3,"
+    (cleaned to pure digits) and one-letter tokens.
+    """
+    folded = _fold(_clean_token(word))
+    if not folded:
+        return False
+    if folded in _TECH_ACRONYMS:
+        return True
+    if not any(character.isalpha() for character in folded):
+        return False
+    letters = sum(1 for character in folded if character.isalpha())
+    return letters >= 3 and letters == len(folded)
+
+
 def _pick_anchor_word(sentence: EditedSentence) -> EditedWord | None:
     """Best visual/entity anchor word (never a stopword), or None."""
     best: EditedWord | None = None
-    best_key: tuple[int, int, int, int, int] | None = None
+    best_key: tuple[int, int, int, int] | None = None
     for index, word in enumerate(sentence.words):
-        folded = _fold(_clean_token(word.word))
-        if not folded:
+        cleaned = _clean_token(word.word)
+        if not _is_valid_anchor_word(cleaned):
             continue
+        folded = _fold(cleaned)
         if word.word.casefold() in _STOPWORDS:
             continue
         if folded in _STOPWORDS_FOLDED:
             continue
-        if len(folded) < 2 and not folded.isdigit():
-            continue
         visual = 1 if folded in _VISUAL_FOLDED else 0
-        digit = 1 if folded.isdigit() else 0
         entity = 1 if (
             index > 0 and word.word[:1].isupper()
-        ) or _UPPER_ENTITY_RE.fullmatch(_clean_token(word.word)) else 0
-        key = (visual, digit, entity, len(folded), index)
+        ) or _UPPER_ENTITY_RE.fullmatch(cleaned) else 0
+        key = (visual, entity, len(folded), index)
         if best_key is None or key > best_key:
             best_key = key
             best = word
     return best
+
 
 
 def _covered_text(
@@ -330,7 +349,11 @@ def _anchor_fields(
     anchor = _pick_anchor_word(sentence)
     if anchor is not None:
         return anchor.word, float(anchor.edited_start_sec), covered
-    terms = _content_terms(_sentence_text(sentence))
+    terms = [
+        term
+        for term in _content_terms(_sentence_text(sentence))
+        if _is_valid_anchor_word(term)
+    ]
     midpoint = (start + end) / 2.0
     fallback_sec = midpoint
     for word in sentence.words:
@@ -445,37 +468,69 @@ _BLOCKED_QUERIES = frozenset(
         "day footage",
         "house footage",
         "running footage",
+        "stock footage",
+        "technology innovation",
+        "abstract background",
     }
 )
+_FALLBACK_QUERY = "daily life scene"
 
 
-def _queries(terms: list[str], text: str) -> list[str]:
+def _queries(
+    terms: list[str],
+    text: str,
+    anchor_word: str = "",
+    covered_text: str = "",
+) -> list[str]:
+    """Derive 1-3 short English visual-noun queries (never generics)."""
     queries: list[str] = []
-    folded_text = _fold(text)
+    folded_text = _fold(f"{text} {covered_text}")
     for phrase, english in _CONCEPT_QUERIES:
         if phrase in folded_text and english not in queries:
             queries.append(english)
-    translated: list[str] = []
+    nouns: list[str] = []
+
+    def _add_noun(raw: str, *, allow_untranslated: bool = False) -> None:
+        folded = _fold(_clean_token(raw))
+        if not folded or folded in _STOPWORDS_FOLDED:
+            return
+        english = _PT_EN_TERMS.get(folded)
+        noun = english or (
+            folded
+            if allow_untranslated and _is_valid_anchor_word(raw)
+            else ""
+        )
+        if noun and noun not in nouns:
+            nouns.append(noun)
+
+    covered_terms = _content_terms(covered_text)
+    if anchor_word:
+        _add_noun(anchor_word)
+    for term in covered_terms:
+        _add_noun(term)
     for term in terms:
-        english_term = _PT_EN_TERMS.get(_fold(term))
-        if english_term and english_term not in translated:
-            translated.append(english_term)
-    for size in (3, 2):
-        if len(translated) >= size:
-            query = " ".join(translated[:size])
-            if query not in queries:
-                queries.append(query)
-    queries = [
-        query
-        for query in queries
-        if query.casefold() not in _BLOCKED_QUERIES
-        and len(query.split()) >= 2
-    ]
-    if len(queries) < 2 and "stock footage" not in queries:
-        queries.append("stock footage")
-    if len(queries) < 2:
-        queries.append("technology innovation")
-    return queries[:3]
+        _add_noun(term)
+    if len(nouns) < 2:
+        # No EN dictionary coverage for these terms: fall back to the
+        # original nominal terms so the slot still gets a real query.
+        if anchor_word:
+            _add_noun(anchor_word, allow_untranslated=True)
+        for term in covered_terms:
+            _add_noun(term, allow_untranslated=True)
+        for term in terms:
+            _add_noun(term, allow_untranslated=True)
+    if len(nouns) >= 2:
+        queries.append(f"{nouns[0]} {nouns[1]}")
+    queries.extend(nouns)
+    cleaned: list[str] = []
+    for query in queries:
+        if query.casefold() in _BLOCKED_QUERIES or query in cleaned:
+            continue
+        cleaned.append(query)
+    if not cleaned:
+        cleaned.append(_FALLBACK_QUERY)
+    return cleaned[:3]
+
 
 
 def _interval_distance(
@@ -530,7 +585,7 @@ def _make_slot(
         start_sec=start,
         end_sec=end,
         spoken_context=text,
-        suggested_queries=_queries(terms, text),
+        suggested_queries=_queries(terms, text, anchor_word, covered_text),
         recommended_kind=kind,
         suggested_motion=motion,
         score=score,
@@ -568,7 +623,7 @@ def _best_slot_in_half(
     motion: KenBurnsMotion,
     slot_duration_sec: float,
     skip_initial_sec: float,
-    pre_roll_sec: float = 0.75,
+    pre_roll_sec: float = 0.15,
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
@@ -591,14 +646,16 @@ def _best_slot_in_half(
         return None
     score, sentence, terms, signals = best
     anchor = _pick_anchor_word(sentence)
+    sentence_floor = float(sentence.edited_start_sec)
     wanted = (
-        anchor.edited_start_sec - pre_roll_sec
+        max(sentence_floor, anchor.edited_start_sec - pre_roll_sec)
         if anchor is not None
-        else sentence.edited_start_sec
+        else sentence_floor
     )
+    lower_bound = max(allow_start, sentence_floor)
     start = _clamp_start(
-        max(wanted, allow_start),
-        half_start=allow_start,
+        max(wanted, lower_bound),
+        half_start=lower_bound,
         half_end=half_end,
         slot_duration_sec=slot_duration_sec,
     )
@@ -643,7 +700,7 @@ def _anchor_slot(
     motion: KenBurnsMotion,
     slot_duration_sec: float,
     skip_initial_sec: float,
-    pre_roll_sec: float = 0.75,
+    pre_roll_sec: float = 0.15,
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
@@ -659,14 +716,18 @@ def _anchor_slot(
     ]
     sentence = overlapping[0] if overlapping else None
     anchor = _pick_anchor_word(sentence) if sentence else None
+    sentence_floor = (
+        float(sentence.edited_start_sec) if sentence is not None else allow_start
+    )
     wanted = (
-        anchor.edited_start_sec - pre_roll_sec
+        max(sentence_floor, anchor.edited_start_sec - pre_roll_sec)
         if anchor is not None
         else center - slot_duration_sec / 2.0
     )
+    lower_bound = max(allow_start, sentence_floor)
     start = _clamp_start(
-        max(wanted, allow_start),
-        half_start=allow_start,
+        max(wanted, lower_bound),
+        half_start=lower_bound,
         half_end=half_end,
         slot_duration_sec=slot_duration_sec,
     )
@@ -742,7 +803,7 @@ def _paired_slots(
     min_gap_sec: float,
     slot_duration_sec: float,
     skip_initial_sec: float,
-    pre_roll_sec: float = 0.75,
+    pre_roll_sec: float = 0.15,
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
@@ -838,7 +899,7 @@ def _legacy_slots(
     min_gap_sec: float,
     slot_duration_sec: float,
     skip_initial_sec: float,
-    pre_roll_sec: float = 0.75,
+    pre_roll_sec: float = 0.15,
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
@@ -849,12 +910,13 @@ def _legacy_slots(
         if sentence.edited_start_sec < skip_initial_sec:
             continue
         anchor = _pick_anchor_word(sentence)
+        sentence_floor = float(sentence.edited_start_sec)
         wanted = (
-            anchor.edited_start_sec - pre_roll_sec
+            max(sentence_floor, anchor.edited_start_sec - pre_roll_sec)
             if anchor is not None
-            else sentence.edited_start_sec
+            else sentence_floor
         )
-        start = max(0.0, min(wanted, duration))
+        start = max(sentence_floor, min(wanted, duration))
         effective = _effective_slot_duration(
             start,
             anchor,
@@ -934,7 +996,7 @@ def suggest_broll_slots(
     skip_initial_sec: float = 2.0,
     density_sec: float = 45.0,
     pair_video_and_image: bool = True,
-    pre_roll_sec: float = 0.75,
+    pre_roll_sec: float = 0.15,
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
@@ -955,7 +1017,7 @@ def suggest_broll_slots(
         raise ValueError("invalid_min_gap")
     if density_sec <= 0:
         raise ValueError("invalid_density")
-    pre_roll_sec = max(0.5, min(1.0, float(pre_roll_sec)))
+    pre_roll_sec = max(0.0, min(0.35, float(pre_roll_sec)))
     if (
         min_slot_duration_sec < 0
         or max_slot_duration_sec < min_slot_duration_sec

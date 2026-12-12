@@ -46,7 +46,7 @@ from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.progress import TaskProgress
 from vf_core.review import build_review_html
 from vf_core.themes import load_brand_theme
-from vf_core.transcript import resolve_transcript
+from vf_core.transcript import fold_text, resolve_transcript
 
 from .camera_fx import build_camera_fx_keyframes
 from .models import (
@@ -66,7 +66,11 @@ from .subject_matte import (
     matte_model_cached,
     render_foreground_alpha_webm_from_segments,
 )
-from .templates import render_template, resolve_screen_zone
+from .templates import (
+    compute_min_readable_duration,
+    render_template,
+    resolve_screen_zone,
+)
 
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 _VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
@@ -424,6 +428,8 @@ def _html_render_jobs(
     ):
         window = float(placement.end_sec - placement.start_sec)
         if placement.kind == "graphic":
+            if _local is not None:
+                continue
             assert placement.template is not None
             jobs.append(
                 {
@@ -627,6 +633,135 @@ def _load_broll_catalogs(
     return by_path, loaded_any
 
 
+_ASSET_ID_PREFIXES: dict[str, str] = {
+    "graphic": "g",
+    "perspective_25d": "persp",
+    "text_behind": "tb",
+    "web_scroll": "ws",
+    "camera_fx": "fx",
+}
+_V3_KINDS = {"graphic", "perspective_25d", "web_scroll", "text_behind"}
+
+
+def _fold_tokens(text: str) -> list[str]:
+    tokens: list[str] = []
+    for raw in fold_text(text).split():
+        token = raw.strip(".,;:!?()[]{}'\"")
+        if token:
+            tokens.append(token)
+    return tokens
+
+
+def _find_anchor_start(
+    transcript: EditedTranscript,
+    anchor_text: str,
+    desired_start: float,
+) -> float | None:
+    """Start of the occurrence nearest ``desired_start`` (window ±25 s)."""
+    anchor_tokens = _fold_tokens(anchor_text)
+    if not anchor_tokens:
+        return None
+    candidates: list[float] = []
+    sentences = sorted(
+        transcript.sentences, key=lambda item: item.edited_start_sec
+    )
+    for sentence in sentences:
+        if sentence.words:
+            sequence: list[str] = []
+            starts: list[float] = []
+            for word in sentence.words:
+                for token in _fold_tokens(word.word):
+                    sequence.append(token)
+                    starts.append(float(word.edited_start_sec))
+        else:
+            sequence = _fold_tokens(sentence.text)
+            starts = [float(sentence.edited_start_sec)] * len(sequence)
+        width = len(anchor_tokens)
+        for index in range(0, len(sequence) - width + 1):
+            if sequence[index : index + width] == anchor_tokens:
+                candidates.append(starts[index])
+    if not candidates:
+        return None
+    if desired_start == 0:
+        return min(candidates)
+    nearby = [
+        start for start in candidates
+        if abs(start - desired_start) <= 25.0
+    ]
+    if not nearby:
+        return None
+    return min(nearby, key=lambda start: (abs(start - desired_start), start))
+
+
+def _normalize_placements(
+    parsed: list[MotionPlacement],
+    transcript: EditedTranscript,
+    edited_duration: float,
+) -> tuple[list[MotionPlacement], list[str]]:
+    """Derive ids, align ``anchor_text`` and enforce reading time."""
+    warnings: list[str] = []
+    counters: dict[str, int] = {}
+    staged: list[MotionPlacement] = []
+    for placement in parsed:
+        update: dict[str, Any] = {}
+        if not placement.asset_id.strip():
+            prefix = _ASSET_ID_PREFIXES.get(placement.kind, "m")
+            counters[placement.kind] = counters.get(placement.kind, 0) + 1
+            update["asset_id"] = f"{prefix}{counters[placement.kind]:02d}"
+        if placement.anchor_text.strip():
+            aligned = _find_anchor_start(
+                transcript,
+                placement.anchor_text,
+                float(placement.start_sec),
+            )
+            if aligned is None:
+                warnings.append("motion_anchor_text_not_found")
+            else:
+                duration = float(placement.end_sec - placement.start_sec)
+                new_end = min(edited_duration, aligned + duration)
+                if new_end > aligned:
+                    update["start_sec"] = round(float(aligned), 6)
+                    update["end_sec"] = round(float(new_end), 6)
+        staged.append(
+            placement.model_copy(update=update) if update else placement
+        )
+    v3_starts = sorted(
+        float(item.start_sec) for item in staged if item.kind in _V3_KINDS
+    )
+    normalized: list[MotionPlacement] = []
+    for placement in staged:
+        if (
+            placement.kind == "graphic"
+            and placement.template is not None
+            and placement.enforce_reading_time
+        ):
+            minimum = compute_min_readable_duration(
+                placement.template, placement.params
+            )
+            current = float(placement.end_sec - placement.start_sec)
+            if current < minimum:
+                limit = float(edited_duration)
+                following = [
+                    start for start in v3_starts
+                    if start > float(placement.start_sec) + 1e-9
+                ]
+                if following:
+                    limit = min(limit, following[0] - 0.15)
+                new_end = min(
+                    float(placement.start_sec) + minimum, limit
+                )
+                if new_end > float(placement.end_sec):
+                    new_duration = new_end - float(placement.start_sec)
+                    ext: dict[str, Any] = {
+                        "end_sec": round(float(new_end), 6),
+                    }
+                    if float(placement.duration_sec) < new_duration:
+                        ext["duration_sec"] = round(float(new_duration), 6)
+                    placement = placement.model_copy(update=ext)
+        normalized.append(placement)
+    return normalized, warnings
+
+
 def apply_motion_project(
     *,
     output_dir: Path,
@@ -661,6 +796,8 @@ def apply_motion_project(
             if not placement.local_path:
                 raise FileNotFoundError("motion_asset_missing")
             local = _resolve_local(placement.local_path, output)
+        elif placement.kind == "graphic" and placement.local_path.casefold().endswith(".webm"):
+            local = _resolve_local(placement.local_path, output)
         resolved.append((placement, local))
     output.mkdir(parents=True, exist_ok=True)
 
@@ -688,6 +825,19 @@ def apply_motion_project(
     edited_duration = float(base.edited_duration_sec)
     if edited_duration <= 0:
         edited_duration = float(transcript.edited_duration_sec)
+    parsed, _anchor_warnings = _normalize_placements(
+        parsed, transcript, edited_duration
+    )
+    resolved = []
+    for placement in parsed:
+        local = None
+        if placement.kind == "perspective_25d":
+            if not placement.local_path:
+                raise FileNotFoundError("motion_asset_missing")
+            local = _resolve_local(placement.local_path, output)
+        elif placement.kind == "graphic" and placement.local_path.casefold().endswith(".webm"):
+            local = _resolve_local(placement.local_path, output)
+        resolved.append((placement, local))
     for placement in parsed:
         if (
             placement.start_sec >= edited_duration
@@ -700,7 +850,7 @@ def apply_motion_project(
     entries: list[AssetEntry] = []
     review_items: list[ReviewItem] = []
     used_ids: set[str] = set()
-    warnings: list[str] = []
+    warnings: list[str] = list(_anchor_warnings)
     camera_fx_items: list[dict[str, Any]] = []
     catalog_by_path, catalog_loaded = _load_broll_catalogs(
         [output, job_path.parent]
@@ -745,7 +895,10 @@ def apply_motion_project(
     _write_result_snapshot("running")
 
     html_item_count = sum(
-        1 for item in parsed if item.kind in {"graphic", "text_behind"}
+        1
+        for item, item_local in resolved
+        if item.kind == "text_behind"
+        or (item.kind == "graphic" and item_local is None)
     )
     browser_session: MotionBrowserSession | None = None
     shared_browser = None
@@ -764,6 +917,8 @@ def apply_motion_project(
         caption_collisions_avoided = 0
         for _idx, (_placement, _local) in enumerate(resolved):
             if _placement.kind != "graphic":
+                continue
+            if _local is not None:
                 continue
             if _effective_screen_zone(_placement) != "bottom":
                 continue
@@ -827,31 +982,48 @@ def apply_motion_project(
             current_uid = uid
             duration = float(placement.end_sec - placement.start_sec)
             if placement.kind == "graphic":
-                assert placement.template is not None
-                render_duration = (
-                    float(placement.duration_sec)
-                    if placement.duration_sec > 0
-                    else duration
-                )
                 dest = assets_dir / f"{uid}.webm"
-                if item_index in render_errors:
-                    raise render_errors[item_index]
-                if item_index in rendered_probes:
-                    probe = rendered_probes[item_index]
+                pre_rendered = local is not None
+                pre_rendered_alpha = False
+                if pre_rendered:
+                    assert local is not None
+                    if local.suffix.casefold() != ".webm":
+                        raise ValueError("motion_webm_missing_alpha")
+                    if not probe_webm_has_alpha(local):
+                        raise ValueError("motion_webm_missing_alpha")
+                    pre_rendered_alpha = True
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    if local.resolve() != dest.resolve():
+                        shutil.copyfile(local, dest)
+                    try:
+                        probe = probe_media(dest)
+                    except CoreMediaError as exc:
+                        raise ValueError("invalid_motion_webm") from exc
                 else:
-                    probe = _render_graphic(
-                        template=placement.template,
-                        params=placement.params,
-                        duration_sec=render_duration,
-                        dest=dest,
-                        profile=profile,
-                        theme=placement.theme,
-                        theme_path=placement.theme_path,
-                        browser=shared_browser,
-                        bottom_safe_px=bottom_safe_by_index.get(
-                            item_index, 72
-                        ),
+                    assert placement.template is not None
+                    render_duration = (
+                        float(placement.duration_sec)
+                        if placement.duration_sec > 0
+                        else duration
                     )
+                    if item_index in render_errors:
+                        raise render_errors[item_index]
+                    if item_index in rendered_probes:
+                        probe = rendered_probes[item_index]
+                    else:
+                        probe = _render_graphic(
+                            template=placement.template,
+                            params=placement.params,
+                            duration_sec=render_duration,
+                            dest=dest,
+                            profile=profile,
+                            theme=placement.theme,
+                            theme_path=placement.theme_path,
+                            browser=shared_browser,
+                            bottom_safe_px=bottom_safe_by_index.get(
+                                item_index, 72
+                            ),
+                        )
                 entries.append(
                     AssetEntry(
                         asset_id=uid,
@@ -871,8 +1043,16 @@ def apply_motion_project(
                         screen_zone=_effective_screen_zone(placement),
                         meta={
                             **_video_entry_meta(probe, profile),
-                            "has_alpha": probe_webm_has_alpha(dest),
+                            "has_alpha": (
+                                True
+                                if pre_rendered_alpha
+                                else probe_webm_has_alpha(dest)
+                            ),
                             "template": placement.template,
+                            "pre_rendered_webm": pre_rendered,
+                            "allow_broll_overlap": bool(
+                                placement.allow_broll_overlap
+                            ),
                             **(
                                 {"caption_collision_avoided": True}
                                 if item_index in bottom_safe_by_index
@@ -890,8 +1070,16 @@ def apply_motion_project(
                         end_sec=float(placement.end_sec),
                         spoken_context="",
                         title=placement.title
-                        or f"{placement.template}:{uid}",
-                        note=f"graphic template={placement.template}",
+                        or (
+                            f"{placement.template}:{uid}"
+                            if placement.template
+                            else uid
+                        ),
+                        note=(
+                            "graphic pre_rendered_webm"
+                            if pre_rendered
+                            else f"graphic template={placement.template}"
+                        ),
                         creator=placement.creator,
                         license=placement.license,
                         license_version=placement.license_version,
@@ -1039,7 +1227,12 @@ def apply_motion_project(
                         source_url=_clean_source_url(eff_source_url),
                         approved=placement.approved,
                         screen_zone=_effective_screen_zone(placement),
-                        meta=meta,
+                        meta={
+                            **meta,
+                            "allow_broll_overlap": bool(
+                                placement.allow_broll_overlap
+                            ),
+                        },
                     )
                 )
                 review_items.append(
@@ -1091,6 +1284,9 @@ def apply_motion_project(
                             **_video_entry_meta(scroll_probe, profile),
                             "has_alpha": probe_webm_has_alpha(scroll_dest),
                             "web_scroll": True,
+                            "allow_broll_overlap": bool(
+                                placement.allow_broll_overlap
+                            ),
                             "url": placement.url,
                             "scroll_speed_px_s": float(
                                 placement.scroll_speed_px_s
@@ -1260,6 +1456,9 @@ def apply_motion_project(
                             **_video_entry_meta(sign_probe, profile),
                             "has_alpha": probe_webm_has_alpha(sign_dest),
                             "template": "kinetic_title",
+                            "allow_broll_overlap": bool(
+                                placement.allow_broll_overlap
+                            ),
                             "text_behind": True,
                         },
                         screen_zone=_effective_screen_zone(placement),

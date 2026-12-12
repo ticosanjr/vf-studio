@@ -270,7 +270,9 @@ def shorts_create_impl(
     job_state_path: str = "",
     video_path: str = "",
     transcript_path: str = "",
-    layout: Literal["full_face", "split_screen"] = "full_face",
+    layout: Literal[
+        "full_face", "split_screen", "screen_speaker_split"
+    ] = "full_face",
     bottom_media_path: str = "",
     bottom_media_start_sec: float = 0.0,
     bottom_fit_mode: Literal["cover", "blur_bg"] = "cover",
@@ -319,7 +321,9 @@ def shorts_create(
     job_state_path: str = "",
     video_path: str = "",
     transcript_path: str = "",
-    layout: Literal["full_face", "split_screen"] = "full_face",
+    layout: Literal[
+        "full_face", "split_screen", "screen_speaker_split"
+    ] = "full_face",
     bottom_media_path: str = "",
     bottom_media_start_sec: float = 0.0,
     bottom_fit_mode: Literal["cover", "blur_bg"] = "cover",

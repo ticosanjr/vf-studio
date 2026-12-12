@@ -51,6 +51,12 @@ def main(argv: list[str] | None = None) -> int:
     cues_parser.add_argument("--transcript", default="")
     cues_parser.add_argument("--max-sfx", type=int, default=10)
     cues_parser.add_argument("--min-gap", type=float, default=6.0)
+    cues_parser.add_argument(
+        "--basic",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        dest="basic_only",
+    )
 
     search_parser = subparsers.add_parser("search")
     search_parser.add_argument("--query", required=True)
@@ -62,8 +68,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     search_parser.add_argument("--limit", type=int, default=5)
     search_parser.add_argument(
-        "--min-duration", type=float, default=60.0, dest="min_duration_sec"
+        "--min-duration",
+        type=float,
+        default=None,
+        dest="min_duration_sec",
+        help="default: 60 s música / 0 s SFX",
     )
+    search_parser.add_argument(
+        "--max-duration",
+        type=float,
+        default=None,
+        dest="max_duration_sec",
+        help="teto de duração-fonte de SFX (default 3.5 s)",
+    )
+    search_parser.add_argument("--shared-cache-dir", default="")
     search_parser.add_argument("--local-audio-dir", default="")
     search_parser.add_argument(
         "--prefer-local",
@@ -165,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
                 transcript_path=args.transcript,
                 max_sfx=args.max_sfx,
                 min_sfx_gap_sec=args.min_gap,
+                basic_only=args.basic_only,
             )
         )
     if args.command == "search":
@@ -186,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
                 allow_vocals=args.allow_vocals,
                 use_cache=not args.no_cache,
                 min_duration_sec=args.min_duration_sec,
+                max_duration_sec=args.max_duration_sec,
+                shared_cache_dir=args.shared_cache_dir,
             )
         )
     if args.command == "apply":

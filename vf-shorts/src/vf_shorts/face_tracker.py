@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import statistics
 import subprocess
 import tempfile
 import time
@@ -141,15 +142,28 @@ def _detect_largest(cascade: Any, gray: Any) -> tuple[int, int, int, int] | None
     return _largest_rect(faces)
 
 
+def _is_corner_position(
+    cx: float,
+    cy: float,
+    bw: float,
+) -> bool:
+    """True when a small face (bw < 0.22) sits in a frame corner."""
+    if bw <= 0 or bw >= 0.22:
+        return False
+    horizontal = cx < 0.36 or cx > 0.64
+    vertical = cy < 0.42 or cy > 0.58
+    return horizontal and vertical
+
+
 def _detect_corner_facecam(
     gray: Any,
     detectors: dict[str, Any],
-) -> tuple[float, float] | None:
+) -> tuple[float, float, float, float] | None:
     """Detect a small facecam in a frame corner (PIP overlay).
 
     Inspects 36% x 42% corner quadrants (upscaled 1.5x) in the order
     top_right, bottom_right, top_left, bottom_left and returns the
-    face center as global ``(cx, cy)`` fractions, or ``None``.
+    face center plus normalized ``(bw, bh)``, or ``None``.
     """
     height, width = gray.shape[:2]
     if width <= 0 or height <= 0:
@@ -188,6 +202,8 @@ def _detect_corner_facecam(
             return (
                 min(1.0, max(0.0, center_x / width)),
                 min(1.0, max(0.0, center_y / height)),
+                min(1.0, (rect_w / 1.5) / width),
+                min(1.0, (rect_h / 1.5) / height),
             )
     return None
 
@@ -456,7 +472,7 @@ def _track_points_in_range(
                         rect_w,
                         rect_h,
                     )
-            corner_center: tuple[float, float] | None = None
+            corner_center: tuple[float, float, float, float] | None = None
             if rect is None:
                 corner_center = _detect_corner_facecam(gray, detectors)
                 if corner_center is not None:
@@ -470,15 +486,30 @@ def _track_points_in_range(
                     time_sec=edited_start_sec + index / sample_fps,
                     cx=corner_center[0],
                     cy=corner_center[1],
+                    bw=corner_center[2],
+                    bh=corner_center[3],
+                    in_corner=True,
                     detected=True,
                 )
                 counts[TRACKING_CORNER] += 1
             elif rect is not None:
                 rect_x, rect_y, rect_w, rect_h = rect
+                point_cx = min(
+                    1.0, max(0.0, (rect_x + rect_w / 2.0) / width)
+                )
+                point_cy = min(
+                    1.0, max(0.0, (rect_y + rect_h / 2.0) / height)
+                )
+                point_bw = min(1.0, rect_w / width)
                 point = FaceTrackPoint(
                     time_sec=edited_start_sec + index / sample_fps,
-                    cx=min(1.0, max(0.0, (rect_x + rect_w / 2.0) / width)),
-                    cy=min(1.0, max(0.0, (rect_y + rect_h / 2.0) / height)),
+                    cx=point_cx,
+                    cy=point_cy,
+                    bw=point_bw,
+                    bh=min(1.0, rect_h / height),
+                    in_corner=_is_corner_position(
+                        point_cx, point_cy, point_bw
+                    ),
                     detected=True,
                 )
                 counts[stage] += 1
@@ -757,32 +788,32 @@ def track_speaker_from_segments_detailed(
                 "frames_decoded": int(seg_stats.get("frames_decoded") or 0),
                 "mean_luma": float(seg_stats.get("mean_luma") or 0.0),
                 "reason": _segment_reason(seg_method, seg_stats),
-                "fallback_used": bool(seg_stats.get("fallback_used")),
+                "fallback_used": seg_method == TRACKING_CENTERED,
                 "suggested_speaker_x_hint": (
                     round(
                         float(
-                            sorted(p.cx for p in seg_points)[
-                                len(seg_points) // 2
-                            ]
+                            statistics.median(
+                                p.cx for p in seg_points
+                            )
                         ),
-                        6,
+                        3,
                     )
                     if seg_points
                     else 0.5
                 ),
-                "points": len(seg_points),
                 "cx_median": (
                     round(
                         float(
-                            sorted(p.cx for p in seg_points)[
-                                len(seg_points) // 2
-                            ]
+                            statistics.median(
+                                p.cx for p in seg_points
+                            )
                         ),
                         6,
                     )
                     if seg_points
                     else None
                 ),
+                "points": len(seg_points),
             }
         )
         edited_cursor = edited_start + seg_duration
@@ -836,6 +867,96 @@ def track_speaker_centers_from_segments(
     return points
 
 
+def compute_safe_face_crop(
+    source_width: int,
+    source_height: int,
+    target_width: int,
+    target_height: int,
+    *,
+    cx: float,
+    cy: float,
+    bw: float,
+    bh: float,
+    tight_head: bool = False,
+) -> tuple[int, int, int, int]:
+    """Crop ``(w, h, x, y)`` keeping 100% of the face box inside.
+
+    The crop has the target aspect and at least ``1.8x`` the face
+    width (``2.4x`` with ``tight_head``) of head/shoulder margin;
+    the window is shifted (never shrunk below the face) so the
+    whole face bbox stays strictly inside, even at frame edges.
+    Unknown sizes (bw/bh == 0) fall back to a 20% x 25% estimate.
+    """
+    if source_width <= 0 or source_height <= 0:
+        raise ValueError("invalid_source_size")
+    if target_width <= 0 or target_height <= 0:
+        raise ValueError("invalid_target_size")
+    aspect = target_width / target_height
+    center_x = min(1.0, max(0.0, float(cx)))
+    center_y = min(1.0, max(0.0, float(cy)))
+    if bw > 0:
+        face_w = float(bw) * source_width
+    else:
+        face_w = 0.20 * source_width
+    if bh > 0:
+        face_h = float(bh) * source_height
+    elif bw > 0:
+        face_h = face_w
+    else:
+        face_h = 0.25 * source_height
+    factor = 2.4 if tight_head else 1.8
+    needed_w = max(face_w * factor, face_h * factor * aspect)
+    crop_w = min(float(source_width), needed_w)
+    crop_h = crop_w / aspect
+    if crop_h > source_height:
+        crop_h = float(source_height)
+        crop_w = crop_h * aspect
+    crop_w_i = max(1, int(round(crop_w)))
+    crop_h_i = max(1, int(round(crop_h)))
+    if crop_w_i > source_width:
+        crop_w_i = int(source_width)
+        crop_h_i = max(1, int(round(crop_w_i / aspect)))
+    if crop_h_i > source_height:
+        crop_h_i = int(source_height)
+        crop_w_i = max(1, int(round(crop_h_i * aspect)))
+    face_left = center_x * source_width - face_w / 2.0
+    face_right = face_left + face_w
+    face_top = center_y * source_height - face_h / 2.0
+    face_bottom = face_top + face_h
+
+    def _place(
+        ideal: float,
+        low_contain: float,
+        high_contain: float,
+        limit: int,
+        size: int,
+    ) -> int:
+        max_pos = max(0, int(limit) - int(size))
+        low = max(0.0, low_contain)
+        high = min(float(max_pos), high_contain)
+        if low <= high:
+            return int(round(min(high, max(low, ideal))))
+        return int(round(min(float(max_pos), max(0.0, ideal))))
+
+    crop_x = _place(
+        center_x * source_width - crop_w_i / 2.0,
+        face_right - crop_w_i,
+        face_left,
+        int(source_width),
+        crop_w_i,
+    )
+    crop_y = _place(
+        center_y * source_height - crop_h_i / 2.0,
+        face_bottom - crop_h_i,
+        face_top,
+        int(source_height),
+        crop_h_i,
+    )
+    crop_x = min(crop_x, max(0, int(source_width) - crop_w_i))
+    crop_y = min(crop_y, max(0, int(source_height) - crop_h_i))
+    return crop_w_i, crop_h_i, crop_x, crop_y
+
+
 def _cover_rect(
     anchor_cx: float,
     anchor_cy: float,
@@ -844,6 +965,8 @@ def _cover_rect(
     source_height: int,
     target_width: int,
     target_height: int,
+    bw: float = 0.0,
+    bh: float = 0.0,
 ) -> dict[str, Any]:
     scale = max(
         target_width / source_width,
@@ -855,6 +978,20 @@ def _cover_rect(
     desired_y = int(round(target_height / 2.0 - anchor_cy * rect_h))
     x = max(target_width - rect_w, min(0, desired_x))
     y = max(target_height - rect_h, min(0, desired_y))
+    if bw > 0:
+        face_left = (anchor_cx - bw / 2.0) * rect_w
+        face_right = (anchor_cx + bw / 2.0) * rect_w
+        low = max(target_width - rect_w, -face_left)
+        high = min(0, target_width - face_right)
+        if low <= high:
+            x = min(high, max(low, desired_x))
+    if bh > 0:
+        face_top = (anchor_cy - bh / 2.0) * rect_h
+        face_bottom = (anchor_cy + bh / 2.0) * rect_h
+        low = max(target_height - rect_h, -face_top)
+        high = min(0, target_height - face_bottom)
+        if low <= high:
+            y = min(high, max(low, desired_y))
     return {
         "x": int(x),
         "y": int(y),
@@ -924,6 +1061,8 @@ def build_smoothed_crop_keyframes(
                     source_height=source_height,
                     target_width=target_width,
                     target_height=target_height,
+                    bw=float(point.bw),
+                    bh=float(point.bh),
                 ),
             )
         )

@@ -1543,3 +1543,100 @@ def test_camera_fx_sliver_snap_absorbs_tiny_remainders() -> None:
         for clip in result.clips
     )
     assert sum(clip.duration_frames for clip in result.clips) == 180
+
+
+def _anticollision_case(
+    tmp_path: Path,
+    *,
+    allow_overlap: bool,
+) -> ET.Element:
+    _timeline, base_path = _base_timeline(tmp_path)
+    source = Path(str(_timeline.source_video))
+    broll_media = _make_mp4(tmp_path, "broll_anti.mp4")
+    motion_media = _make_mp4(tmp_path, "motion_anti.mp4")
+
+    def _entry(asset_id, stage, media, start, end, z, meta=None):
+        return AssetEntry(
+            asset_id=asset_id,
+            stage=stage,
+            kind="video",
+            path=str(media),
+            start_sec=start,
+            end_sec=end,
+            duration_sec=end - start,
+            z_hint=z,
+            meta=dict(meta or {}),
+        )
+
+    broll = _manifest(
+        stage="broll",
+        base_video=str(source),
+        assets=[_entry("broll_one", "broll", broll_media, 1.0, 3.0, 10)],
+    )
+    motion = _manifest(
+        stage="motion",
+        base_video=str(source),
+        assets=[
+            _entry(
+                "motion_one",
+                "motion",
+                motion_media,
+                1.5,
+                3.5,
+                20,
+                {} if not allow_overlap else {"allow_broll_overlap": True},
+            )
+        ],
+    )
+    broll_path = _write_manifest(tmp_path, "broll.json", broll)
+    motion_path = _write_manifest(tmp_path, "motion.json", motion)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={
+            "broll": str(broll_path),
+            "motion": str(motion_path),
+        },
+    )
+    output = tmp_path / "anticollision.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    return ET.parse(output).getroot()
+
+
+def _producer_ids_for_resource(root: ET.Element, needle: str) -> set[str]:
+    ids: set[str] = set()
+    for element in root.iter():
+        element_id = element.get("id")
+        if not element_id:
+            continue
+        for prop in element.findall("property"):
+            if prop.get("name") == "resource" and needle in (
+                prop.text or ""
+            ):
+                ids.add(str(element_id))
+    return ids
+
+
+def test_envelope_suppresses_broll_overlapping_motion(
+    tmp_path: Path,
+) -> None:
+    root = _anticollision_case(tmp_path, allow_overlap=False)
+    broll_producers = _producer_ids_for_resource(root, "broll_anti.mp4")
+    used = {
+        entry.get("producer") or ""
+        for entry in root.findall(".//playlist/entry")
+    }
+    assert broll_producers.isdisjoint(used)
+
+
+def test_envelope_allow_broll_overlap_keeps_both(
+    tmp_path: Path,
+) -> None:
+    root = _anticollision_case(tmp_path, allow_overlap=True)
+    broll_producers = _producer_ids_for_resource(root, "broll_anti.mp4")
+    used = {
+        entry.get("producer") or ""
+        for entry in root.findall(".//playlist/entry")
+    }
+    assert not broll_producers.isdisjoint(used)

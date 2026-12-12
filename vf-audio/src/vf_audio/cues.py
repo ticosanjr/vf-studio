@@ -34,6 +34,13 @@ _EDITORIAL_TERMS = {
 }
 
 
+BASIC_SFX_CATEGORIES: tuple[SfxCategory, ...] = (
+    "whoosh",
+    "click",
+    "pop",
+    "hit",
+)
+
 SFX_TAXONOMY: dict[SfxCategory, dict[str, Any]] = {
     "whoosh": {
         "gain_db": -18.0,
@@ -83,6 +90,8 @@ SFX_TAXONOMY: dict[SfxCategory, dict[str, Any]] = {
 
 def _motion_visual_anchors(
     motion_manifest: StageManifest | None,
+    *,
+    basic_only: bool = True,
 ) -> list[tuple[float, float, SfxCategory, str, list[str]]]:
     """SFX anchors on real screen changes from the motion manifest."""
     if motion_manifest is None:
@@ -96,7 +105,7 @@ def _motion_visual_anchors(
         start = float(asset.start_sec)
         template = str(meta.get("template") or "")
         if "corners" in meta:
-            category: SfxCategory = "shutter"
+            category: SfxCategory = "whoosh" if basic_only else "shutter"
             reason = "motion_perspective"
         elif template == "kpi_counter":
             category = "hit"
@@ -128,7 +137,13 @@ def _motion_visual_anchors(
                 )
     if last_end is not None:
         anchors.append(
-            (last_end, 3.0, "sub_drop", "motion_block_end", ["motion"])
+            (
+                last_end,
+                3.0,
+                "hit" if basic_only else "sub_drop",
+                "motion_block_end",
+                ["motion"],
+            )
         )
     return anchors
 
@@ -203,8 +218,16 @@ def suggest_audio_cues(
     captions_plan_path: Path | None = None,
     max_sfx: int = 10,
     min_sfx_gap_sec: float = 6.0,
+    basic_only: bool = True,
 ) -> list[AudioCueSuggestion]:
-    """Suggest one music bed plus spaced SFX cues from timeline signals."""
+    """Suggest one music bed plus spaced SFX cues from timeline signals.
+
+    With ``basic_only=True`` (default) SFX use only whoosh/click/pop/
+    hit. When B-roll/motion manifests contain approved events, cues
+    land exclusively on real visual-change anchors (never invented
+    midpoints) and events before 0.5 s are ignored unless a V2/V3
+    overlay actually starts there.
+    """
     if min_sfx_gap_sec < 0:
         raise ValueError("invalid_min_gap")
     duration = float(transcript.edited_duration_sec)
@@ -265,7 +288,7 @@ def suggest_audio_cues(
                 (
                     start,
                     3.0,
-                    "ding",
+                    "pop" if basic_only else "ding",
                     "editorial_turn",
                     ["editorial_turn"],
                 )
@@ -283,7 +306,7 @@ def suggest_audio_cues(
                     ["broll"],
                 )
             )
-    anchors.extend(_motion_visual_anchors(motion_manifest))
+    anchors.extend(_motion_visual_anchors(motion_manifest, basic_only=basic_only))
     anchors.extend(_captions_plan_anchors(captions_plan_path))
     if base_timeline is not None:
         video_track = next(
@@ -315,17 +338,41 @@ def suggest_audio_cues(
 
     # Uniform distribution: one cue per equal bucket across the whole
     # timeline, so late buckets are never starved by dense early anchors.
+    # With visual manifests present, buckets without a real anchor
+    # stay empty: SFX only where the screen actually changes.
+    visual_starts: set[float] = set()
+    has_visual_events = False
+    for manifest in (broll_manifest, motion_manifest):
+        if manifest is None:
+            continue
+        for asset in manifest.assets:
+            if asset.approved:
+                has_visual_events = True
+                visual_starts.add(round(float(asset.start_sec), 6))
+    _visual_reasons = {
+        "broll_transition",
+        "motion_kpi",
+        "motion_graphic",
+        "motion_perspective",
+        "motion_camera_fx",
+        "motion_block_end",
+        "cut_transition",
+    }
     valid_anchors = [
         anchor
         for anchor in anchors
         if 0 <= anchor[0] < duration
+        and (
+            anchor[0] >= 0.5
+            or round(float(anchor[0]), 6) in visual_starts
+        )
+        and (not has_visual_events or anchor[3] in _visual_reasons)
     ]
     accepted: list[tuple[float, float, SfxCategory, str, list[str]]] = []
     fallback_categories: tuple[SfxCategory, ...] = (
-        "whoosh",
-        "click",
-        "ding",
-        "hit",
+        BASIC_SFX_CATEGORIES
+        if basic_only
+        else ("whoosh", "click", "ding", "hit")
     )
     for bucket in range(max_sfx):
         bucket_start = duration * bucket / max_sfx
@@ -345,6 +392,8 @@ def suggest_audio_cues(
                 continue
             chosen = anchor
             break
+        if chosen is None and has_visual_events:
+            continue
         if chosen is None:
             midpoint = (bucket_start + bucket_end) / 2.0
             if accepted:

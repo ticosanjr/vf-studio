@@ -1,4 +1,4 @@
-# vf-motion v1.6.0
+# vf-motion v1.7.0
 
 Gráficos Web Animation com alfa real, perspectiva 2.5D e Texto Atrás do
 Apresentador, compilados cumulativamente no `.kdenlive` em modo
@@ -40,11 +40,17 @@ vf-motion render ./motion/projeto_motion.kdenlive ./motion/preview.mp4 --mode pr
 - `motion_health` — FFmpeg, melt, NVENC, browser, Playwright e matte.
 - `motion_templates` — os 12 templates com parâmetros e exemplos.
 - `motion_render_graphic` — gera um WebM VP9 transparente isolado.
-- `motion_apply` — gráficos V3, 2.5D e texto atrás (V3+V4) no envelope.
+- `motion_apply` — gráficos V3, 2.5D e texto atrás (V3+V4) no envelope;
+  `asset_id` opcional (auto `g01`/`persp01`/`tb01`), `anchor_text`
+  sincroniza à palavra falada, `enforce_reading_time` garante leitura
+  mínima e `local_path` de WebM com alfa pré-renderizado é reusado sem
+  re-renderizar.
 - `motion_suggest_camera_fx` — sugere `camera_fx` na V1 (9 efeitos:
   `zoom_in`, `zoom_out`, `punch_in`, `punch_out`, `drift_pan`,
-  `jump_punch_in`, `snap_zoom_in`, `snap_zoom_out`, `micro_drift`) a partir da fala,
-  desviando de B-roll; aplicado via `kind="camera_fx"` no `motion_apply`.
+  `jump_punch_in`, `snap_zoom_in`, `snap_zoom_out`, `micro_drift`) somente
+  em ênfases semânticas reais da fala (hook, pivô de contraste, métrica
+  com unidade, pergunta direta, fechamento/CTA), desviando de B-roll e
+  WebMs; aplicado via `kind="camera_fx"` no `motion_apply`.
 - `motion_render` — render opt-in via `melt`.
 
 ## Efeitos

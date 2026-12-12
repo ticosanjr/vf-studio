@@ -235,7 +235,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
 
     health, suggestions, search, applied = asyncio.run(_run())
     assert health["ok"] is True
-    assert health["version"] == "1.7.0"
+    assert health["version"] == "1.8.0"
     assert health["providers"]["openverse"]["configured"] is True
     assert health["providers"]["freesound"]["requires_key"] is True
     assert suggestions["ok"] is True
@@ -326,7 +326,7 @@ def test_cli_health_and_suggest_subprocess(tmp_path: Path) -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.7.0"
+    assert health_payload["version"] == "1.8.0"
     assert "providers" in health_payload
     assert "melt_ok" in health_payload
 
@@ -430,7 +430,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.7.0" in wrapper
+        assert "v1.8.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -484,3 +484,21 @@ def test_mcp_candidate_not_found_error_code(tmp_path: Path) -> None:
     assert payload["ok"] is False
     assert payload["error_code"] == "audio_candidate_not_found"
     assert payload["fix_hint"]
+
+
+def test_health_capability_summary_keyless(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in ("FREESOUND_API_KEY", "JAMENDO_CLIENT_ID", "COVERR_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    payload = mcp_server.audio_health_impl("")
+    summary = payload["capability_summary"]
+    assert summary["keyed_providers"] == []
+    assert summary["degraded_keyless"] is True
+    assert "FREESOUND" in summary["hint"]
+    monkeypatch.setenv("FREESOUND_API_KEY", "test-key")
+    payload = mcp_server.audio_health_impl("")
+    assert payload["capability_summary"]["keyed_providers"] == [
+        "freesound"
+    ]
+    assert payload["capability_summary"]["degraded_keyless"] is False

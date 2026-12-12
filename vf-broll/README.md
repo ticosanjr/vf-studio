@@ -1,4 +1,4 @@
-# vf-broll v1.7.0
+# vf-broll v1.8.0
 
 Busca de B-roll free, revisão e compilação Kdenlive-first (`2b`, sem MP4
 intermediário), com Ken Burns via `qtblend`.
@@ -42,13 +42,18 @@ vf-broll render ./broll/projeto_broll.kdenlive ./broll/preview.mp4 --mode previe
 
 ## MCP (8 tools)
 
-- `broll_health` — FFmpeg, melt, NVENC, provedores e versões.
+- `broll_health` — FFmpeg, melt, NVENC, provedores, versões e
+  `capability_summary` (avisa vídeo keyless degradado sem chaves).
 - `broll_suggest_slots` — janelas de B-roll a partir do transcript, alinhadas
-  à palavra-chave (`anchor_word`) com pré-roll de 0,5–1,0 s (`pre_roll_sec`).
-- `broll_search` — cascata free + download validado + warnings.
-- `broll_search_batch` — lote de queries com 1 cliente HTTP/catálogo.
+  à palavra-chave (`anchor_word`) com pré-roll de 0,15 s (`pre_roll_sec`,
+  nunca antes da sentença) e queries nominais em inglês.
+- `broll_search` — cascata free + download validado + warnings;
+  `shared_cache_dir` compartilha o cache entre vídeos.
+- `broll_search_batch` — lote de queries com 1 cliente HTTP/catálogo,
+  circuit-breaker 429 por provedor e warnings deduplicados (máx. 25).
 - `broll_apply` — manifesto, `review.html` (âncora destacada + alternativas)
-  e `.kdenlive` cumulativo em V2/V3; aceita `candidate_id` puro.
+  e `.kdenlive` cumulativo em V2/V3; aceita `candidate_id` puro e garante
+  zero sobreposição entre janelas aprovadas em V2.
 - `broll_apply_review` — reaplica `review_overrides.json` em 1 passo
   (recompila, atualiza `CREDITS.md` e o `dashboard.html`).
 - `broll_render` — render opt-in via `melt`.

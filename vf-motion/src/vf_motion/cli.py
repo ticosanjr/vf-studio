@@ -52,8 +52,11 @@ def main(argv: list[str] | None = None) -> int:
     camera_fx_parser.add_argument("--job-state", default="")
     camera_fx_parser.add_argument("--video", default="")
     camera_fx_parser.add_argument("--transcript", default="")
-    camera_fx_parser.add_argument("--max-effects", type=int, default=12)
-    camera_fx_parser.add_argument("--min-gap", type=float, default=18.0)
+    camera_fx_parser.add_argument(
+        "--max-effects", type=int, default=0,
+        help="0 = cota proporcional automática",
+    )
+    camera_fx_parser.add_argument("--min-gap", type=float, default=35.0)
 
     graphic_parser = subparsers.add_parser("render-graphic")
     graphic_parser.add_argument("--output-dir", required=True)

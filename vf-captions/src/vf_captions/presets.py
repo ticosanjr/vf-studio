@@ -66,6 +66,7 @@ PRESETS: dict[str, CaptionStylePreset] = {
         active_ass_color="&H0000D7FF",
         border_style=1,
         outline=2.5,
+        active_scale_pct=106,
         shadow=1.0,
         margin_v=76,
         margin_l=140,
@@ -87,6 +88,7 @@ PRESETS: dict[str, CaptionStylePreset] = {
         active_ass_color="&H0000E5FF",
         border_style=1,
         outline=3.5,
+        active_scale_pct=106,
         shadow=1.5,
         margin_v=76,
         margin_l=140,
@@ -114,7 +116,8 @@ PRESETS: dict[str, CaptionStylePreset] = {
         margin_l=140,
         margin_r=140,
         max_words_per_line=6,
-        max_lines=2,
+        max_lines=1,
+        active_scale_pct=100,
         max_chars_per_line=42,
     ),
     "short_opus_yellow": CaptionStylePreset(
@@ -129,6 +132,7 @@ PRESETS: dict[str, CaptionStylePreset] = {
         primary_ass_color="&H00FFFFFF",
         active_ass_color="&H0000E5FF",
         border_style=1,
+        active_scale_pct=106,
         outline=4.0,
         shadow=2.0,
         margin_v=420,
@@ -150,6 +154,7 @@ PRESETS: dict[str, CaptionStylePreset] = {
         primary_ass_color="&H00FFFFFF",
         active_ass_color="&H0055FF33",
         border_style=1,
+        active_scale_pct=106,
         outline=4.0,
         shadow=2.0,
         margin_v=420,
@@ -171,6 +176,7 @@ PRESETS: dict[str, CaptionStylePreset] = {
         primary_ass_color="&H00FFFFFF",
         active_ass_color="&H00F8BD38",
         border_style=1,
+        active_scale_pct=106,
         outline=3.0,
         shadow=1.5,
         margin_v=420,
@@ -207,6 +213,12 @@ def _elegant(
     back_color: str = "&H00000000",
 ) -> CaptionStylePreset:
     portrait = orientation == "9:16"
+    if border_style == 3:
+        max_lines = 1
+        outline = min(float(outline), 6.0)
+        active_scale = 100
+    elif border_style == 1:
+        active_scale = min(int(active_scale), 106)
     return CaptionStylePreset(
         name=name,
         orientation=orientation,

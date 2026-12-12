@@ -595,7 +595,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.6.0"
+    assert health_payload["version"] == "1.7.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -681,7 +681,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.6.0" in wrapper
+        assert "v1.7.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -1581,3 +1581,224 @@ def test_perspective_polished_png_and_ramp(tmp_path: Path) -> None:
             use_nvenc=False,
         )
         assert Path(rendered.output_path).is_file()
+
+
+def _make_webm_fixture(path: Path, *, alpha: bool) -> Path:
+    ffmpeg = find_ffmpeg()
+    if alpha:
+        source = "color=c=red@0.5:s=1280x720:d=2:r=30,format=yuva420p"
+        pix_fmt = "yuva420p"
+    else:
+        source = "color=c=blue:s=1280x720:d=1:r=30"
+        pix_fmt = "yuv420p"
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            source,
+            "-pix_fmt",
+            pix_fmt,
+            "-c:v",
+            "libvpx-vp9",
+            "-b:v",
+            "200k",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="motion_prerendered_fixture",
+    )
+    return path
+
+
+def test_apply_anchor_text_aligns_and_missing_warns(tmp_path: Path) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    result = apply_motion_project(
+        output_dir=tmp_path / "anchor out",
+        job_state_path=job_path,
+        items=[
+            {
+                "kind": "graphic",
+                "start_sec": 0.5,
+                "end_sec": 1.5,
+                "template": "kinetic_title",
+                "params": {"title": "Titulo"},
+                "anchor_text": "simulada",
+                "enforce_reading_time": False,
+                "allow_broll_overlap": True,
+            },
+            {
+                "kind": "graphic",
+                "start_sec": 4.5,
+                "end_sec": 5.5,
+                "template": "kinetic_title",
+                "params": {"title": "Outro"},
+                "anchor_text": "palavra ausente",
+                "enforce_reading_time": False,
+            },
+        ],
+    )
+    assert "motion_anchor_text_not_found" in result.warnings
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    by_id = {asset.asset_id: asset for asset in manifest.assets}
+    assert set(by_id) == {"g01", "g02"}
+    anchored = by_id["g01"]
+    # "simulada" is spoken at edited t=3.0; never start before it.
+    assert anchored.start_sec == pytest.approx(3.0)
+    assert anchored.start_sec >= 2.0
+    assert anchored.end_sec == pytest.approx(4.0)
+    assert anchored.meta.get("allow_broll_overlap") is True
+    assert by_id["g02"].start_sec == pytest.approx(4.5)
+
+
+def test_apply_enforces_reading_time(tmp_path: Path) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    result = apply_motion_project(
+        output_dir=tmp_path / "reading out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "kpi_read",
+                "kind": "graphic",
+                "start_sec": 0.5,
+                "end_sec": 1.5,
+                "template": "kpi_counter",
+                "params": {"value_to": 42, "label": "receita"},
+            }
+        ],
+    )
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    asset = manifest.assets[0]
+    assert asset.duration_sec >= 4.5
+    assert asset.end_sec == pytest.approx(5.0)
+    assert asset.meta.get("allow_broll_overlap") is False
+
+
+def test_normalize_clamps_reading_extension_before_next_v3_item() -> None:
+    from vf_motion.models import MotionPlacement
+    from vf_motion.pipeline import _normalize_placements
+
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=WIDTH,
+        height=HEIGHT,
+        fps_num=FPS,
+        fps_den=1,
+        edited_duration_sec=6.0,
+        sentences=[
+            EditedSentence(
+                id=0,
+                edited_start_sec=0.0,
+                edited_end_sec=1.0,
+                source_start_sec=0.0,
+                source_end_sec=1.0,
+                text="fala",
+                words=[
+                    EditedWord(
+                        word="fala",
+                        edited_start_sec=0.0,
+                        edited_end_sec=1.0,
+                        source_start_sec=0.0,
+                        source_end_sec=1.0,
+                    )
+                ],
+            )
+        ],
+    )
+    items = [
+        MotionPlacement(
+            asset_id="kpi_first",
+            kind="graphic",
+            start_sec=0.5,
+            end_sec=1.5,
+            template="kpi_counter",
+            params={"value_to": 42, "label": "receita"},
+        ),
+        MotionPlacement(
+            asset_id="next_one",
+            kind="graphic",
+            start_sec=2.0,
+            end_sec=3.0,
+            template="kinetic_title",
+            params={"title": "Depois"},
+            enforce_reading_time=False,
+        ),
+    ]
+    normalized, warnings = _normalize_placements(items, transcript, 6.0)
+    assert warnings == []
+    assert normalized[0].end_sec == pytest.approx(1.85)
+    assert normalized[0].duration_sec == pytest.approx(1.35)
+
+
+def test_apply_reuses_prerendered_alpha_webm_without_rerender(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vf_motion.pipeline as pipeline_module
+
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    fixture = _make_webm_fixture(
+        tmp_path / "prerendered_g01.webm", alpha=True
+    )
+    calls = {"count": 0}
+
+    def counting_render(**kwargs):
+        calls["count"] += 1
+        raise AssertionError("pre-rendered webm must not re-render")
+
+    monkeypatch.setattr(pipeline_module, "_render_graphic", counting_render)
+    output_dir = tmp_path / "reuse out"
+    result = apply_motion_project(
+        output_dir=output_dir,
+        job_state_path=job_path,
+        items=[
+            {
+                "kind": "graphic",
+                "start_sec": 0.5,
+                "end_sec": 2.5,
+                "local_path": str(fixture),
+                "allow_broll_overlap": True,
+            }
+        ],
+    )
+    assert calls["count"] == 0
+    dest = output_dir / "assets" / "motion" / "g01.webm"
+    assert dest.is_file()
+    assert dest.read_bytes() == fixture.read_bytes()
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    asset = manifest.assets[0]
+    assert asset.asset_id == "g01"
+    assert asset.path == str(dest.resolve())
+    assert asset.meta.get("has_alpha") is True
+    assert asset.meta.get("pre_rendered_webm") is True
+    assert asset.meta.get("allow_broll_overlap") is True
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+
+
+def test_apply_prerendered_opaque_webm_fails_closed(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    fixture = _make_webm_fixture(tmp_path / "opaque.webm", alpha=False)
+    with pytest.raises(ValueError, match="motion_webm_missing_alpha"):
+        apply_motion_project(
+            output_dir=tmp_path / "opaque out",
+            job_state_path=job_path,
+            items=[
+                {
+                    "kind": "graphic",
+                    "start_sec": 0.5,
+                    "end_sec": 1.5,
+                    "local_path": str(fixture),
+                }
+            ],
+        )

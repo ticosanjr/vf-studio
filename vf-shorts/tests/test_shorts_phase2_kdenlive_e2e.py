@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -12,6 +13,7 @@ from vf_core.contracts import (
     EditedTranscript,
     EditedWord,
     JobState,
+    read_json_model,
     write_json_atomic,
 )
 from vf_core.envelope import BaseTimeline
@@ -819,3 +821,118 @@ def test_split_screen_bottom_media_mkv(tmp_path: Path) -> None:
     assert report["ok"] is True
     assert report["video_tracks"] == 2
     assert not list(short_dir.rglob("*.mp4"))
+
+
+@pytest.mark.integration
+def test_screen_speaker_split_project_and_melt(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    job_path = _job(tmp_path, video)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=1.0,
+        end_sec=7.0,
+        job_state_path=job_path,
+        layout="screen_speaker_split",
+        track_face=False,
+        short_name="short_speaker",
+    )
+    assert result.layout == "screen_speaker_split"
+    assert (result.width, result.height) == (1080, 1920)
+    short_dir = tmp_path / "shorts out" / "short_speaker"
+    assert not list(short_dir.rglob("*.mp4"))
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    assert report["video_tracks"] >= 2
+
+    base = read_json_model(
+        Path(result.base_timeline_path), BaseTimeline
+    )
+    tracks = {track.name: track for track in base.tracks}
+    assert "V2" in tracks
+    top_rect = tracks["V1"].clips[0].transform_keyframes[0]
+    bottom_rect = tracks["V2"].clips[0].transform_keyframes[0]
+    # Head crop occupies the top half, screen the bottom half.
+    assert (top_rect.x, top_rect.y) == (top_rect.x, 0)
+    assert top_rect.height == 960
+    assert bottom_rect.y == 960
+    assert bottom_rect.height == 960
+    assert tracks["V1"].clips[0].crop is not None
+    assert tracks["V2"].clips[0].crop is not None
+
+    if find_melt() is None:
+        return
+    rendered = render_short_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "short_speaker.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_frame(
+        Path(rendered.output_path),
+        1.0,
+        width=1080,
+        height=1920,
+        tmp_path=tmp_path,
+    )
+    top_pixel = frame[100, 540].astype(int)
+    bottom_pixel = frame[1500, 540].astype(int)
+    assert top_pixel[2] > top_pixel[0] + 20
+    assert bottom_pixel[2] > bottom_pixel[0] + 20
+
+
+def test_aligned_words_propagated_to_short_job(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    job_path = _job(tmp_path, video)
+    job_dir = job_path.parent
+    (job_dir / "aligned_words.json").write_text(
+        json.dumps(
+            {
+                "version": "vf-cut-test",
+                "entries": {
+                    "clip_a": [
+                        {
+                            "text": "dentro",
+                            "start_sample": 48000,
+                            "end_sample": 96000,
+                        },
+                        {
+                            "text": "fora",
+                            "start_sample": 48000 * 20,
+                            "end_sample": 48000 * 21,
+                        },
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=1.0,
+        end_sec=3.0,
+        job_state_path=job_path,
+        layout="full_face",
+        track_face=False,
+        short_name="short_aligned",
+    )
+    job = read_json_model(Path(result.job_state_path), JobState)
+    assert job.cut_aligned_words_path
+    propagated = Path(job.cut_aligned_words_path)
+    assert propagated.is_file()
+    assert propagated.parent == (
+        tmp_path / "shorts out" / "short_aligned"
+    )
+    payload = json.loads(propagated.read_text(encoding="utf-8"))
+    texts = [
+        item["text"]
+        for items in payload["entries"].values()
+        for item in items
+    ]
+    assert texts == ["dentro"]
+
+    # Source-clock samples preserved verbatim for the captions CTC
+    # reuse pool (vf-captions is not a dependency of this venv).
+    item = payload["entries"]["clip_a"][0]
+    assert item["text"] == "dentro"
+    assert item["start_sample"] == 48000
+    assert item["end_sample"] == 96000

@@ -203,6 +203,25 @@ def _validate_project(args: argparse.Namespace) -> int:
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 1
+    if getattr(args, "summary", False) and isinstance(payload, dict):
+        summary = {
+            "ok": payload.get("ok"),
+            "mp4_count": payload.get("mp4_count"),
+            "missing_files_count": len(
+                payload.get("missing_files") or []
+            ),
+            "attributions_complete": payload.get(
+                "attributions_complete"
+            ),
+            "incomplete_attributions": payload.get(
+                "incomplete_attributions"
+            ),
+            "audio_loudness": payload.get("audio"),
+            "report_path": payload.get("report_path"),
+            "credits_path": payload.get("credits_path"),
+        }
+        print(json.dumps(summary, ensure_ascii=False))
+        return 0 if payload.get("ok") is True else 1
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0 if payload.get("ok") is True else 1
 
@@ -322,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     validate_parser.add_argument("--job-state", required=True)
     validate_parser.add_argument("--output-dir", default=None)
     validate_parser.add_argument("--allow-mp4", action="store_true")
+    validate_parser.add_argument("--summary", action="store_true")
 
     subparsers.add_parser("themes")
     subparsers.add_parser("profiles")

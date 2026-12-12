@@ -1,4 +1,4 @@
-# vf-audio v1.7.0 — Áudio free Kdenlive-first
+# vf-audio v1.8.0 — Áudio free Kdenlive-first
 
 Você opera o `vf-audio` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -12,9 +12,10 @@ musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
 ## Fluxo obrigatório
 
 1. `audio_health`: confira FFmpeg/ffprobe, `melt_ok`, NVENC e provedores.
-2. `audio_suggest_cues`: 1 cama musical + SFX clássicos sutis ancorados em
-   mudanças reais na tela (B-roll → `whoosh`, gráfico → `click`/`pop`,
-   KPI → `hit`, `perspective_25d` → `shutter`, `camera_fx` → `whoosh`).
+2. `audio_suggest_cues`: 1 cama musical + SFX básicos sutis (`whoosh`,
+   `click`, `pop`, `hit`) só em mudanças reais na tela (B-roll →
+   `whoosh`, gráfico/card/tabela → `click`, callout/bullet/quote →
+   `pop`, KPI → `hit`); com manifestos visuais, zero cue em midpoint.
 3. `audio_search`: busque música/SFX free em cascata e baixe só o validado.
    - `FREESOUND_API_KEY`/`JAMENDO_CLIENT_ID`/`COVERR_API_KEY` são opcionais;
    - sem chaves, usa `openverse`/`wikimedia` (keyless) e `local_audio_dir`;
@@ -22,10 +23,11 @@ musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
    - licença: sem atribuição só `CC0`/`PDM`/`Public Domain`/`local_curated`;
      `CC-BY` exige `allow_attribution=True`; `NC`/`ND` são rejeitadas;
    - música: `allow_vocals=False` (default) rejeita faixas com voz/letra.
-   - SFX: `_SFX_SPEECH_BLOCKLIST` rejeita voz falada/pronúncias (Lingua Libre/`ll-q`);
+   - SFX: fonte ≤ 3.5 s (`max_duration_sec` explícito amplia) e sem termos estranhos/compilação (`_SFX_REJECT_TERMS`); `min_duration_sec=None` resolve 60 s (música) / 0 s (SFX); `shared_cache_dir` compartilha o cache;
    - resultados persistem `audio_catalog.json` (`candidate_id` reutilizável no apply).
 4. `audio_apply`: envie `music`/`sfx` aprovados por `local_path` ou `candidate_id`
-   do catálogo (ou só `normalize_dialogue`).
+   do catálogo (ou só `normalize_dialogue`); `MusicPlacement.asset_id` é
+   opcional (deriva de `candidate_id`/stem/`music_XX`).
    - A1: ganho de diálogo para `-16 LUFS` (com teto de true peak);
      confira `true_peak_dbtp`/`effective_lufs`/`target_reached`;
      `voice_polish` (`clean`/`broadcast`) limpa a voz antes do loudnorm;

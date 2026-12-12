@@ -292,3 +292,28 @@ def test_default_http_get_closes_http_error(
     response = configure_apis._default_http_get("https://api.test/x")
     assert response.status_code == 401
     assert calls == ["closed"]
+
+
+def test_main_without_env_file_persists_to_user_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / ".env").write_text("EXISTING=1\n", encoding="utf-8")
+    monkeypatch.chdir(workspace)
+    rc = configure_apis.main(
+        ["--set", "PIXABAY_API_KEY=abcd1234secret"]
+    )
+    assert rc == 0
+    user_env = home / ".vf-studio" / ".env"
+    assert user_env.is_file()
+    assert "PIXABAY_API_KEY=abcd1234secret" in user_env.read_text(
+        encoding="utf-8"
+    )
+    assert "PIXABAY_API_KEY=abcd1234secret" in (
+        workspace / ".env"
+    ).read_text(encoding="utf-8")

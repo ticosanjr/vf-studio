@@ -690,6 +690,9 @@ def test_segment_tracking_two_segments_breakdown(
         "centered_fallback"
     )
     assert segment_tracking[1]["points"] == 0
+    assert segment_tracking[0]["reason"] == "detected"
+    assert segment_tracking[0]["fallback_used"] is False
+    assert segment_tracking[1]["fallback_used"] is True
 
 
 def _hook_sentence(
@@ -794,7 +797,8 @@ def test_face_tracker_ffmpeg_fallback_skin_diagnostics(
     entry = segment_tracking[0]
     assert entry["tracking_method"] == "skin_region"
     assert entry["frames_decoded"] > 0
-    assert entry["fallback_used"] is True
+    # v1.5 contract: fallback_used only for centered_fallback.
+    assert entry["fallback_used"] is False
     assert entry["mean_luma"] >= 12.0
     assert entry["reason"] == "skin_region_fallback"
     assert entry["suggested_speaker_x_hint"] == pytest.approx(
@@ -875,3 +879,56 @@ def test_face_tracker_fallback_single_spawn_and_cascade_cache(
         "haarcascade_frontalface_default.xml"
     )
     assert reloaded is not None
+
+
+def test_compute_safe_face_crop_keeps_face_inside_at_edges() -> None:
+    from vf_shorts.face_tracker import compute_safe_face_crop
+
+    def _contained(cx, cy, bw, bh, *, tight=False, sw=1280, sh=720):
+        crop_w, crop_h, crop_x, crop_y = compute_safe_face_crop(
+            sw,
+            sh,
+            1080,
+            1920,
+            cx=cx,
+            cy=cy,
+            bw=bw,
+            bh=bh,
+            tight_head=tight,
+        )
+        face_left = (cx - bw / 2) * sw
+        face_right = (cx + bw / 2) * sw
+        face_top = (cy - bh / 2) * sh
+        face_bottom = (cy + bh / 2) * sh
+        assert 0 <= crop_x and crop_x + crop_w <= sw
+        assert 0 <= crop_y and crop_y + crop_h <= sh
+        assert crop_x <= face_left
+        assert crop_x + crop_w >= face_right
+        assert crop_y <= face_top
+        assert crop_y + crop_h >= face_bottom
+        # Width factor 1.8x face margin, capped by the full-height
+        # crop the target aspect allows in this source.
+        max_feasible_w = min(bw * sw * 1.8, sh * (1080 / 1920))
+        assert crop_w >= max_feasible_w - 1
+        return crop_w, crop_h, crop_x, crop_y
+
+    # Face near the right edge (plan case).
+    _contained(0.88, 0.45, 0.14, 0.30)
+    _contained(0.88, 0.45, 0.14, 0.30, tight=True)
+    # Corners and bottom edge.
+    _contained(0.06, 0.12, 0.10, 0.20)
+    _contained(0.94, 0.80, 0.10, 0.25)
+    _contained(0.50, 0.75, 0.25, 0.35)
+
+
+def test_face_track_point_size_defaults_and_corner() -> None:
+    from vf_shorts.face_tracker import _is_corner_position
+    from vf_shorts.models import FaceTrackPoint
+
+    point = FaceTrackPoint(time_sec=0.0, cx=0.5, cy=0.5)
+    assert point.bw == 0.0
+    assert point.bh == 0.0
+    assert point.in_corner is False
+    assert _is_corner_position(0.85, 0.15, 0.18) is True
+    assert _is_corner_position(0.85, 0.15, 0.30) is False
+    assert _is_corner_position(0.50, 0.15, 0.18) is False

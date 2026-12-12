@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.6.0"
+    assert vf_core.__version__ == "1.7.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -551,3 +551,73 @@ def test_build_youtube_upload_md_and_cli(
     assert cli_main(["youtube-pack", str(tmp_path)]) == 0
     pack_payload = json.loads(capsys.readouterr().out)
     assert pack_payload["ok"] is True
+
+
+def test_write_text_atomic_retries_on_permission_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os as _os
+
+    from vf_core.workspace import write_text_atomic
+
+    target = tmp_path / "out.txt"
+    original_replace = _os.replace
+    attempts = {"count": 0}
+
+    def flaky_replace(src, dst):
+        attempts["count"] += 1
+        if attempts["count"] <= 2:
+            raise PermissionError(5, "Access is denied")
+        return original_replace(src, dst)
+
+    monkeypatch.setattr(_os, "replace", flaky_replace)
+    write_text_atomic(target, "hello")
+    assert target.read_text(encoding="utf-8") == "hello"
+    assert attempts["count"] == 3
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_task_progress_survives_persistent_permission_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os as _os
+
+    from vf_core.progress import TaskProgress
+
+    def always_denied(_src, _dst):
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(_os, "replace", always_denied)
+    progress = TaskProgress(tmp_path, "render", 10)
+    progress.update(5, "halfway")  # must not raise
+    assert progress._last_write_error
+
+
+def test_load_workspace_env_user_fallback_precedence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_core.env import load_workspace_env, user_env_path
+
+    home = tmp_path / "home"
+    user_env = home / ".vf-studio" / ".env"
+    user_env.parent.mkdir(parents=True)
+    user_env.write_text(
+        "SHARED_KEY=from_user\nLOCAL_KEY=user_value\n",
+        encoding="utf-8",
+    )
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / ".env").write_text(
+        "LOCAL_KEY=workspace_value\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("SHARED_KEY", raising=False)
+    monkeypatch.delenv("LOCAL_KEY", raising=False)
+    assert user_env_path() == user_env
+    loaded = load_workspace_env(search_from=workspace)
+    assert "SHARED_KEY" in loaded
+    assert os.environ["SHARED_KEY"] == "from_user"
+    assert os.environ["LOCAL_KEY"] == "workspace_value"
