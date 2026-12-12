@@ -87,6 +87,10 @@ def main(argv: list[str] | None = None) -> int:
         default=True,
         dest="avoid_screen_recording",
     )
+    slots_parser.add_argument("--coverage-mode", default="")
+    slots_parser.add_argument(
+        "--slots-per-45s", type=int, default=0
+    )
 
     search_parser = subparsers.add_parser("search")
     search_parser.add_argument("--query", required=True)
@@ -116,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     search_parser.add_argument("--approved-dir", default="")
     search_parser.add_argument("--job-state", default="")
+    search_parser.add_argument("--context-text", default="")
 
     batch_parser = subparsers.add_parser("search-batch")
     batch_parser.add_argument("--queries-file", required=True)
@@ -145,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     batch_parser.add_argument("--approved-dir", default="")
     batch_parser.add_argument("--job-state", default="")
+    batch_parser.add_argument("--context-text", default="")
 
     apply_parser = subparsers.add_parser("apply")
     apply_parser.add_argument("--output-dir", required=True)
@@ -175,6 +181,11 @@ def main(argv: list[str] | None = None) -> int:
         action=argparse.BooleanOptionalAction,
         default=True,
         dest="avoid_screen_recording",
+    )
+    apply_parser.add_argument(
+        "--full-cover",
+        action="store_true",
+        dest="full_cover",
     )
 
     locate_parser = subparsers.add_parser("locate-phrase")
@@ -242,6 +253,8 @@ def main(argv: list[str] | None = None) -> int:
                 min_slot_duration_sec=args.min_slot_duration_sec,
                 max_slot_duration_sec=args.max_slot_duration_sec,
                 avoid_screen_recording=args.avoid_screen_recording,
+                coverage_mode=args.coverage_mode,
+                slots_per_45s=args.slots_per_45s,
             )
         )
     if args.command == "search":
@@ -265,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
                 source_mode=args.source_mode,
                 approved_dir=args.approved_dir,
                 job_state_path=args.job_state,
+                context_text=args.context_text,
             )
         )
     if args.command == "locate-phrase":
@@ -319,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
                 source_mode=args.source_mode,
                 approved_dir=args.approved_dir,
                 job_state_path=args.job_state,
+                context_text=args.context_text,
             )
         )
     if args.command == "apply":
@@ -346,6 +361,7 @@ def main(argv: list[str] | None = None) -> int:
                 background_image_path=args.background_image,
                 default_fit_mode=args.default_fit_mode,
                 avoid_screen_recording=args.avoid_screen_recording,
+                full_cover=args.full_cover,
             )
         )
     if args.command == "render":

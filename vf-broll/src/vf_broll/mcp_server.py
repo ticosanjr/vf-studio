@@ -286,6 +286,8 @@ def broll_suggest_slots_impl(
     min_slot_duration_sec: float | None = None,
     max_slot_duration_sec: float | None = None,
     avoid_screen_recording: bool = True,
+    coverage_mode: str = "",
+    slots_per_45s: int = 0,
 ) -> dict[str, Any]:
     """Suggest B-roll slots from the edited transcript."""
     transcript = _load_transcript(
@@ -315,6 +317,7 @@ def broll_suggest_slots_impl(
             job = None
     if job is not None:
         scene_map = load_scene_map(job)
+    _slot_warnings: list[str] = []
     slots = suggest_broll_slots(
         transcript,
         max_slots=max_slots,
@@ -328,8 +331,15 @@ def broll_suggest_slots_impl(
         max_slot_duration_sec=effective_max,
         scene_map=scene_map,
         avoid_screen_recording=avoid_screen_recording,
+        coverage_mode=coverage_mode or profile.broll_coverage_mode,
+        slots_per_45s=(
+            int(slots_per_45s)
+            if slots_per_45s > 0
+            else int(profile.broll_slots_per_45s)
+        ),
+        warnings_out=_slot_warnings,
     )
-    warnings: list[str] = []
+    warnings: list[str] = list(_slot_warnings)
     if (
         scene_map is not None
         and scene_map.segments
@@ -371,6 +381,8 @@ def broll_suggest_slots(
     min_slot_duration_sec: float | None = None,
     max_slot_duration_sec: float | None = None,
     avoid_screen_recording: bool = True,
+    coverage_mode: str = "",
+    slots_per_45s: int = 0,
 ) -> dict[str, Any]:
     """Suggest B-roll slots from the edited transcript."""
     return broll_suggest_slots_impl(
@@ -387,6 +399,8 @@ def broll_suggest_slots(
         min_slot_duration_sec=min_slot_duration_sec,
         max_slot_duration_sec=max_slot_duration_sec,
         avoid_screen_recording=avoid_screen_recording,
+        coverage_mode=coverage_mode,
+        slots_per_45s=slots_per_45s,
     )
 
 
@@ -449,6 +463,7 @@ def broll_search_impl(
     source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
     approved_dir: str = "",
     job_state_path: str = "",
+    context_text: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid media."""
     effective_approved = approved_dir
@@ -469,6 +484,7 @@ def broll_search_impl(
         shared_cache_dir=shared_cache_dir or None,
         source_mode=source_mode,
         approved_dir=effective_approved or None,
+        context_text=context_text,
     )
     return {
         "ok": True,
@@ -503,6 +519,7 @@ def broll_search(
     source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
     approved_dir: str = "",
     job_state_path: str = "",
+    context_text: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid media."""
     return broll_search_impl(
@@ -519,6 +536,7 @@ def broll_search(
         source_mode=source_mode,
         approved_dir=approved_dir,
         job_state_path=job_state_path,
+        context_text=context_text,
     )
 
 
@@ -541,6 +559,7 @@ def broll_search_batch_impl(
     source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
     approved_dir: str = "",
     job_state_path: str = "",
+    context_text: str = "",
 ) -> dict[str, Any]:
     """Search several queries in batch sharing one HTTP client.
 
@@ -567,6 +586,7 @@ def broll_search_batch_impl(
         shared_cache_dir=shared_cache_dir or None,
         source_mode=source_mode,
         approved_dir=effective_approved or None,
+        context_text=context_text,
     )
     _warnings_log = Path(output_dir) / "cache" / "broll_warnings.json"
     return {
@@ -619,6 +639,7 @@ def broll_search_batch(
     source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
     approved_dir: str = "",
     job_state_path: str = "",
+    context_text: str = "",
 ) -> dict[str, Any]:
     """Search several queries in batch sharing one HTTP client."""
     return broll_search_batch_impl(
@@ -635,6 +656,7 @@ def broll_search_batch(
         source_mode=source_mode,
         approved_dir=approved_dir,
         job_state_path=job_state_path,
+        context_text=context_text,
     )
 
 
@@ -651,6 +673,7 @@ def broll_apply_impl(
     background_image_path: str = "",
     default_fit_mode: str = "auto",
     avoid_screen_recording: bool = True,
+    full_cover: bool = False,
 ) -> dict[str, Any]:
     """Apply approved B-roll placements to a cumulative Kdenlive project."""
     result = apply_broll_project(
@@ -671,6 +694,7 @@ def broll_apply_impl(
         background_image_path=background_image_path,
         default_fit_mode=default_fit_mode,
         avoid_screen_recording=avoid_screen_recording,
+        full_cover=full_cover,
     )
     return {"ok": True, **result.model_dump()}
 
@@ -688,6 +712,7 @@ def broll_apply(
     background_image_path: str = "",
     default_fit_mode: str = "auto",
     avoid_screen_recording: bool = True,
+    full_cover: bool = False,
 ) -> dict[str, Any]:
     """Apply approved B-roll placements to a cumulative Kdenlive project."""
     return broll_apply_impl(
@@ -702,6 +727,7 @@ def broll_apply(
         background_image_path=background_image_path,
         default_fit_mode=default_fit_mode,
         avoid_screen_recording=avoid_screen_recording,
+        full_cover=full_cover,
     )
 
 

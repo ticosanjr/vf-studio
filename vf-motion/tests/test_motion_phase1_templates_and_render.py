@@ -600,9 +600,9 @@ def test_camera_fx_keyframes_shapes() -> None:
 
     zoom_in = widths("zoom_in")
     assert zoom_in[0] == width
-    assert zoom_in[-1] == int(round(width * 1.12))
+    assert zoom_in[-1] == int(round(width * 1.14))
     zoom_out = widths("zoom_out")
-    assert zoom_out[0] == int(round(width * 1.12))
+    assert zoom_out[0] == int(round(width * 1.14))
     assert zoom_out[-1] == width
     punch_in = widths("punch_in")
     assert punch_in[0] == width
@@ -1705,3 +1705,117 @@ def test_terminal_command_webm_has_alpha(tmp_path: Path) -> None:
         duration_sec=1.0,
     )
     assert probe_webm_has_alpha(output) is True
+
+
+def test_camera_fx_hard_cut_curves() -> None:
+    def scales(effect: str, frames: int = 90):
+        kfs = build_camera_fx_keyframes(
+            effect,  # type: ignore[arg-type]
+            duration_frames=frames,
+            width=1920,
+            height=1080,
+        )
+        return [
+            (int(k["frame_offset"]), round(int(k["width"]) / 1920, 3))
+            for k in kfs
+        ]
+
+    drop_in = scales("drop_in")
+    assert drop_in[0] == (0, 1.0)
+    assert drop_in[1] == (1, 1.14)
+    assert drop_in[-1] == (89, 1.14)
+    drop_out = scales("drop_out")
+    assert drop_out[0] == (0, 1.14)
+    assert drop_out[-2] == (88, 1.14)
+    assert drop_out[-1] == (89, 1.0)
+    combo_in = scales("drop_in_slow_zoom_out")
+    assert combo_in[0] == (0, 1.0)
+    assert combo_in[1] == (1, 1.14)
+    assert combo_in[-1] == (89, 1.0)
+    combo_out = scales("slow_zoom_in_drop_out")
+    assert combo_out[0] == (0, 1.0)
+    assert combo_out[-2] == (88, 1.14)
+    assert combo_out[-1] == (89, 1.0)
+    tiny = scales("drop_out", frames=2)
+    offsets = [offset for offset, _s in tiny]
+    assert offsets == sorted(set(offsets))
+
+
+def test_suggest_camera_fx_hybrid_fills_without_repeat() -> None:
+    from vf_motion.camera_fx import suggest_camera_fx
+
+    sentences = []
+    for index in range(24):
+        start = index * 5.0
+        sentences.append(
+            EditedSentence(
+                id=index,
+                edited_start_sec=start,
+                edited_end_sec=start + 4.0,
+                source_start_sec=start,
+                source_end_sec=start + 4.0,
+                text=f"frase comum numero {index} aqui",
+                words=[
+                    EditedWord(
+                        word=token,
+                        edited_start_sec=start,
+                        edited_end_sec=start + 1.0,
+                        source_start_sec=start,
+                        source_end_sec=start + 1.0,
+                    )
+                    for token in "frase comum numero aqui".split()
+                ],
+            )
+        )
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=120.0,
+        sentences=sentences,
+    )
+    broll = StageManifest(
+        stage="broll",
+        base_video="/tmp/source.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="b1",
+                stage="broll",
+                kind="video",
+                path="/tmp/b.mp4",
+                start_sec=30.0,
+                end_sec=60.0,
+                duration_sec=30.0,
+            )
+        ],
+        created_at_utc="2026-12-12T00:00:00Z",
+    )
+    allowed = [
+        "zoom_in",
+        "zoom_out",
+        "drop_in",
+        "drop_out",
+        "drop_in_slow_zoom_out",
+        "slow_zoom_in_drop_out",
+    ]
+    suggestions = suggest_camera_fx(
+        transcript,
+        broll_manifest=broll,
+        max_effects=20,
+        mode="hybrid",
+        allowed_effects=allowed,  # type: ignore[arg-type]
+    )
+    assert suggestions
+    for item in suggestions:
+        assert item.effect in allowed
+        assert not (
+            item.start_sec < 60.0 and item.end_sec > 30.0
+        )
+    for previous, current in zip(
+        suggestions, suggestions[1:], strict=False
+    ):
+        assert current.effect != previous.effect
+    assert any(item.start_sec < 30.0 for item in suggestions)
+    assert any(item.start_sec >= 60.0 for item in suggestions)

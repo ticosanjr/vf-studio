@@ -1,6 +1,6 @@
 """vf-core: shared media, transcript and review primitives."""
 
-__version__ = "1.10.1"
+__version__ = "1.11.0"
 
 from .approved_media import (
     ApprovedKind,
@@ -28,7 +28,11 @@ from .envelope import (
     strip_final_suffix,
     upsert_stage_manifest,
 )
-from .ffmpeg import kill_process_tree, probe_webm_has_alpha
+from .ffmpeg import (
+    kill_process_tree,
+    probe_webm_has_alpha,
+    wrap_audio_to_black_mkv,
+)
 from .kdenlive import (
     KdenliveCornersSpec,
     KdenliveCropSpec,
@@ -130,6 +134,7 @@ __all__ = [
     "extract_thumbnail_candidates",
     "load_workspace_env",
     "probe_webm_has_alpha",
+    "wrap_audio_to_black_mkv",
     "map_edited_window_to_source",
     "render_kdenlive_mp4",
     "resolve_transcript",

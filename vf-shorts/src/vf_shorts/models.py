@@ -15,6 +15,7 @@ ShortLayout = Literal[
     "full_face",
     "split_screen",
     "screen_speaker_split",
+    "faceless_broll",
 ]
 
 

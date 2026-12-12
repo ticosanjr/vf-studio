@@ -296,6 +296,7 @@ def captions_generate_impl(
     theme: str = "",
     theme_path: str = "",
     channel_profile: str = "",
+    allow_over_broll: bool | None = None,
 ) -> dict[str, Any]:
     """Generate a Kdenlive-first caption project without intermediate MP4."""
     result = generate_captions_project(
@@ -332,6 +333,7 @@ def captions_generate_impl(
         theme=theme,
         theme_path=theme_path,
         channel_profile=channel_profile,
+        allow_over_broll=allow_over_broll,
         style_rotation=style_rotation or (),
     )
     return {"ok": True, **result.model_dump()}
@@ -375,6 +377,7 @@ def captions_generate(
     theme: str = "",
     theme_path: str = "",
     channel_profile: str = "",
+    allow_over_broll: bool | None = None,
 ) -> dict[str, Any]:
     """Generate a Kdenlive-first caption project without intermediate MP4."""
     return captions_generate_impl(
@@ -408,6 +411,7 @@ def captions_generate(
         theme=theme,
         theme_path=theme_path,
         channel_profile=channel_profile,
+        allow_over_broll=allow_over_broll,
     )
 
 

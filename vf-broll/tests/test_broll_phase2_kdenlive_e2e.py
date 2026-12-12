@@ -2281,3 +2281,43 @@ def test_suggest_slots_screen_warnings_out(
     )
     assert slots
     assert "broll_skipped_screen_recording_windows" in warnings
+
+
+def test_suggest_slots_coverage_modes(tmp_path: Path) -> None:
+    from vf_broll.slot_selector import _GENERIC_BANNED_QUERIES
+
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=8.0, color="blue"
+    )
+    transcript = _anchor_transcript(video)
+    dense = suggest_broll_slots(
+        transcript,
+        coverage_mode="dense",
+        slots_per_45s=3,
+        min_slot_duration_sec=4.0,
+        max_slot_duration_sec=8.0,
+    )
+    assert dense
+    for slot in dense:
+        duration = slot.end_sec - slot.start_sec
+        assert 3.9 <= duration <= 8.1
+    full = suggest_broll_slots(
+        transcript,
+        coverage_mode="full_cover",
+        min_slot_duration_sec=4.0,
+        max_slot_duration_sec=8.0,
+    )
+    assert full
+    assert full[0].start_sec == 0.0
+    assert full[-1].end_sec == pytest.approx(8.0)
+    for previous, current in zip(full, full[1:], strict=False):
+        assert current.start_sec == pytest.approx(
+            previous.end_sec
+        )
+    assert (
+        suggest_broll_slots(transcript, coverage_mode="off") == []
+    )
+    for slot in suggest_broll_slots(transcript):
+        for query in slot.suggested_queries:
+            assert len(query.split()) >= 2
+            assert query.casefold() not in _GENERIC_BANNED_QUERIES

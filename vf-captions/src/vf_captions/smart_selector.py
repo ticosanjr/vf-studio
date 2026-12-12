@@ -347,6 +347,8 @@ def select_smart_caption_ranges(
     exclude_terms: Sequence[str] | None = None,
     blocked_windows: Sequence[tuple[float, float]] = (),
     soft_windows: Sequence[tuple[float, float]] = (),
+    captions_per_minute: float | None = None,
+    captions_window_sec: float = 60.0,
 ) -> list[SmartCaptionMoment]:
     rotation = [str(name) for name in style_rotation if str(name).strip()]
     if rotation:
@@ -363,6 +365,19 @@ def select_smart_caption_ranges(
         )
     else:
         effective_max_moments = max_moments
+    if captions_per_minute is not None and captions_per_minute > 0:
+        # Density budget from the channel profile: moments per
+        # minute over the whole timeline (window only documents
+        # the reference cadence, e.g. 3 per 45 s at 4.0/min).
+        budget = max(
+            1,
+            int(
+                float(captions_per_minute)
+                * float(transcript.edited_duration_sec)
+                / 60.0
+            ),
+        )
+        effective_max_moments = min(effective_max_moments, budget)
     resolved_exclude_terms: tuple[str, ...] = (
         _DEFAULT_EXCLUDE_TERMS
         if exclude_terms is None

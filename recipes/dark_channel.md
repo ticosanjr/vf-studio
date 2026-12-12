@@ -1,0 +1,34 @@
+# DarkChannel — `/dark-channel`
+
+Formato faceless: a filmagem principal nunca aparece (`hide_v1`) e
+B-roll cobre 100% da timeline. Aceita `.mp4` **ou áudio puro**
+(`.wav`, `.mp3`, `.m4a`, `.flac`, `.ogg`) na pasta raiz — áudio puro
+vira canvas preto no `vf-cut`, sem gerar MP4.
+
+## Ativação
+
+Digite `/dark-channel` ou peça *"monta o vídeo DarkChannel a
+partir do arquivo na pasta raiz"*.
+
+## Fluxo
+
+1. **Decupagem (`vf-cut`)**: `channel_profile="dark_channel"`
+   (`hide_v1=True` gravado no `JobState`), `align_scope="all_kept"`;
+   `cut_locate_phrase` para trims e `vf-core script` para leitura.
+2. **B-roll (`vf-broll`)**: modo `full_cover` — blocos contínuos de
+   4–8 s de `0.0` até o fim, misto vídeo+imagem trocando a cada
+   bloco, `source_mode="auto"`, queries visuais de 2–4 palavras;
+   confira o `broll_candidates.html`.
+3. **Áudio (`vf-audio`)**: voz `broadcast` normalizada, música
+   ducked contínua e SFX sutis nas trocas de B-roll.
+4. **Legendas (`vf-captions`)**: `smart` a 3 por 45 s
+   (`smart_captions_per_min=4.0`, janela 45 s), `editorial_gold`,
+   `allow_over_broll=True` e zero piscar.
+5. **Validação (`vf-core`)**: `validate-project --summary`,
+   `qa-sheet` e `dashboard` (a V1 fica vazia de propósito: fundo
+   preto sob o B-roll, com a A1 decupada intacta).
+
+## Entrega
+
+Mostre o `.kdenlive` final único e confirme que nenhuma filmagem
+principal aparece; pergunte pelo render opt-in só no fim.

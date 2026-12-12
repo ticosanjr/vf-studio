@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.10.1"
+    assert vf_core.__version__ == "1.11.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -464,7 +464,16 @@ def test_channel_profile_parity_and_precedence(
 
     repo_root = Path(__file__).resolve().parents[2]
     builtins = {p.name: p for p in list_channel_profiles()}
-    for name in ("bernardes_ai", "canal_principal"):
+    for name in (
+        "bernardes_ai",
+        "canal_principal",
+        "paula_simples",
+        "paula_full",
+        "dark_channel",
+        "tech_demo",
+        "news_rapido",
+        "aula_limpa",
+    ):
         from_file = load_channel_profile(
             name, profile_path=repo_root / "channels" / f"{name}.json"
         )
@@ -547,7 +556,7 @@ def test_build_youtube_upload_md_and_cli(
     assert cli_main(["profiles"]) == 0
     profiles_payload = json.loads(capsys.readouterr().out)
     assert profiles_payload["ok"] is True
-    assert profiles_payload["count"] == 3
+    assert profiles_payload["count"] == 9
     assert cli_main(["youtube-pack", str(tmp_path)]) == 0
     pack_payload = json.loads(capsys.readouterr().out)
     assert pack_payload["ok"] is True

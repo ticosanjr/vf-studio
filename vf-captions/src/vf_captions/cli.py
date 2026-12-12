@@ -163,6 +163,11 @@ def main(argv: list[str] | None = None) -> int:
     generate_parser.add_argument("--theme-path", default="")
     generate_parser.add_argument("--channel-profile", default="")
     generate_parser.add_argument(
+        "--allow-over-broll",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+    )
+    generate_parser.add_argument(
         "--text-corrections",
         default="",
         help='JSON object {"team minis": "Gemini"} or @caminho.json',
@@ -279,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
                 theme=args.theme,
                 theme_path=args.theme_path,
         channel_profile=args.channel_profile,
+        allow_over_broll=args.allow_over_broll,
                 style_rotation=[
                     item.strip()
                     for item in args.style_rotation.split(",")

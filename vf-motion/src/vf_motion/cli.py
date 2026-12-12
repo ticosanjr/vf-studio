@@ -64,6 +64,8 @@ def main(argv: list[str] | None = None) -> int:
         help="0 = cota proporcional automática",
     )
     camera_fx_parser.add_argument("--min-gap", type=float, default=35.0)
+    camera_fx_parser.add_argument("--mode", default="")
+    camera_fx_parser.add_argument("--allowed-effects", default="")
 
     graphic_parser = subparsers.add_parser("render-graphic")
     graphic_parser.add_argument("--output-dir", required=True)
@@ -144,6 +146,15 @@ def main(argv: list[str] | None = None) -> int:
                 transcript_path=args.transcript,
                 max_effects=args.max_effects,
                 min_gap_sec=args.min_gap,
+                mode=args.mode,
+                allowed_effects=(
+                    [
+                        item.strip()
+                        for item in args.allowed_effects.split(",")
+                        if item.strip()
+                    ]
+                    or None
+                ),
             )
         )
     if args.command == "templates":

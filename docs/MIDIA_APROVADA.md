@@ -65,4 +65,6 @@ sobrevivem até os guias Kdenlive (`B-roll [provider] "query"`).
   `uv run --project vf-core python tools/fetch_assets.py`:
   `--init-approved` cria as três pastas com `LEIA-ME.txt`,
   `--status` mostra contagens + cache do `u2net_human_seg.onnx` e
-  `--fetch-matte` baixa o modelo explicitamente.
+  `--fetch-matte` baixa o modelo explicitamente. Sem argumentos,
+  o `baixar_assets.bat` cria as pastas e já abre a pasta de
+  aprovados no Explorer (`--no-open` suprime a abertura).

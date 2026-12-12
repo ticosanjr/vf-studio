@@ -2548,3 +2548,95 @@ def test_search_batch_generates_candidates_html(
     for entry in results:
         for item in entry["items"]:
             assert item.candidate_id in content
+
+
+def test_search_generic_query_expanded_before_http(
+    tmp_path: Path,
+) -> None:
+    from vf_broll.providers import search_broll
+
+    seen_queries: list[str] = []
+    image_bytes = _png_bytes(800, 600)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            seen_queries.append(
+                str(request.url.params.get("q", ""))
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-person",
+                            "title": "portrait person natural light",
+                            "duration": 0,
+                            "license": "cc0",
+                            "url": "https://cdn.test/person.png",
+                            "foreign_landing_url": (
+                                "https://ov.test/person"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=image_bytes)
+
+    candidates, warnings = search_broll(
+        "person",
+        tmp_path / "out",
+        kind="image",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        source_mode="online_only",
+    )
+    assert "broll_generic_query_expanded" in warnings
+    assert seen_queries
+    assert all(q != "person" for q in seen_queries)
+    assert candidates
+
+
+def test_search_low_relevance_filtered(tmp_path: Path) -> None:
+    from vf_broll.providers import search_broll
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-dance",
+                            "title": "traditional dance festival",
+                            "duration": 0,
+                            "license": "cc0",
+                            "url": "https://cdn.test/dance.png",
+                            "foreign_landing_url": (
+                                "https://ov.test/dance"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    candidates, warnings = search_broll(
+        "empty wallet coins wooden table",
+        tmp_path / "out",
+        kind="image",
+        limit=3,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        source_mode="online_only",
+    )
+    assert candidates == []
+    assert "broll_low_relevance_filtered" in warnings

@@ -613,3 +613,64 @@ def probe_media(path: str | Path) -> MediaProbe:
         pix_fmt=pix_fmt,
         file_size=file_size,
     )
+
+
+def wrap_audio_to_black_mkv(
+    audio_path: str | Path,
+    output_mkv: str | Path,
+    *,
+    width: int = 1920,
+    height: int = 1080,
+    fps: int = 30,
+) -> Path:
+    """Wrap pure audio into a black-video ``.mkv`` (never ``.mp4``).
+
+    Deterministic canvas for audio-only inputs: silent black video
+    at the requested geometry plus the source audio (re-encoded to
+    AAC), stopped at the audio end via ``-shortest``. Written to a
+    UUID temp file and atomically replaced; the temp is always
+    cleaned up in ``finally``.
+    """
+    dest = Path(output_mkv).expanduser()
+    if dest.suffix.casefold() != ".mkv":
+        raise ValueError("output_must_be_mkv")
+    source = Path(audio_path).expanduser()
+    if not source.is_file():
+        raise FileNotFoundError(f"media file not found: {source}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dest.with_name(
+        f".{dest.stem}.{uuid4().hex}.mkv"
+    )
+    try:
+        run_ffmpeg_safe(
+            [
+                find_ffmpeg(),
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=c=black:s={int(width)}x{int(height)}:r={int(fps)}",
+                "-i",
+                str(source),
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+                str(temporary),
+            ],
+            timeout=600.0,
+            stage="wrap_audio_black_mkv",
+        )
+        os.replace(temporary, dest)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dest.resolve()

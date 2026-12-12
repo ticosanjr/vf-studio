@@ -1,0 +1,16 @@
+53968d0ae0b321f16e562217c988ff51efc13d3d58384319c6849af52b375cfc  vf-studio-v2.13.0-windows.zip
+14af327e1010f7e08ccf382d6b1a791309fcf4b82faea3197f9b11fc1945fadc  vf_core-1.11.0-py3-none-any.whl
+aad3c74b3b424284bda1c7fc4c7eacfd598f8cac78e5300b9e629665b0bd56bd  vf_core-1.11.0.tar.gz
+a646427a6883722f848c087cd777b2b3e79f23a891e7f607a05987beb251aa0a  vf_cut-4.4.1-py3-none-any.whl
+6a69a8c317e75705e6c1228782605770e3a3868b200a5142eb193d05f6c039eb  vf_cut-4.4.1.tar.gz
+0e5fd540aa0bc7ac9d26a955bf90bd9d71776e02db1f108e3913ff2f43cfb1a8  vf_captions-1.12.0-py3-none-any.whl
+28bdc78e40cacc20d63984ba8720bc0c72fe2c030e45162dcfc95ef6029aa12e  vf_captions-1.12.0.tar.gz
+b903104675db3b661e7b91c3188846c76d1deedd8ca24213db3b168b3946b424  vf_broll-1.12.0-py3-none-any.whl
+1d44133fb161203c2fe6e2b7c6356a3bc15f03c8ab53164b7f32cbdd4f75a5ab  vf_broll-1.12.0.tar.gz
+cde0caaf6f787250c00ead583f4eca01dd8d26b667aadbb5c0655db49313c66c  vf_audio-1.12.0-py3-none-any.whl
+5e00427caa955a2fb16023f419e7fa9a9fef86694be6176c3f90c0a9d3efa006  vf_audio-1.12.0.tar.gz
+96dc315ff46c63dcb4ee8fd16949ed3aadce5d34834b5dfff917e87ce2fd1baa  vf_shorts-1.9.0-py3-none-any.whl
+8acdaba71e7220902a264eb7a807a76aa72d030141b6ea01ed71c3140e20114a  vf_shorts-1.9.0.tar.gz
+81db2c94836f1bed377cb8c829c387507a4c0ee2009a1bef331e684c109e59c0  vf_motion-1.11.0-py3-none-any.whl
+5333c86eafc7f52bdc4853d417d0da49df231ab9ecb78bb78b84a2ada119c5d7  vf_motion-1.11.0.tar.gz
+97f42153da8e5ac80d2a90e45077758beb14ad0c2cd5cd2a72fc38c6b8c6ce6a  repomix-vf-studio-v2.13.0.md

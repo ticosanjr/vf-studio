@@ -74,3 +74,50 @@ def test_status_never_downloads(
     status = fetch_assets.assets_status(tmp_path / "approved")
     assert status["matte"]["cached"] is False
     assert not (tmp_path / "u2net").exists()
+
+
+def test_main_default_creates_folders_and_opens_once(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "approved"
+    calls: list[Path] = []
+    rc = fetch_assets.main(
+        ["--approved-root", str(root)],
+        open_dir_fn=lambda path: calls.append(path),
+    )
+    assert rc == 0
+    for kind in ("sfx", "music", "broll"):
+        assert (root / kind).is_dir()
+    assert calls == [root]
+
+
+def test_main_no_open_and_status_never_open(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "approved"
+    calls: list[Path] = []
+    open_fn = lambda path: calls.append(path)  # noqa: E731
+    assert (
+        fetch_assets.main(
+            ["--approved-root", str(root), "--no-open"],
+            open_dir_fn=open_fn,
+        )
+        == 0
+    )
+    assert calls == []
+    assert (
+        fetch_assets.main(
+            ["--approved-root", str(root), "--status"],
+            open_dir_fn=open_fn,
+        )
+        == 0
+    )
+    assert calls == []
+    assert (
+        fetch_assets.main(
+            ["--approved-root", str(root), "--open-folder"],
+            open_dir_fn=open_fn,
+        )
+        == 0
+    )
+    assert calls == [root]

@@ -1,4 +1,4 @@
-# vf-shorts v1.8.1 — Shorts 9:16 Kdenlive-first
+# vf-shorts v1.9.0 — Shorts 9:16 Kdenlive-first
 
 Você opera o `vf-shorts` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -37,6 +37,8 @@ Short (`start_sec`/`end_sec`) ou gancho sugerido, layout (`full_face`,
    - `scene_map.json` do job é reutilizado no tracking (sem re-rodar
      OpenCV) e cada Short ganha `SHORTS_UPLOAD.md` pronto para publicar;
    - `subtitle_ass_path` opcional embute o `.ass` 9:16 no envelope.
+   - `faceless_broll` (Dark): sem V1, B-rolls cobrindo 100% a cada 3–5 s;
+     `split_screen` aceita `bottom_media_paths` rotativos a cada 4–6 s.
 4. Confira `kdenlive_path`, `job_state_path`, layout, janela e
    `face_points` no retorno.
 5. Só gere MP4 se o usuário pedir: `shorts_render` (`preview`/`final`).

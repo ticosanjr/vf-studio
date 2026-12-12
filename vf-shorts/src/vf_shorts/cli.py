@@ -51,10 +51,16 @@ def main(argv: list[str] | None = None) -> int:
             "full_face",
             "split_screen",
             "screen_speaker_split",
+            "faceless_broll",
         ),
         default="full_face",
     )
     create_parser.add_argument("--bottom-media", default="")
+    create_parser.add_argument(
+        "--bottom-media-paths",
+        default="",
+        help="comma-separated rotating bottom media paths",
+    )
     create_parser.add_argument("--bottom-start", type=float, default=0.0)
     create_parser.add_argument(
         "--bottom-fit-mode",
@@ -127,6 +133,14 @@ def main(argv: list[str] | None = None) -> int:
                 transcript_path=args.transcript,
                 layout=args.layout,
                 bottom_media_path=args.bottom_media,
+                bottom_media_paths=(
+                    [
+                        item.strip()
+                        for item in args.bottom_media_paths.split(",")
+                        if item.strip()
+                    ]
+                    or None
+                ),
                 bottom_media_start_sec=args.bottom_start,
                 bottom_fit_mode=args.bottom_fit_mode,
                 subtitle_ass_path=args.subtitle,

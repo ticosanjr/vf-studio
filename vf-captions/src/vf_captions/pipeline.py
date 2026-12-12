@@ -440,6 +440,7 @@ def generate_captions_project(
     theme: str = "",
     theme_path: str = "",
     channel_profile: str = "",
+    allow_over_broll: bool | None = None,
 ) -> CaptionGenerateResult:
     configure_clean_cli()
     if job_state_path is None and video_path is None:
@@ -487,6 +488,21 @@ def generate_captions_project(
     )
     selected_moments: list[SmartCaptionMoment] = []
     computed_ranges = explicit_ranges
+    _job_profile = None
+    _effective_profile_name = channel_profile or str(
+        getattr(job, "channel_profile", "") or ""
+    )
+    if _effective_profile_name:
+        _job_profile = load_channel_profile(
+            _effective_profile_name, search_from=job_path.parent
+        )
+    effective_allow_over_broll = (
+        allow_over_broll
+        if allow_over_broll is not None
+        else bool(
+            getattr(_job_profile, "captions_allow_over_broll", False)
+        )
+    )
     if effective_mode == "ranges":
         if not explicit_ranges:
             raise ValueError("missing_caption_ranges")
@@ -513,8 +529,20 @@ def generate_captions_project(
         blocked_windows=_occupancy_windows(
             job, job_path, ("V3", "V4"), "motion"
         ),
-        soft_windows=_occupancy_windows(
-            job, job_path, ("V2",), "broll"
+        soft_windows=(
+            []
+            if effective_allow_over_broll
+            else _occupancy_windows(job, job_path, ("V2",), "broll")
+        ),
+        captions_per_minute=(
+            _job_profile.smart_captions_per_min
+            if _job_profile is not None
+            else None
+        ),
+        captions_window_sec=(
+            _job_profile.smart_captions_window_sec
+            if _job_profile is not None
+            else 60.0
         ),
         )
         if not selected_moments:

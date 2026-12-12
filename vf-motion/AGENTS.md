@@ -1,4 +1,4 @@
-# vf-motion v1.10.0 — Web Animation Kdenlive-first
+# vf-motion v1.11.0 — Web Animation Kdenlive-first
 
 Você opera o `vf-motion` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -41,7 +41,7 @@ local para perspectiva.
      `fallback_on_matte_error=True` mantém só o letreiro com warning;
    - `kind="camera_fx"`: movimento de câmera na V1 (`effect` = `zoom_in`,
      `zoom_out`, `punch_in`, `punch_out`, `drift_pan`, `jump_punch_in`,
-     `snap_zoom_in`, `snap_zoom_out` ou `micro_drift`) via
+     `snap_zoom_in`, `snap_zoom_out`, `micro_drift`, `drop_in`, `drop_out`, `drop_in_slow_zoom_out`, `slow_zoom_in_drop_out`) via
      `meta["v1_camera_fx"]`, sem asset próprio.
 5. Confira `kdenlive_path`, `manifest_path`, `review_motion.html`,
    `job_state_path` e as contagens no retorno.

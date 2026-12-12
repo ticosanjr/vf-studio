@@ -396,12 +396,23 @@ def apply_audio_project(
         else SfxPlacement.model_validate(item)
         for item in sfx
     ]
+    _pre_profile = (
+        resolve_job_profile(job_state_path)
+        if job_state_path is not None
+        else None
+    )
+    _voice_only = (
+        _pre_profile is not None
+        and not _pre_profile.music_enabled
+        and not _pre_profile.sfx_enabled
+    )
     if (
         not parsed_music
         and not parsed_sfx
         and not normalize_dialogue
         and dialogue_gain_db_override is None
         and dialogue_mode != "normalized_wav"
+        and not _voice_only
     ):
         raise ValueError("empty_audio_plan")
     output = Path(output_dir)
@@ -434,6 +445,10 @@ def apply_audio_project(
         voice_polish = channel_profile.voice_polish
     if ducking_mode is None:
         ducking_mode = channel_profile.ducking_mode
+    _voice_only_profile = (
+        not channel_profile.music_enabled
+        and not channel_profile.sfx_enabled
+    )
     audio_envelope = load_audio_envelope(job)
     catalog_bases = [output, job_path.parent]
     if original_job_dir is not None:

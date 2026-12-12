@@ -351,6 +351,9 @@ def audio_suggest_cues_impl(
         video_path,
         transcript_path,
     )
+    _profile = resolve_job_profile(
+        Path(job_state_path) if job_state_path else None
+    )
     occupancy = (
         load_timeline_occupancy(job_path) if job_path else None
     )
@@ -365,6 +368,10 @@ def audio_suggest_cues_impl(
         basic_only=basic_only,
         occupancy=occupancy,
     )
+    if not _profile.music_enabled:
+        cues = [cue for cue in cues if cue.kind != "music"]
+    if not _profile.sfx_enabled:
+        cues = [cue for cue in cues if cue.kind != "sfx"]
     return {
         "ok": True,
         "cues": [cue.model_dump(mode="json") for cue in cues],

@@ -80,42 +80,70 @@ def _quantize_events(
         prev_end_cs = end_cs
     return quantized
 
+def _bridge_chunk_ranges(
+    events_cs: list[list],
+    ranges: list[tuple[int, int]],
+    bridge_gap_cs: int,
+) -> None:
+    """Extend previous chunk tails across small gaps (zero blink)."""
+    for (_, prev_last), (next_first, _) in zip(
+        ranges, ranges[1:], strict=False
+    ):
+        gap = events_cs[next_first][0] - events_cs[prev_last][1]
+        if 0 < gap <= bridge_gap_cs:
+            events_cs[prev_last][1] = events_cs[next_first][0]
+
+
 def _active_word_events(
     chunks: Sequence[CaptionChunk],
     animate: bool = True,
+    *,
+    bridge_gap_sec: float = 0.40,
 ) -> list[tuple[float, float, str, str]]:
-    events: list[tuple[float, float, str, str]] = []
+    """Word events with exact centisecond contiguity inside chunks.
+
+    ``end_cs[i] == start_cs[i+1]`` for every intra-chunk pair, and
+    ``\fad`` is emitted only on the first event of an isolated
+    block (silence > bridge gap before it) — never on continuous
+    transitions, which pulse opacity and made captions blink.
+    """
+    bridge_gap_cs = max(0, int(round(float(bridge_gap_sec) * 100)))
+    events_cs: list[list] = []
+    ranges: list[tuple[int, int]] = []
     last_end_cs = 0
-    for chunk in chunks:
+    prev_chunk_end_cs = 0
+    for chunk_index, chunk in enumerate(chunks):
+        if not chunk.words:
+            continue
         lines = _line_groups(chunk)
-        previous_end = chunk.start_sec
+        starts_cs: list[int] = []
         for index, active in enumerate(chunk.words):
-            start = (
-                chunk.start_sec
+            raw_start = (
+                float(chunk.start_sec)
                 if index == 0
-                else max(previous_end, active.start_sec)
+                else float(active.start_sec)
             )
+            cs = max(int(round(raw_start * 100)), last_end_cs)
+            if index > 0:
+                cs = max(cs, starts_cs[-1] + 1)
+            starts_cs.append(cs)
+        gap_before = (
+            starts_cs[0] - prev_chunk_end_cs if chunk_index > 0 else None
+        )
+        isolated = gap_before is None or gap_before > bridge_gap_cs
+        first_event = len(events_cs)
+        for index, active in enumerate(chunk.words):
+            start_cs = starts_cs[index]
             if index + 1 < len(chunk.words):
-                end = max(
-                    start + 0.01,
-                    min(
-                        active.end_sec + 0.12,
-                        chunk.words[index + 1].start_sec,
-                    ),
-                )
+                end_cs = starts_cs[index + 1]
             else:
                 raw_end = min(
-                    chunk.end_sec, active.end_sec + 0.12
+                    float(chunk.end_sec),
+                    float(active.end_sec) + 0.12,
                 )
-                end = max(start + 0.01, raw_end)
-            if end <= start:
-                end = start + 0.01
-            # Inter-chunk monotonicity at centisecond level: never
-            # start before the previous event's quantized end.
-            start_cs = max(int(round(start * 100)), last_end_cs)
-            end_cs = max(int(round(end * 100)), start_cs + 1)
-            start, end = start_cs / 100, end_cs / 100
-            last_end_cs = end_cs
+                end_cs = max(
+                    int(round(raw_end * 100)), start_cs + 1
+                )
             rendered_lines: list[str] = []
             for line in lines:
                 parts: list[str] = []
@@ -148,56 +176,85 @@ def _active_word_events(
                         )
                 rendered_lines.append(" ".join(parts))
             event_text = "\\N".join(rendered_lines)
-            if index == 0 and animate and chunk.preset.animate_pop:
+            if (
+                index == 0
+                and isolated
+                and animate
+                and chunk.preset.animate_pop
+            ):
                 event_text = "{\\fad(50,30)}" + event_text
             if chunk.avoid_bottom_overlap:
                 event_text = "{\\an8}" + event_text
-            events.append(
-                (
-                    start,
-                    end,
-                    chunk.preset.name,
-                    event_text,
-                )
+            events_cs.append(
+                [start_cs, end_cs, chunk.preset.name, event_text]
             )
-            previous_end = end
+            last_end_cs = end_cs
+        ranges.append((first_event, len(events_cs) - 1))
+        prev_chunk_end_cs = events_cs[-1][1]
+    _bridge_chunk_ranges(events_cs, ranges, bridge_gap_cs)
+    events = [
+        (item[0] / 100, item[1] / 100, item[2], item[3])
+        for item in events_cs
+    ]
     return _quantize_events(events)
 
 
 def _karaoke_events(
     chunks: Sequence[CaptionChunk],
     animate: bool = True,
+    *,
+    bridge_gap_sec: float = 0.40,
 ) -> list[tuple[float, float, str, str]]:
-    events: list[tuple[float, float, str, str]] = []
+    bridge_gap_cs = max(0, int(round(float(bridge_gap_sec) * 100)))
+    events_cs: list[list] = []
+    ranges: list[tuple[int, int]] = []
     last_end_cs = 0
-    for chunk in chunks:
+    prev_chunk_end_cs = 0
+    for chunk_index, chunk in enumerate(chunks):
         lines: list[str] = []
         for line in _line_groups(chunk):
             parts: list[str] = []
             for word in line:
-                centis = max(1, int(round((word.end_sec - word.start_sec) * 100)))
+                centis = max(
+                    1,
+                    int(
+                        round(
+                            (word.end_sec - word.start_sec) * 100
+                        )
+                    ),
+                )
                 parts.append(
                     f"{{\\kf{centis}}}{_rendered_word(word, chunk)}"
                 )
             lines.append(" ".join(parts))
         event_text = "\\N".join(lines)
-        if animate and chunk.preset.animate_pop:
+        start_cs = max(
+            int(round(float(chunk.start_sec) * 100)), last_end_cs
+        )
+        gap_before = (
+            start_cs - prev_chunk_end_cs if chunk_index > 0 else None
+        )
+        isolated = gap_before is None or gap_before > bridge_gap_cs
+        if isolated and animate and chunk.preset.animate_pop:
             event_text = "{\\fad(50,30)}" + event_text
         if chunk.avoid_bottom_overlap:
             event_text = "{\\an8}" + event_text
-        ev_start = chunk.start_sec
-        ev_end = max(chunk.end_sec, chunk.start_sec + 0.01)
-        start_cs = max(int(round(ev_start * 100)), last_end_cs)
-        end_cs = max(int(round(ev_end * 100)), start_cs + 1)
-        last_end_cs = end_cs
-        events.append(
-            (
-                start_cs / 100,
-                end_cs / 100,
-                chunk.preset.name,
-                event_text,
-            )
+        raw_end = max(
+            float(chunk.end_sec), float(chunk.start_sec) + 0.01
         )
+        end_cs = max(int(round(raw_end * 100)), start_cs + 1)
+        index = len(events_cs)
+        events_cs.append(
+            [start_cs, end_cs, chunk.preset.name, event_text]
+        )
+        ranges.append((index, index))
+        last_end_cs = end_cs
+        prev_chunk_end_cs = end_cs
+    _bridge_chunk_ranges(events_cs, ranges, bridge_gap_cs)
+    events = [
+        (item[0] / 100, item[1] / 100, item[2], item[3])
+        for item in events_cs
+    ]
     return _quantize_events(events)
 
 
@@ -236,13 +293,19 @@ def render_ass(
     chunks: Sequence[CaptionChunk],
     highlight_mode: HighlightMode = "active_word",
     animate: bool = True,
+    *,
+    bridge_gap_sec: float = 0.40,
 ) -> str:
     if not chunks:
         raise ValueError("empty_ass_events")
     if highlight_mode == "karaoke_fill":
-        events = _karaoke_events(chunks, animate=animate)
+        events = _karaoke_events(
+            chunks, animate=animate, bridge_gap_sec=bridge_gap_sec
+        )
     else:
-        events = _active_word_events(chunks, animate=animate)
+        events = _active_word_events(
+            chunks, animate=animate, bridge_gap_sec=bridge_gap_sec
+        )
     if not events:
         raise ValueError("empty_ass_events")
     presets: list[CaptionChunk] = []

@@ -1004,6 +1004,22 @@ def apply_motion_project(
         profile_theme=_profile.theme,
         scene_map=_scene_map,
     )
+    if not _profile.motion_graphics_enabled:
+        before = len(parsed)
+        parsed = [item for item in parsed if item.kind != "graphic"]
+        if len(parsed) < before:
+            _anchor_warnings.append(
+                "motion_graphics_disabled_by_profile"
+            )
+    if not _profile.camera_fx_enabled:
+        before = len(parsed)
+        parsed = [
+            item for item in parsed if item.kind != "camera_fx"
+        ]
+        if len(parsed) < before:
+            _anchor_warnings.append(
+                "motion_camera_fx_disabled_by_profile"
+            )
     _planned_starts = [float(p.start_sec) for p in parsed]
     _paired_overlays, _dropped_overlay_idx, _overlay_warnings = (
         _resolve_overlay_overlaps(parsed, edited_duration)

@@ -1744,3 +1744,100 @@ def test_generate_inherits_job_channel_profile(
         align_words="off",
     )
     assert result.preset_used == "editorial_gold"
+
+
+def _ass_events(ass_text: str) -> list[tuple[int, int, str]]:
+    events: list[tuple[int, int, str]] = []
+
+    def _cs(stamp: str) -> int:
+        parts = stamp.split(":")
+        return (
+            int(parts[0]) * 360000
+            + int(parts[1]) * 6000
+            + int(float(parts[2]) * 100)
+        )
+
+    for line in ass_text.splitlines():
+        if not line.startswith("Dialogue:"):
+            continue
+        fields = line.split(",", 9)
+        events.append((_cs(fields[1]), _cs(fields[2]), fields[9]))
+    return events
+
+
+def _chunk_words(
+    preset,
+    specs: list[tuple[str, float, float]],
+    *,
+    start: float,
+    end: float,
+):
+    from vf_captions.models import CaptionChunk, CaptionWordTiming
+
+    return CaptionChunk(
+        words=[
+            CaptionWordTiming(
+                text=text, start_sec=s, end_sec=e, line_index=0
+            )
+            for text, s, e in specs
+        ],
+        start_sec=start,
+        end_sec=end,
+        preset=preset,
+    )
+
+
+def test_ass_intra_chunk_contiguity_and_fad_rules() -> None:
+    from vf_captions.ass_writer import render_ass
+    from vf_captions.presets import resolve_preset
+
+    preset = resolve_preset("editorial_gold", 1920, 1080)
+    chunk = _chunk_words(
+        preset,
+        [
+            ("a", 0.0, 0.40),
+            ("b", 0.48, 0.90),
+            ("c", 0.98, 1.40),
+            ("d", 1.48, 1.90),
+        ],
+        start=0.0,
+        end=2.02,
+    )
+    events = _ass_events(render_ass([chunk]))
+    assert len(events) == 4
+    for index in range(len(events) - 1):
+        assert events[index][1] == events[index + 1][0]
+    fad_indexes = [
+        i for i, event in enumerate(events) if "\\fad" in event[2]
+    ]
+    assert fad_indexes == [0]
+
+
+def test_ass_bridge_and_silence_gap() -> None:
+    from vf_captions.ass_writer import render_ass
+    from vf_captions.presets import resolve_preset
+
+    preset = resolve_preset("editorial_gold", 1920, 1080)
+    first = _chunk_words(
+        preset, [("a", 0.0, 0.9), ("b", 0.98, 1.9)],
+        start=0.0, end=2.02,
+    )
+    second = _chunk_words(
+        preset, [("c", 2.15, 2.6), ("d", 2.68, 3.1)],
+        start=2.15, end=3.22,
+    )
+    third = _chunk_words(
+        preset, [("e", 5.5, 6.0)], start=5.5, end=6.12
+    )
+    events = _ass_events(render_ass([first, second, third]))
+    assert len(events) == 5
+    # Bridged: chunk1 last end == chunk2 first start (gap 0.25 s).
+    assert events[1][1] == events[2][0]
+    # Silence > 0.40 s preserved before third chunk.
+    assert events[4][0] - events[3][1] > 40
+    boundary_fad = [
+        i
+        for i, event in enumerate(events)
+        if "\\fad" in event[2] and i in (1, 2, 3)
+    ]
+    assert boundary_fad == []

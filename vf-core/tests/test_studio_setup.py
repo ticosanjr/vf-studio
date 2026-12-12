@@ -125,6 +125,16 @@ def test_registry_has_all_packages_and_mcps() -> None:
         "decupar",
         "youtube",
         "shorts",
+        "paula-simples",
+        "paula-full",
+        "dark-channel",
+        "tech-demo",
+        "news-rapido",
+        "aula-limpa",
+        "short-viral",
+        "short-demo",
+        "short-split-broll",
+        "short-dark",
     ]
     assert registry["recipes"][0]["source"] == (
         "recipes/teste_completo.md"
@@ -214,7 +224,35 @@ def test_register_mcps_preserves_vf_cut_and_builds_guides(
         "decupar",
         "youtube",
         "shorts",
+        "paula-simples",
+        "paula-full",
+        "dark-channel",
+        "tech-demo",
+        "news-rapido",
+        "aula-limpa",
+        "short-viral",
+        "short-demo",
+        "short-split-broll",
+        "short-dark",
     ]
+    for _recipe_name in (
+        "paula-simples",
+        "paula-full",
+        "dark-channel",
+        "tech-demo",
+        "news-rapido",
+        "aula-limpa",
+        "short-viral",
+        "short-demo",
+        "short-split-broll",
+        "short-dark",
+    ):
+        assert (
+            target / ".opencode" / "commands" / f"{_recipe_name}.md"
+        ).is_file()
+        assert (
+            target / "MCP_GUIDES" / f"{_recipe_name}.md"
+        ).is_file()
     payload = json.loads(
         (target / "opencode.json").read_text(encoding="utf-8-sig")
     )
@@ -422,7 +460,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-audio-mcp.exe",
         "taskkill /f /im vf-shorts-mcp.exe",
         "taskkill /f /im vf-motion-mcp.exe",
-        "vf-studio v2.12.1",
+        "vf-studio v2.13.0",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -442,16 +480,16 @@ def test_unified_bats_and_wrappers_contract() -> None:
     assert "pause" in prepared
     assert "--profile" in preparer
     assert "PROFILE" in preparer
-    assert "vf-studio v2.12.1" in preparer
+    assert "vf-studio v2.13.0" in preparer
 
     for package, version, root_bat, root_prepare in (
-        ("vf-core", "v1.10.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-core", "v1.11.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-cut", "v4.4.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-captions", "v1.11.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-broll", "v1.11.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-audio", "v1.11.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-shorts", "v1.8.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-motion", "v1.10.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-captions", "v1.12.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-broll", "v1.12.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-audio", "v1.12.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-shorts", "v1.9.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-motion", "v1.11.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
     ):
         install_wrapper = (
             REPO_ROOT / package / f"instalar_{package.replace('-', '_')}.bat"
@@ -467,7 +505,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
-    assert "vf-studio v2.12.1" in preparer
+    assert "vf-studio v2.13.0" in preparer
 
 
 def test_register_recipes_preserve_custom_agents_and_commands(
@@ -916,6 +954,7 @@ def test_recipe_v290_pipeline_order_and_terms() -> None:
         "locate_phrase" in recipe or "anchor_phrase" in recipe
     )
     assert not (REPO_ROOT / "PLAN-vf-studio-v2.12.0.md").exists()
+    assert not (REPO_ROOT / "PLAN-vf-studio-v2.13.0.md").exists()
     decupar = (
         REPO_ROOT / "recipes" / "decupar.md"
     ).read_text(encoding="utf-8")

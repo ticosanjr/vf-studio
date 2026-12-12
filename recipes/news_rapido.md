@@ -1,0 +1,34 @@
+# News Rápido — `/news-rapido`
+
+Vídeo de notícias ágil: cortes secos, câmera híbrida constante,
+identidade de notícia e legendas frequentes.
+
+## Ativação
+
+Digite `/news-rapido` ou peça *"monta o vídeo de notícias rápido
+a partir do vídeo na pasta raiz"*.
+
+## Fluxo
+
+1. **Decupagem (`vf-cut`)**: `channel_profile="news_rapido"`,
+   `align_scope="all_kept"`; `vf-core script` para o roteiro e
+   `cut_locate_phrase` para cortes exatos. Depois do export,
+   `vf-core scene-map <job_state>` uma vez.
+2. **B-roll (`vf-broll`)**: modo `sparse`, 1–2 slots a cada 45 s
+   nas viradas de tema, `source_mode="auto"`, queries visuais de
+   2–4 palavras (confira o `broll_candidates.html`).
+3. **Motion (`vf-motion`)**: os 6 `camera_fx` em modo `hybrid`
+   (`zoom_in`, `zoom_out`, `drop_in`, `drop_out`,
+   `drop_in_slow_zoom_out`, `slow_zoom_in_drop_out`) + cards de
+   identidade (`lower_third`, `quote_card`, `kpi_counter`).
+4. **Áudio (`vf-audio`)**: voz normalizada, cama curta ducked e
+   SFX de transição nas viradas.
+5. **Legendas (`vf-captions`)**: `smart` a 3–4/min,
+   `allow_over_broll=True`, zero piscar.
+6. **Validação (`vf-core`)**: `validate-project --summary`,
+   `qa-sheet` e `dashboard`.
+
+## Entrega
+
+Mostre o `.kdenlive` final único e o relatório de validação;
+render opt-in só se pedirem.

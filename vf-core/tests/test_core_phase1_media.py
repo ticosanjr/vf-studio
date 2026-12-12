@@ -571,3 +571,55 @@ def test_load_audio_envelope_roundtrip_and_none(
         audio_envelope_path="nope.json",
     )
     assert _load_env(missing) is None
+
+
+def test_wrap_audio_to_black_mkv_real(tmp_path: Path) -> None:
+    from vf_core.ffmpeg import (
+        find_ffmpeg as _find_ffmpeg,
+    )
+    from vf_core.ffmpeg import (
+        probe_media as _probe,
+    )
+    from vf_core.ffmpeg import (
+        run_ffmpeg_safe as _run,
+    )
+    from vf_core.ffmpeg import (
+        wrap_audio_to_black_mkv,
+    )
+
+    wav = tmp_path / "voice.wav"
+    _run(
+        [
+            _find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-c:a",
+            "pcm_s16le",
+            str(wav),
+        ],
+        timeout=60.0,
+        stage="wrap_test_tone",
+    )
+    dest = tmp_path / "canvas.mkv"
+    result = wrap_audio_to_black_mkv(wav, dest)
+    assert result == dest.resolve()
+    assert dest.is_file()
+    probe = _probe(dest)
+    assert probe.has_video is True
+    assert probe.has_audio is True
+    assert abs(probe.duration_sec - 2.0) <= 0.35
+    assert not list(tmp_path.glob("*.mp4"))
+    with pytest.raises(ValueError, match="output_must_be_mkv"):
+        wrap_audio_to_black_mkv(wav, tmp_path / "bad.mp4")
+
+
+def test_job_state_hide_v1_default(tmp_path: Path) -> None:
+    job = JobState(
+        job_id="j",
+        project_dir=str(tmp_path),
+        source_video="/tmp/source.mp4",
+    )
+    assert job.hide_v1 is False

@@ -31,6 +31,22 @@ class ChannelProfile(BaseModel):
     local_sfx_dir: str = ""
     local_broll_dir: str = ""
     default_glossary: list[str] = Field(default_factory=list)
+    smart_captions_per_min: float | None = None
+    smart_captions_window_sec: float = 60.0
+    captions_allow_over_broll: bool = False
+    camera_fx_enabled: bool = True
+    camera_fx_mode: Literal["semantic", "hybrid", "cadence"] = (
+        "semantic"
+    )
+    camera_fx_styles: list[str] = Field(default_factory=list)
+    broll_coverage_mode: Literal[
+        "off", "sparse", "dense", "full_cover"
+    ] = "sparse"
+    broll_slots_per_45s: int = 2
+    motion_graphics_enabled: bool = True
+    music_enabled: bool = True
+    sfx_enabled: bool = True
+    hide_v1: bool = False
 
     @model_validator(mode="after")
     def _check_broll_bounds(self) -> ChannelProfile:
@@ -59,16 +75,143 @@ _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
         voice_polish="clean",
         default_glossary=["Bernardes AI"],
     ),
+    "paula_simples": ChannelProfile(
+        name="paula_simples",
+        theme="canal_principal",
+        caption_preset="opus_punch",
+        caption_mode="smart",
+        smart_captions_per_min=2.5,
+        captions_allow_over_broll=False,
+        voice_polish="clean",
+        music_enabled=False,
+        sfx_enabled=False,
+        broll_coverage_mode="off",
+        motion_graphics_enabled=False,
+        camera_fx_enabled=True,
+        camera_fx_mode="hybrid",
+        camera_fx_styles=[
+            "zoom_in",
+            "zoom_out",
+            "drop_in",
+            "drop_out",
+            "drop_in_slow_zoom_out",
+            "slow_zoom_in_drop_out",
+        ],
+        hide_v1=False,
+    ),
+    "paula_full": ChannelProfile(
+        name="paula_full",
+        theme="canal_principal",
+        caption_preset="opus_punch",
+        caption_mode="smart",
+        smart_captions_per_min=4.0,
+        captions_allow_over_broll=True,
+        voice_polish="clean",
+        ducking_mode="tight_adaptive",
+        music_enabled=True,
+        sfx_enabled=True,
+        broll_coverage_mode="dense",
+        broll_slots_per_45s=3,
+        broll_min_duration_sec=4.0,
+        broll_max_duration_sec=8.0,
+        motion_graphics_enabled=False,
+        camera_fx_enabled=True,
+        camera_fx_mode="hybrid",
+        camera_fx_styles=[
+            "zoom_in",
+            "zoom_out",
+            "drop_in",
+            "drop_out",
+            "drop_in_slow_zoom_out",
+            "slow_zoom_in_drop_out",
+        ],
+        hide_v1=False,
+    ),
+    "dark_channel": ChannelProfile(
+        name="dark_channel",
+        theme="bernardes_ai",
+        caption_preset="editorial_gold",
+        caption_mode="smart",
+        smart_captions_per_min=4.0,
+        smart_captions_window_sec=45.0,
+        captions_allow_over_broll=True,
+        voice_polish="broadcast",
+        ducking_mode="tight_adaptive",
+        music_enabled=True,
+        sfx_enabled=True,
+        broll_coverage_mode="full_cover",
+        broll_min_duration_sec=4.0,
+        broll_max_duration_sec=8.0,
+        motion_graphics_enabled=False,
+        camera_fx_enabled=False,
+        hide_v1=True,
+    ),
+    "tech_demo": ChannelProfile(
+        name="tech_demo",
+        theme="bernardes_ai",
+        caption_preset="editorial_gold",
+        caption_mode="smart",
+        smart_captions_per_min=2.5,
+        captions_allow_over_broll=False,
+        voice_polish="broadcast",
+        ducking_mode="tight_adaptive",
+        music_enabled=True,
+        sfx_enabled=True,
+        broll_coverage_mode="sparse",
+        broll_slots_per_45s=2,
+        motion_graphics_enabled=True,
+        camera_fx_enabled=True,
+        camera_fx_mode="semantic",
+        hide_v1=False,
+    ),
+    "news_rapido": ChannelProfile(
+        name="news_rapido",
+        theme="canal_principal",
+        caption_preset="opus_punch",
+        caption_mode="smart",
+        smart_captions_per_min=3.5,
+        captions_allow_over_broll=True,
+        voice_polish="clean",
+        ducking_mode="tight_adaptive",
+        music_enabled=True,
+        sfx_enabled=True,
+        broll_coverage_mode="sparse",
+        broll_slots_per_45s=2,
+        motion_graphics_enabled=True,
+        camera_fx_enabled=True,
+        camera_fx_mode="hybrid",
+        camera_fx_styles=[
+            "zoom_in",
+            "zoom_out",
+            "drop_in",
+            "drop_out",
+            "drop_in_slow_zoom_out",
+            "slow_zoom_in_drop_out",
+        ],
+        hide_v1=False,
+    ),
+    "aula_limpa": ChannelProfile(
+        name="aula_limpa",
+        theme="bernardes_ai",
+        caption_preset="editorial_gold",
+        caption_mode="smart",
+        smart_captions_per_min=1.5,
+        captions_allow_over_broll=False,
+        voice_polish="broadcast",
+        music_enabled=False,
+        sfx_enabled=False,
+        broll_coverage_mode="off",
+        motion_graphics_enabled=True,
+        camera_fx_enabled=True,
+        camera_fx_mode="semantic",
+        hide_v1=False,
+    ),
 }
 
 
 def list_channel_profiles() -> list[ChannelProfile]:
     """Return the built-in channel profiles (default first)."""
-    return [
-        _BUILTIN_PROFILES["default"],
-        _BUILTIN_PROFILES["bernardes_ai"],
-        _BUILTIN_PROFILES["canal_principal"],
-    ]
+    return list(_BUILTIN_PROFILES.values())
 
 
 def _load_profile_file(path: Path) -> ChannelProfile:

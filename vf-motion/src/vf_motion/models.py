@@ -56,7 +56,22 @@ CameraFxKind = Literal[
     "snap_zoom_in",
     "snap_zoom_out",
     "micro_drift",
+    "drop_in",
+    "drop_out",
+    "drop_in_slow_zoom_out",
+    "slow_zoom_in_drop_out",
 ]
+
+CameraFxMode = Literal["semantic", "hybrid", "cadence"]
+
+HYBRID_CAMERA_FX_STYLES: tuple[CameraFxKind, ...] = (
+    "zoom_in",
+    "zoom_out",
+    "drop_in",
+    "drop_out",
+    "drop_in_slow_zoom_out",
+    "slow_zoom_in_drop_out",
+)
 PerspectivePreset = Literal["tilt_left", "tilt_right", "custom"]
 
 

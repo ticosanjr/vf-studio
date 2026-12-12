@@ -148,6 +148,7 @@ class JobState(BaseModel):
     audio_envelope_path: str = ""
     scene_map_path: str = ""
     channel_profile: str = ""
+    hide_v1: bool = False
     glossary: list[str] = Field(default_factory=list)
     cut_aligned_words_path: str = ""
     kdenlive_path: str = ""

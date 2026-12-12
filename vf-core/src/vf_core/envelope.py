@@ -871,6 +871,13 @@ def compile_envelope_kdenlive(
     base = _load_base_timeline(job, job_path)
     assets = [asset.model_copy(deep=True) for asset in base.assets]
     tracks = [track.model_copy(deep=True) for track in base.tracks]
+    if job.hide_v1:
+        tracks = [
+            track.model_copy(update={"clips": []})
+            if track.name == "V1" and track.kind == "video"
+            else track
+            for track in tracks
+        ]
     used_asset_ids = {asset.asset_id for asset in assets}
     existing_names = {track.name for track in tracks}
     bin_asset_ids: dict[tuple[str, str], str] = {

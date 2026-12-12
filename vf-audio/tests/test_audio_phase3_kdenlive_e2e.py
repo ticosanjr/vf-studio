@@ -1219,3 +1219,24 @@ def test_apply_inherits_profile_and_envelope_ducking(
         if isinstance(kf, dict) and "db" in kf
     }
     assert -18.0 in gains
+
+
+def test_apply_voice_only_profile_normalizes_a1(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    job_path, _ass = _job(tmp_path, video, with_layers=True)
+    job = read_json_model(job_path, JobState)
+    job = job.model_copy(
+        update={"channel_profile": "paula_simples"}
+    )
+    write_json_atomic(job_path, job)
+    result = apply_audio_project(
+        output_dir=tmp_path / "voice out",
+        job_state_path=job_path,
+        normalize_dialogue=True,
+    )
+    assert result.music_count == 0
+    assert result.sfx_count == 0
+    assert Path(result.kdenlive_path).is_file()
+    assert Path(result.manifest_path).is_file()

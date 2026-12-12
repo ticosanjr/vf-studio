@@ -789,3 +789,90 @@ def test_export_writes_edited_script_txt(tmp_path: Path, make_mp4) -> None:
     assert not list((tmp_path / "dry_out").glob("*edited_script*")) if (
         tmp_path / "dry_out"
     ).exists() else True
+
+
+def test_analyze_pure_audio_wav_canvas_and_hide_v1(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+
+    from vf_cut import planner as _planner
+
+    wav_path = tmp_path / "voice.wav"
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-c:a",
+            "pcm_s16le",
+            str(wav_path),
+        ],
+        timeout=60.0,
+        stage="pure_audio_test_tone",
+    )
+    work = tmp_path / "work_audio"
+    work.mkdir()
+
+    def fake_transcribe(clips_in, _audio, **_kwargs):
+        clips_out = []
+        for clip in clips_in:
+            clips_out.append(
+                clip.model_copy(
+                    update={
+                        "kind": "speech",
+                        "text": "fala de teste continua",
+                        "words": [],
+                    }
+                )
+            )
+        return SimpleNamespace(
+            clips=clips_out,
+            language="pt",
+            language_probability=1.0,
+            duration_sec=2.0,
+            model_size="large-v3",
+            model_used="large-v3",
+            device_used="cpu",
+            device_requested="auto",
+            cuda_fallback_reason="",
+            compute_type="int8",
+            editorial_counts={},
+        )
+
+    monkeypatch.setattr(
+        mcp_server, "transcribe_clips", fake_transcribe
+    )
+    result = mcp_server._analyze_impl(
+        str(wav_path),
+        str(work),
+        "pt",
+        "large-v3",
+        True,
+        channel_profile="dark_channel",
+    )
+    assert result["ok"] is True
+    canvas = work / ".voice_canvas.mkv"
+    assert canvas.is_file()
+    assert not list(work.rglob("*.mp4"))
+    _planner.build_cut_plan(work)
+    output = tmp_path / "audio_out"
+    payload = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["kdenlive"],
+        False,
+        channel_profile="dark_channel",
+    )
+    assert payload["ok"] is True
+    job = read_json_model(
+        Path(str(payload["job_state_path"])), JobState
+    )
+    assert job.hide_v1 is True
+    assert job.channel_profile == "dark_channel"

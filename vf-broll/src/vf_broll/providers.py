@@ -25,9 +25,11 @@ from vf_core.approved_media import (
 )
 from vf_core.env import load_workspace_env
 from vf_core.ffmpeg import CoreMediaError, probe_media
+from vf_core.transcript import fold_text as _fold
 from vf_core.workspace import SearchCache, resolve_shared_cache_dir
 
 from .models import BrollCandidate
+from .slot_selector import _GENERIC_BANNED_FOLDED, _scene_for_folded
 
 USER_AGENT = (
     "VFStudio/2.0 (https://github.com/ticosanjr/vf-studio; "
@@ -1490,6 +1492,56 @@ def _persist_catalog(
         temporary.unlink(missing_ok=True)
 
 
+_GENERIC_SCENE_FALLBACKS: dict[str, str] = {
+    "person": "portrait person natural light",
+    "people": "crowd walking city street",
+    "man": "man working laptop office",
+    "woman": "woman smiling portrait sunlight",
+    "human": "human hands working tools",
+    "thing": "everyday objects wooden table",
+    "tech": "technology circuit board macro",
+    "technology": "technology circuit board macro",
+    "ai": "robotic arm laboratory closeup",
+    "data": "data center server room",
+    "work": "person working laptop office",
+    "business": "business meeting office glass",
+    "money": "coins wallet wooden table",
+    "world": "earth globe space view",
+    "time": "hourglass time passing sand",
+    "life": "daily life morning routine",
+    "video": "cinema camera filming scene",
+    "image": "photography camera lens studio",
+    "system": "computer system screens monitoring",
+    "pessoa": "portrait person natural light",
+    "pessoas": "crowd walking city street",
+    "tecnologia": "technology circuit board macro",
+    "trabalho": "person working laptop office",
+    "dinheiro": "coins wallet wooden table",
+    "mundo": "earth globe space view",
+    "tempo": "hourglass time passing sand",
+}
+
+
+def _sanitize_visual_query(
+    query: str, *, context_text: str = ""
+) -> tuple[str, bool]:
+    """Expand single generic terms into concrete visual scenes.
+
+    Returns ``(query, expanded)``; only 1-token queries in the
+    banned set are rewritten (context keywords win, then the
+    per-term fallback scene).
+    """
+    tokens = _fold_tokens(query)
+    if len(tokens) != 1 or tokens[0] not in _GENERIC_BANNED_FOLDED:
+        return query, False
+    scene = _scene_for_folded(f"{query} {context_text}")
+    if scene is None:
+        scene = _GENERIC_SCENE_FALLBACKS.get(tokens[0])
+    if scene is None:
+        return query, False
+    return scene, True
+
+
 def search_broll(
     query: str,
     output_dir: Path,
@@ -1511,12 +1563,17 @@ def search_broll(
     approved_dir: str | Path | None = None,
     _used_ids: set[str] | None = None,
     _used_lock: threading.Lock | None = None,
+    context_text: str = "",
+    min_relevance_score: float = 0.18,
 ) -> tuple[list[BrollCandidate], list[str]]:
     """Cascade free providers, download valid media and return warnings."""
     load_workspace_env()
     query = query.strip()
     if not query:
         raise ValueError("missing_broll_query")
+    query, _generic_expanded = _sanitize_visual_query(
+        query, context_text=context_text
+    )
     if kind not in {"any", "video", "image"}:
         raise ValueError("invalid_kind")
     if orientation not in {"landscape", "portrait", "any"}:
@@ -1529,6 +1586,8 @@ def search_broll(
     output = Path(output_dir)
     results: list[BrollCandidate] = []
     warnings: list[str] = []
+    if _generic_expanded:
+        warnings.append("broll_generic_query_expanded")
     if source_mode != "online_only":
         for _cand in _approved_candidates(
             query,
@@ -1743,6 +1802,35 @@ def search_broll(
                         relevant,
                         key=lambda item: -item.relevance_score,
                     )
+                _specific_tokens = [
+                    token
+                    for token in _fold_tokens(effective_query)
+                    if token not in _GENERIC_BANNED_FOLDED
+                ]
+                if len(_specific_tokens) >= 2 and min_relevance_score > 0:
+                    def _passes_relevance(
+                        candidate: BrollCandidate,
+                        _tokens: tuple[str, ...] = tuple(
+                            _specific_tokens
+                        ),
+                        _min: float = float(min_relevance_score),
+                    ) -> bool:
+                        if candidate.relevance_score >= _min:
+                            return True
+                        folded_title = _fold(candidate.title or "")
+                        return any(
+                            token in folded_title
+                            for token in _tokens
+                        )
+
+                    kept = [
+                        candidate
+                        for candidate in candidates
+                        if _passes_relevance(candidate)
+                    ]
+                    if len(kept) < len(candidates):
+                        warnings.append("broll_low_relevance_filtered")
+                    candidates = kept
                 if current_kind == "image":
                     candidates = sorted(
                         candidates,
@@ -1968,6 +2056,8 @@ def search_broll_batch(
     shared_cache_dir: str | Path | None = None,
     source_mode: ApprovedSourceMode = "auto",
     approved_dir: str | Path | None = None,
+    context_text: str = "",
+    min_relevance_score: float = 0.18,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Run N searches sharing one HTTP client and one catalog write.
 
@@ -1990,6 +2080,9 @@ def search_broll_batch(
                     "kind": entry.get("kind") or kind,
                     "limit": int(entry.get("limit") or limit),
                     "orientation": entry.get("orientation") or orientation,
+                    "context_text": str(
+                        entry.get("context_text") or context_text
+                    ),
                 }
             )
         else:
@@ -1999,6 +2092,7 @@ def search_broll_batch(
                     "kind": kind,
                     "limit": limit,
                     "orientation": orientation,
+                    "context_text": context_text,
                 }
             )
 
@@ -2037,6 +2131,8 @@ def search_broll_batch(
                 approved_dir=approved_dir,
                 _used_ids=used_ids,
                 _used_lock=used_lock,
+                context_text=str(item.get("context_text") or ""),
+                min_relevance_score=min_relevance_score,
             )
         except ValueError as exc:
             return [], [str(exc)]

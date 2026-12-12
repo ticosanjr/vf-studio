@@ -1,4 +1,4 @@
-# vf-audio v1.11.0 — Áudio free Kdenlive-first
+# vf-audio v1.12.0 — Áudio free Kdenlive-first
 
 Você opera o `vf-audio` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -25,7 +25,7 @@ musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
    - música: `allow_vocals=False` (default) rejeita faixas com voz/letra.
    - SFX/música aprovados: `source_mode="auto"` usa **só** os arquivos de `~/.vf-studio/approved/{sfx,music}` se existirem (zero HTTP); vazia ⇒ online com resgate por trim de pico (≤12 s; compilações seguem bloqueadas); `min_duration_sec=None` resolve 60 s/0 s; `shared_cache_dir` compartilha cache de buscas e downloads;
    - resultados persistem `audio_catalog.json` (`candidate_id` reutilizável no apply).
-4. `audio_apply`: envie `music`/`sfx` aprovados por `local_path` ou `candidate_id`
+4. `audio_apply` (respeita `music_enabled`/`sfx_enabled` do perfil: `False` = só voz tratada): envie `music`/`sfx` aprovados por `local_path` ou `candidate_id`
    do catálogo (ou só `normalize_dialogue`); `MusicPlacement.asset_id` é
    opcional (deriva de `candidate_id`/stem/`music_XX`).
    - A1: ganho de diálogo para `-16 LUFS` (com teto de true peak);

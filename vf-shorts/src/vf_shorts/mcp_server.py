@@ -296,9 +296,13 @@ def shorts_create_impl(
     video_path: str = "",
     transcript_path: str = "",
     layout: Literal[
-        "full_face", "split_screen", "screen_speaker_split"
+        "full_face",
+        "split_screen",
+        "screen_speaker_split",
+        "faceless_broll",
     ] = "full_face",
     bottom_media_path: str = "",
+    bottom_media_paths: list[str] | None = None,
     bottom_media_start_sec: float = 0.0,
     bottom_fit_mode: Literal["cover", "blur_bg"] = "cover",
     subtitle_ass_path: str = "",
@@ -325,6 +329,7 @@ def shorts_create_impl(
         ),
         layout=layout,
         bottom_media_path=bottom_media_path,
+        bottom_media_paths=bottom_media_paths,
         bottom_media_start_sec=bottom_media_start_sec,
         bottom_fit_mode=bottom_fit_mode,
         subtitle_ass_path=subtitle_ass_path,
@@ -347,9 +352,13 @@ def shorts_create(
     video_path: str = "",
     transcript_path: str = "",
     layout: Literal[
-        "full_face", "split_screen", "screen_speaker_split"
+        "full_face",
+        "split_screen",
+        "screen_speaker_split",
+        "faceless_broll",
     ] = "full_face",
     bottom_media_path: str = "",
+    bottom_media_paths: list[str] | None = None,
     bottom_media_start_sec: float = 0.0,
     bottom_fit_mode: Literal["cover", "blur_bg"] = "cover",
     subtitle_ass_path: str = "",

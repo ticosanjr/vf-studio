@@ -25,7 +25,7 @@ from vf_core.contracts import (
 )
 from vf_core.env import configure_clean_cli
 from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
-from vf_core.mcp_common import load_job_transcript
+from vf_core.mcp_common import load_job_transcript, resolve_job_profile
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
 from vf_core.transcript import locate_phrase, resolve_transcript
@@ -550,6 +550,8 @@ def motion_suggest_camera_fx_impl(
     transcript_path: str = "",
     max_effects: int = 0,
     min_gap_sec: float = 35.0,
+    mode: str = "",
+    allowed_effects: list[str] | None = None,
 ) -> dict[str, Any]:
     """Suggest semantic V1 camera effects, avoiding B-roll and WebMs."""
     transcript, broll_manifest, motion_manifest = (
@@ -572,6 +574,13 @@ def motion_suggest_camera_fx_impl(
             )
         except Exception:  # noqa: BLE001 - snap is best-effort here
             base_timeline = None
+    _profile = resolve_job_profile(job_state_path or None)
+    if not _profile.camera_fx_enabled:
+        return {"ok": True, "suggestions": [], "count": 0}
+    effective_mode = mode or _profile.camera_fx_mode or "semantic"
+    effective_allowed = allowed_effects
+    if effective_allowed is None and _profile.camera_fx_styles:
+        effective_allowed = list(_profile.camera_fx_styles)
     suggestions = suggest_camera_fx(
         transcript,
         broll_manifest=broll_manifest,
@@ -579,6 +588,8 @@ def motion_suggest_camera_fx_impl(
         base_timeline=base_timeline,
         max_effects=max_effects if max_effects > 0 else None,
         min_gap_sec=min_gap_sec,
+        mode=effective_mode,
+        allowed_effects=effective_allowed,  # type: ignore[arg-type]
     )
     return {
         "ok": True,
@@ -596,12 +607,16 @@ def motion_suggest_camera_fx(
     transcript_path: str = "",
     max_effects: int = 0,
     min_gap_sec: float = 35.0,
+    mode: str = "",
+    allowed_effects: list[str] | None = None,
 ) -> dict[str, Any]:
     """Suggest semantic V1 camera effects, avoiding B-roll and WebMs.
 
     ``max_effects=0`` usa a cota proporcional automática; gatilhos
     somente em ênfases semânticas reais (hook, pivô, métrica com
-    unidade, pergunta direta, fechamento).
+    unidade, pergunta direta, fechamento). ``mode`` aceita
+    ``semantic`` (default do perfil), ``hybrid`` ou ``cadence``;
+    ``allowed_effects`` restringe os efeitos emitidos.
     """
     return motion_suggest_camera_fx_impl(
         job_state_path=job_state_path,
@@ -609,6 +624,8 @@ def motion_suggest_camera_fx(
         transcript_path=transcript_path,
         max_effects=max_effects,
         min_gap_sec=min_gap_sec,
+        mode=mode,
+        allowed_effects=allowed_effects,
     )
 
 

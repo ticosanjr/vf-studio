@@ -109,9 +109,90 @@ def build_camera_fx_keyframes(
         return _dedupe_sorted(points)
 
     if effect == "zoom_in":
-        return sample(lambda frac: 1.0 + (ZOOM_IN_END_SCALE - 1.0) * frac)
+        return sample(lambda frac: 1.0 + (intensity - 1.0) * frac)
     if effect == "zoom_out":
-        return sample(lambda frac: ZOOM_IN_END_SCALE - (ZOOM_IN_END_SCALE - 1.0) * frac)
+        return sample(lambda frac: intensity - (intensity - 1.0) * frac)
+    if effect == "drop_in":
+        return _dedupe_sorted(
+            [
+                _rect_keyframe(0, width=width, height=height, scale=1.0),
+                _rect_keyframe(
+                    min(1, last), width=width, height=height, scale=intensity
+                ),
+                _rect_keyframe(last, width=width, height=height, scale=intensity),
+            ]
+        )
+    if effect == "drop_out":
+        return _dedupe_sorted(
+            [
+                _rect_keyframe(0, width=width, height=height, scale=intensity),
+                _rect_keyframe(
+                    max(0, last - 1),
+                    width=width,
+                    height=height,
+                    scale=intensity,
+                ),
+                _rect_keyframe(last, width=width, height=height, scale=1.0),
+            ]
+        )
+    if effect == "drop_in_slow_zoom_out":
+        if last <= 1:
+            return _dedupe_sorted(
+                [
+                    _rect_keyframe(
+                        0, width=width, height=height, scale=1.0
+                    ),
+                    _rect_keyframe(
+                        last, width=width, height=height, scale=intensity
+                    ),
+                ]
+            )
+        points = [
+            _rect_keyframe(0, width=width, height=height, scale=1.0),
+            _rect_keyframe(1, width=width, height=height, scale=intensity),
+        ]
+        steps = max(2, min(9, last))
+        for step in range(steps):
+            offset = 1 + int(round(step * (last - 1) / (steps - 1))) if steps > 1 else last
+            frac = (offset - 1) / max(1, last - 1)
+            points.append(
+                _rect_keyframe(
+                    offset,
+                    width=width,
+                    height=height,
+                    scale=intensity - (intensity - 1.0) * frac,
+                )
+            )
+        return _dedupe_sorted(points)
+    if effect == "slow_zoom_in_drop_out":
+        if last <= 1:
+            return _dedupe_sorted(
+                [
+                    _rect_keyframe(
+                        0, width=width, height=height, scale=1.0
+                    ),
+                    _rect_keyframe(
+                        last, width=width, height=height, scale=intensity
+                    ),
+                ]
+            )
+        points = []
+        steps = max(2, min(9, last))
+        for step in range(steps):
+            offset = int(round(step * (last - 1) / (steps - 1))) if steps > 1 else last - 1
+            frac = offset / max(1, last - 1)
+            points.append(
+                _rect_keyframe(
+                    offset,
+                    width=width,
+                    height=height,
+                    scale=1.0 + (intensity - 1.0) * frac,
+                )
+            )
+        points.append(
+            _rect_keyframe(last, width=width, height=height, scale=1.0)
+        )
+        return _dedupe_sorted(points)
     if effect == "punch_in":
         ramp = max(1, min(duration // 3, int(round(duration * 0.12)) or 1))
         return _dedupe_sorted(
@@ -376,14 +457,17 @@ def suggest_camera_fx(
     base_timeline: Any = None,
     max_effects: int | None = None,
     min_gap_sec: float = 35.0,
+    mode: str = "semantic",
+    allowed_effects: Sequence[CameraFxKind] | None = None,
 ) -> list[CameraFxSuggestion]:
-    """Suggest V1 camera effects only on real semantic emphasis.
+    """Suggest V1 camera effects on semantic emphasis (default).
 
     Triggers (score >= 2.5): hook opening (< 15 s, snap_zoom_in
     3.5), explicit contrast pivot (jump_punch_in 3.2), metric with
     a real unit (jump_punch_in 3.0), direct question with >= 4 words
     (punch_in 2.8) and final closing/CTA (zoom_out 3.0). Generic
-    speech and isolated numbers never trigger. Windows covered by
+    speech and isolated numbers never trigger. Hybrid/cadence modes
+    add periodic fills (~18 s) in free stretches. Windows covered by
     approved B-roll (V2) or motion graphics (V3) are avoided.
     """
     duration = float(transcript.edited_duration_sec)
@@ -403,6 +487,13 @@ def suggest_camera_fx(
         return []
     blocked_windows = _manifest_windows(broll_manifest) + _manifest_windows(
         motion_manifest
+    )
+    from .models import HYBRID_CAMERA_FX_STYLES
+
+    fill_effects: tuple[CameraFxKind, ...] = (
+        tuple(allowed_effects)
+        if allowed_effects
+        else HYBRID_CAMERA_FX_STYLES
     )
 
     def usable(start: float, end: float) -> bool:
@@ -504,6 +595,8 @@ def suggest_camera_fx(
             break
         if score < _MIN_SEMANTIC_SCORE:
             continue
+        if allowed_effects and effect not in allowed_effects:
+            continue
         end = min(end, duration)
         if not usable(start, end):
             continue
@@ -525,6 +618,14 @@ def suggest_camera_fx(
 
     suggestions.sort(key=lambda item: item.start_sec)
     selected = suggestions[:quota]
+    if mode in ("hybrid", "cadence") and len(selected) < quota:
+        selected = _cadence_fill(
+            transcript,
+            selected,
+            blocked_windows=blocked_windows,
+            allowed_effects=fill_effects,
+            quota=quota,
+        )
     if base_timeline is not None:
         selected = _snap_to_v1_boundaries(
             selected,
@@ -533,3 +634,73 @@ def suggest_camera_fx(
             duration_sec=duration,
         )
     return selected
+
+
+def _cadence_fill(
+    transcript: EditedTranscript,
+    selected: list[CameraFxSuggestion],
+    *,
+    blocked_windows: Sequence[tuple[float, float]],
+    allowed_effects: Sequence[CameraFxKind],
+    quota: int,
+) -> list[CameraFxSuggestion]:
+    """Fill free stretches every ~18 s without repeating effects."""
+    if not allowed_effects:
+        return selected
+    duration = float(transcript.edited_duration_sec)
+    occupied = sorted(
+        [(float(item.start_sec), float(item.end_sec)) for item in selected]
+        + [(float(s), float(e)) for s, e in blocked_windows]
+    )
+    free: list[tuple[float, float]] = []
+    cursor = 0.0
+    for win_start, win_end in occupied:
+        if win_start > cursor:
+            free.append((cursor, min(win_start, duration)))
+        cursor = max(cursor, win_end)
+    if cursor < duration:
+        free.append((cursor, duration))
+    result = list(selected)
+    last_effect = result[-1].effect if result else None
+    for free_start, free_end in free:
+        at = free_start + 18.0
+        while len(result) < quota and at + 3.0 <= free_end + 1e-9:
+            effect = next(
+                (
+                    candidate
+                    for candidate in allowed_effects
+                    if candidate != last_effect
+                ),
+                allowed_effects[0],
+            )
+            result.append(
+                CameraFxSuggestion(
+                    start_sec=round(float(at), 6),
+                    end_sec=round(float(at + 3.0), 6),
+                    effect=effect,
+                    reason="cadence_fill",
+                    score=1.0,
+                    signals=["cadence"],
+                    spoken_text="",
+                    trigger_reason="cadence_fill_18s",
+                )
+            )
+            last_effect = effect
+            at += 18.0
+    result.sort(key=lambda item: item.start_sec)
+    # Enforce zero consecutive repeats after sorting (semantic picks
+    # may sit between fills): reassign fill effects when colliding.
+    for index in range(1, len(result)):
+        if result[index].effect == result[index - 1].effect:
+            replacement = next(
+                (
+                    candidate
+                    for candidate in allowed_effects
+                    if candidate != result[index].effect
+                ),
+                result[index].effect,
+            )
+            result[index] = result[index].model_copy(
+                update={"effect": replacement}
+            )
+    return result

@@ -1852,3 +1852,43 @@ def test_scene_map_load_none_cases(tmp_path: Path) -> None:
     )
     assert load_scene_map(job) is None
     assert load_scene_map(tmp_path / "missing.json") is None
+
+
+def test_compile_envelope_hide_v1_omits_video_clips(
+    tmp_path: Path,
+) -> None:
+    import xml.etree.ElementTree as _ET
+
+    from vf_core.kdenlive import validate_kdenlive_file
+
+    base, _path = _base_timeline(tmp_path)
+    source = Path(base.source_video)
+
+    def _entry_count(hide: bool) -> tuple[int, bool]:
+        job, job_path = _job_state(
+            tmp_path,
+            base_timeline_path=_path,
+            source_video=source,
+        )
+        job = job.model_copy(update={"hide_v1": hide})
+        write_json_atomic(job_path, job)
+        out = compile_envelope_kdenlive(
+            job_path, tmp_path / f"out_{hide}.kdenlive"
+        )
+        report = validate_kdenlive_file(out)
+        root = _ET.parse(out).getroot()
+        total = sum(
+            len(playlist.findall("entry"))
+            for playlist in root.iter("playlist")
+            if str(playlist.get("id") or "").startswith("playlist")
+        )
+        return total, bool(report.get("ok"))
+
+    visible_total, visible_ok = _entry_count(False)
+    hidden_total, hidden_ok = _entry_count(True)
+    assert visible_ok is True
+    assert hidden_ok is True
+    # Base fixture has 2 clips on both A1 and V1: hiding V1 drops
+    # exactly the 2 video entries, keeping the 2 audio entries.
+    assert hidden_total == visible_total - 2
+    assert hidden_total == 2

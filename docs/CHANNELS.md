@@ -47,6 +47,13 @@ Nome desconhecido levanta `ValueError("unknown_channel_profile")`.
 | `speaker_x_hint` | `None` | posição inicial do apresentador (Shorts) |
 | `local_music_dir` / `local_sfx_dir` | `""` | pastas locais curadas |
 | `local_broll_dir` | `""` | pasta local de B-roll aprovado do canal |
+| `smart_captions_per_min` / `_window_sec` | `None` / `60.0` | densidade smart de legendas |
+| `captions_allow_over_broll` | `False` | legendas podem ficar sobre o B-roll |
+| `camera_fx_enabled` / `_mode` / `_styles` | `True` / `"semantic"` / `[]` | câmera V1 do canal |
+| `broll_coverage_mode` / `broll_slots_per_45s` | `"sparse"` / `2` | cobertura e ritmo do B-roll |
+| `motion_graphics_enabled` | `True` | cards HTML de motion |
+| `music_enabled` / `sfx_enabled` | `True` | cama musical e SFX |
+| `hide_v1` | `False` | oculta a filmagem principal (DarkChannel) |
 | `default_glossary` | `[]` | glossário padrão do `vf-cut` |
 
 ## Perfis prontos
@@ -55,6 +62,16 @@ Nome desconhecido levanta `ValueError("unknown_channel_profile")`.
   `editorial_gold`, voz `broadcast`.
 - `channels/canal_principal.json` — tema `canal_principal`,
   preset `opus_punch`, voz `clean`, glossário inicial.
+- `channels/paula_simples.json` — voz limpa, sem música/SFX,
+  câmera híbrida e legendas contidas.
+- `channels/paula_full.json` — B-roll denso, câmera híbrida,
+  música/SFX e legendas frequentes sobre B-roll.
+- `channels/dark_channel.json` — `hide_v1`, B-roll `full_cover`,
+  sem câmera/gráficos, legendas a cada 45 s.
+- `channels/tech_demo.json` — gráficos técnicos e câmera semântica.
+- `channels/news_rapido.json` — ritmo rápido, câmera híbrida e
+  cards de identidade.
+- `channels/aula_limpa.json` — só voz `broadcast`, sem música/SFX.
 
 Os JSONs são espelhos dos presets embutidos em
 `vf_core.profiles` (paridade verificada por teste) e podem ser

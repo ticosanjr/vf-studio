@@ -600,7 +600,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.10.0"
+    assert health_payload["version"] == "1.11.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -686,7 +686,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.10.0" in wrapper
+        assert "v1.11.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -2107,3 +2107,47 @@ def test_apply_prompt_card_anchor_e2e(tmp_path: Path) -> None:
     asset = manifest.assets[0]
     assert asset.start_sec == pytest.approx(3.0)
     assert asset.end_sec > asset.start_sec
+
+
+def test_suggest_camera_fx_dark_channel_disabled(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    job = read_json_model(job_path, JobState)
+    job = job.model_copy(update={"channel_profile": "dark_channel"})
+    write_json_atomic(job_path, job)
+    payload = mcp_server.motion_suggest_camera_fx_impl(
+        job_state_path=str(job_path),
+    )
+    assert payload["ok"] is True
+    assert payload["suggestions"] == []
+    assert payload["count"] == 0
+
+
+@pytest.mark.integration
+def test_apply_camera_fx_drop_in_on_v1(tmp_path: Path) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    result = apply_motion_project(
+        output_dir=tmp_path / "drop out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "drop_main",
+                "kind": "camera_fx",
+                "start_sec": 1.0,
+                "end_sec": 3.0,
+                "effect": "drop_in",
+            }
+        ],
+    )
+    assert result.placement_count == 1
+    manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    fx = manifest.meta.get("v1_camera_fx") or []
+    assert fx
+    assert fx[0]["effect"] == "drop_in"

@@ -878,6 +878,216 @@ def _write_shorts_upload_md(
     return target
 
 
+def _rotating_bottom_clips(
+    paths: list[Path],
+    *,
+    clean_name: str,
+    output: Path,
+    profile: Any,
+    top_h: int,
+    bottom_h: int,
+    target_width: int,
+    short_frames: int,
+    window_sec: float,
+    fit_mode: str,
+    bottom_media_start_sec: float,
+) -> tuple[list[Any], list[KdenliveClipItem]]:
+    """Rotate bottom media items every ``window_sec`` (cover/blur)."""
+    fps = profile.fps_num / max(1, profile.fps_den)
+    window_frames = max(1, int(round(float(window_sec) * fps)))
+    assets: list[Any] = []
+    prepared: dict[int, Any] = {}
+    rect = _cover_area_rect(
+        source_width=int(target_width),
+        source_height=max(1, int(bottom_h)),
+        area_width=int(target_width),
+        area_height=int(bottom_h),
+        origin_x=0,
+        origin_y=int(top_h),
+    )
+    clips: list[KdenliveClipItem] = []
+    cursor = 0
+    window_index = 0
+    while cursor < short_frames:
+        take_window = min(window_frames, short_frames - cursor)
+        path = paths[window_index % len(paths)]
+        if window_index not in prepared:
+            prepared[window_index] = _prepare_rotating_asset(
+                path,
+                index=window_index,
+                clean_name=clean_name,
+                output=output,
+                profile=profile,
+                target_width=int(target_width),
+                bottom_h=int(bottom_h),
+                fit_mode=fit_mode,
+                short_frames=short_frames,
+            )
+            assets.append(prepared[window_index])
+        entry = prepared[window_index]
+        asset_id = entry["asset_id"]
+        if entry["kind"] == "image":
+            clips.append(
+                KdenliveClipItem(
+                    asset_id=asset_id,
+                    timeline_in_frame=cursor,
+                    source_in_frame=0,
+                    duration_frames=take_window,
+                    av_group_key=f"{clean_name}_bottom",
+                    crop=entry.get("crop"),
+                    transform_keyframes=[
+                        KdenliveTransformKeyframe.model_validate(
+                            dict(entry.get("rect") or rect)
+                        )
+                    ],
+                )
+            )
+        else:
+            usable = entry["usable_frames"]
+            source_in = entry["source_in_frame"]
+            remaining = take_window
+            position = cursor
+            while remaining > 0:
+                take = min(usable, remaining)
+                clips.append(
+                    KdenliveClipItem(
+                        asset_id=asset_id,
+                        timeline_in_frame=position,
+                        source_in_frame=source_in,
+                        duration_frames=take,
+                        av_group_key=f"{clean_name}_bottom",
+                        crop=entry.get("crop"),
+                        transform_keyframes=[
+                            KdenliveTransformKeyframe.model_validate(
+                                dict(entry.get("rect") or rect)
+                            )
+                        ],
+                    )
+                )
+                position += take
+                remaining -= take
+        cursor += take_window
+        window_index += 1
+    final_assets = [item["asset"] for item in prepared.values()]
+    return final_assets, clips
+
+
+def _prepare_rotating_asset(
+    path: Path,
+    *,
+    index: int,
+    clean_name: str,
+    output: Path,
+    profile: Any,
+    target_width: int,
+    bottom_h: int,
+    fit_mode: str,
+    short_frames: int,
+) -> dict[str, Any]:
+    """Prepare one rotating bottom item (image or video)."""
+    from vf_core.ffmpeg import probe_media as _probe_media
+
+    asset_id = f"{clean_name}_bottom{index}"
+    suffix = path.suffix.casefold()
+    if suffix in _IMAGE_EXTENSIONS:
+        preparer = (
+            _prepare_bottom_image_blurbg
+            if fit_mode == "blur_bg"
+            else _prepare_bottom_image
+        )
+        prepared = preparer(
+            path,
+            output
+            / clean_name
+            / "assets"
+            / f"{clean_name}_bottom{index}.png",
+            width=int(target_width),
+            height=int(bottom_h),
+        )
+        asset = KdenliveAsset(
+            asset_id=asset_id,
+            path=str(prepared),
+            kind="image",
+            duration_frames=max(1, int(short_frames)),
+            width=int(target_width),
+            height=int(bottom_h),
+            fps_num=profile.fps_num,
+            fps_den=profile.fps_den,
+        )
+        return {
+            "asset_id": asset_id,
+            "asset": asset,
+            "kind": "image",
+            "crop": None,
+            "rect": None,
+        }
+    if suffix not in _VIDEO_EXTENSIONS:
+        raise ValueError("invalid_bottom_media")
+    try:
+        probe = _probe_media(path)
+    except Exception as exc:  # noqa: BLE001 - reported as invalid media
+        raise ValueError("invalid_bottom_media") from exc
+    if not probe.has_video or float(probe.duration_sec) < 0.2:
+        raise ValueError("invalid_bottom_media")
+    crop = _cover_crop_spec(
+        source_width=int(probe.width),
+        source_height=int(probe.height),
+        aspect=int(target_width) / max(1, int(bottom_h)),
+    )
+    if fit_mode == "blur_bg":
+        prepared = _prepare_bottom_video_blurbg(
+            path,
+            output
+            / clean_name
+            / "assets"
+            / f"{clean_name}_bottom{index}.mkv",
+            width=int(target_width),
+            height=int(bottom_h),
+            start_sec=0.0,
+            duration_sec=float(probe.duration_sec),
+            probe=probe,
+        )
+        prepared_probe = _probe_media(prepared)
+        asset_path = prepared
+        frames = int(
+            prepared_probe.total_frames
+            or max(1, int(float(prepared_probe.duration_sec) * 30))
+        )
+        fps_num = prepared_probe.fps_num or profile.fps_num
+        fps_den = prepared_probe.fps_den or profile.fps_den
+    else:
+        asset_path = path
+        frames = int(
+            probe.total_frames
+            or max(1, int(float(probe.duration_sec) * 30))
+        )
+        fps_num = probe.fps_num or profile.fps_num
+        fps_den = probe.fps_den or profile.fps_den
+    asset = KdenliveAsset(
+        asset_id=asset_id,
+        path=str(asset_path),
+        kind="video",
+        duration_frames=max(1, frames),
+        width=int(probe.width),
+        height=int(probe.height),
+        fps_num=int(fps_num),
+        fps_den=int(fps_den),
+        sample_rate=48000,
+        channels=0,
+        video_index=max(0, int(probe.video_stream_index)),
+        audio_index=-1,
+    )
+    return {
+        "asset_id": asset_id,
+        "asset": asset,
+        "kind": "video",
+        "crop": crop if fit_mode == "cover" else None,
+        "rect": None,
+        "usable_frames": max(1, frames),
+        "source_in_frame": 0,
+    }
+
+
 def create_short_project(
     *,
     output_dir: Path,
@@ -888,6 +1098,7 @@ def create_short_project(
     transcript_path: Path | None = None,
     layout: ShortLayout = "full_face",
     bottom_media_path: str = "",
+    bottom_media_paths: list[str] | None = None,
     bottom_media_start_sec: float = 0.0,
     bottom_fit_mode: Literal["cover", "blur_bg"] = "cover",
     subtitle_ass_path: str = "",
@@ -915,14 +1126,20 @@ def create_short_project(
     ):
         raise ValueError("invalid_speaker_x_hint")
     output = Path(output_dir)
-    bottom_path: Path | None = None
-    if bottom_media_path:
-        bottom_path = Path(bottom_media_path).expanduser()
-        if not bottom_path.is_absolute():
-            bottom_path = Path.cwd() / bottom_path
-        if not bottom_path.is_file():
+    _raw_bottoms = list(bottom_media_paths or [])
+    if not _raw_bottoms and bottom_media_path:
+        _raw_bottoms = [bottom_media_path]
+    bottom_paths: list[Path] = []
+    for _raw in _raw_bottoms:
+        _candidate = Path(str(_raw)).expanduser()
+        if not _candidate.is_absolute():
+            _candidate = Path.cwd() / _candidate
+        if not _candidate.is_file():
             raise FileNotFoundError("short_bottom_media_missing")
-        bottom_path = bottom_path.resolve()
+        bottom_paths.append(_candidate.resolve())
+    bottom_path: Path | None = bottom_paths[0] if bottom_paths else None
+    if layout == "faceless_broll" and not bottom_paths:
+        raise ValueError("faceless_broll_requires_media")
     subtitle_path: Path | None = None
     if subtitle_ass_path:
         subtitle_path = Path(subtitle_ass_path).expanduser()
@@ -1032,7 +1249,7 @@ def create_short_project(
                 speaker_x_hint=float(speaker_x_hint),
             )
         )
-    elif track_face:
+    elif track_face and layout != "faceless_broll":
         scene_points: list[FaceTrackPoint] = []
         scene_tracking: list[dict[str, Any]] = []
         if scene_map_obj is not None:
@@ -1072,7 +1289,40 @@ def create_short_project(
     video_tracks = [
         track for track in sliced_base.tracks if track.kind == "video"
     ]
-    if layout == "full_face":
+    if layout == "faceless_broll":
+        _assets, _clips = _rotating_bottom_clips(
+            bottom_paths,
+            clean_name=clean_name_early,
+            output=output,
+            profile=sliced_base.profile,
+            top_h=0,
+            bottom_h=int(target_height),
+            target_width=int(target_width),
+            short_frames=short_frames,
+            window_sec=4.0,
+            fit_mode=bottom_fit_mode,
+            bottom_media_start_sec=float(bottom_media_start_sec),
+        )
+        _tracks = []
+        for _track in sliced_base.tracks:
+            if _track.kind == "video" and _track.name == "V1":
+                _tracks.append(
+                    _track.model_copy(update={"clips": []})
+                )
+            else:
+                _tracks.append(_track)
+        _tracks.append(
+            KdenliveTrackSpec(
+                name="V2", kind="video", clips=_clips
+            )
+        )
+        sliced_base = sliced_base.model_copy(
+            update={
+                "tracks": _tracks,
+                "assets": [*sliced_base.assets, *_assets],
+            }
+        )
+    elif layout == "full_face":
         global_keyframes = build_smoothed_crop_keyframes(
             points,
             duration_sec=short_duration,
@@ -1250,7 +1500,34 @@ def create_short_project(
         )
 
         clean_name = _sanitize_name(short_name)
-        if bottom_path is not None:
+        if layout == "split_screen" and len(bottom_paths) >= 2:
+            _assets2, _clips2 = _rotating_bottom_clips(
+                bottom_paths,
+                clean_name=clean_name,
+                output=output,
+                profile=sliced_base.profile,
+                top_h=top_h,
+                bottom_h=bottom_h,
+                target_width=int(target_width),
+                short_frames=short_frames,
+                window_sec=5.0,
+                fit_mode=bottom_fit_mode,
+                bottom_media_start_sec=float(
+                    bottom_media_start_sec
+                ),
+            )
+            sliced_base = sliced_base.model_copy(
+                update={
+                    "assets": [*sliced_base.assets, *_assets2],
+                    "tracks": [
+                        *sliced_base.tracks,
+                        KdenliveTrackSpec(
+                            name="V2", kind="video", clips=_clips2
+                        ),
+                    ],
+                }
+            )
+        elif bottom_path is not None:
             if bottom_path.suffix.lower() in _IMAGE_EXTENSIONS:
                 bottom_preparer = (
                     _prepare_bottom_image_blurbg
@@ -1591,6 +1868,10 @@ def create_short_project(
             str(original_job.channel_profile or "")
             if original_job is not None
             else ""
+        ),
+        hide_v1=layout == "faceless_broll"
+        or bool(
+            original_job is not None and original_job.hide_v1
         ),
         completed_stages=completed,
         manifests=manifests,

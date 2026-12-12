@@ -12,6 +12,8 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
+import sys
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -170,7 +172,29 @@ def assets_status(root: Path | None = None) -> dict[str, Any]:
     }
 
 
-def main(argv: list[str] | None = None) -> int:
+def _default_open_dir(path: Path) -> None:
+    """Open a folder in the OS file manager (best-effort)."""
+    if sys.platform == "win32":
+        os.startfile(path)  # noqa: S606 - opt-in local folder open
+    elif sys.platform == "darwin":
+        subprocess.Popen(
+            ["open", str(path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    else:
+        subprocess.Popen(
+            ["xdg-open", str(path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    open_dir_fn: Callable[[Path], Any] | None = None,
+) -> int:
     parser = argparse.ArgumentParser(prog="fetch_assets")
     parser.add_argument(
         "--init-approved",
@@ -189,11 +213,27 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--approved-root", default="")
+    parser.add_argument(
+        "--open-folder",
+        action="store_true",
+        help="open the approved-media folder in the file manager",
+    )
+    parser.add_argument(
+        "--no-open",
+        action="store_true",
+        help="never open the file manager",
+    )
     args = parser.parse_args(argv)
     root = (
         Path(args.approved_root).expanduser()
         if args.approved_root
         else None
+    )
+    explicit = bool(
+        args.init_approved or args.fetch_matte or args.status
+    )
+    should_open = (
+        (not explicit or args.open_folder) and not args.no_open
     )
     if args.init_approved:
         payload = init_approved(root)
@@ -202,8 +242,18 @@ def main(argv: list[str] | None = None) -> int:
     elif args.status:
         payload = assets_status(root)
     else:
+        # No flags: create the three approved roots, show status.
+        init_payload = init_approved(root)
         payload = assets_status(root)
+        payload["init"] = init_payload
     print(json.dumps(payload, ensure_ascii=False, indent=2))
+    if should_open and payload.get("ok"):
+        target = (
+            Path(root).expanduser()
+            if root is not None
+            else _approved_root()
+        )
+        (open_dir_fn or _default_open_dir)(target)
     return 0 if payload.get("ok") else 1
 
 

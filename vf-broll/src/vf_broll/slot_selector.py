@@ -476,6 +476,154 @@ _BLOCKED_QUERIES = frozenset(
 )
 _FALLBACK_QUERY = "daily life scene"
 
+_GENERIC_BANNED_QUERIES = frozenset(
+    {
+        "person",
+        "people",
+        "man",
+        "woman",
+        "human",
+        "thing",
+        "tech",
+        "technology",
+        "ai",
+        "data",
+        "work",
+        "business",
+        "money",
+        "world",
+        "time",
+        "life",
+        "video",
+        "image",
+        "system",
+        "pessoa",
+        "pessoas",
+        "tecnologia",
+        "trabalho",
+        "dinheiro",
+        "mundo",
+        "tempo",
+    }
+)
+
+_GENERIC_BANNED_FOLDED = frozenset(
+    _fold(term) for term in _GENERIC_BANNED_QUERIES
+)
+
+_SCENE_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        ("codigo", "code", "terminal", "progamacao", "programming",
+         "python", "script", "console"),
+        "programmer coding dark monitor",
+    ),
+    (
+        ("aviao", "airplane", "plane", "voo", "flight"),
+        "commercial airplane takeoff runway",
+    ),
+    (
+        ("carteira", "wallet", "dinheiro", "money", "financ",
+         "conta", "coins", "moedas"),
+        "empty wallet coins wooden table",
+    ),
+    (
+        ("seguranca", "cybersecurity", "risco", "security", "hack"),
+        "cybersecurity server room rack",
+    ),
+    (
+        ("robo", "robot", "inteligencia artificial",
+         "artificial intelligence"),
+        "robotic arm laboratory closeup",
+    ),
+    (
+        ("dados", "data center", "servidor", "server"),
+        "data center server room",
+    ),
+    (
+        ("person", "people", "pessoa", "pessoas", "human", "humanos"),
+        "portrait person natural light",
+    ),
+    (
+        ("woman", "mulher"),
+        "woman smiling portrait sunlight",
+    ),
+    (
+        ("man", "homem"),
+        "man working laptop office",
+    ),
+    (
+        ("casa", "home", "sala", "quarto"),
+        "home interior living room",
+    ),
+    (
+        ("cidade", "city"),
+        "city skyline streets aerial",
+    ),
+    (
+        ("praia", "beach"),
+        "beach ocean waves sunset",
+    ),
+    (
+        ("montanha", "mountain"),
+        "mountain landscape nature trail",
+    ),
+    (
+        ("carro", "car"),
+        "car driving road trip",
+    ),
+    (
+        ("trabalho", "work", "escritorio", "office"),
+        "person working laptop office",
+    ),
+    (
+        ("tecnologia", "technology", "tech", "sistema", "system"),
+        "technology circuit board macro",
+    ),
+)
+
+
+def _scene_for_folded(folded_text: str) -> str | None:
+    """Concrete 2-4 word EN scene for folded text, by keyword."""
+    padded = f" {_fold(folded_text)} "
+    for keys, scene in _SCENE_RULES:
+        for key in keys:
+            if f" {key} " in padded or key in padded:
+                return scene
+    return None
+
+
+def _ensure_concrete_queries(
+    queries: list[str],
+    folded_text: str,
+) -> list[str]:
+    """Guarantee >= 2 concrete words and zero banned single terms."""
+    out: list[str] = []
+    for query in queries:
+        if query in out:
+            continue
+        folded = _fold(query)
+        words = query.split()
+        if folded in _GENERIC_BANNED_FOLDED:
+            scene = _scene_for_folded(folded_text) or _scene_for_folded(
+                folded
+            )
+            if scene and scene not in out:
+                out.append(scene)
+            continue
+        if len(words) < 2:
+            scene = _scene_for_folded(folded) or _scene_for_folded(
+                folded_text
+            )
+            expanded = scene or f"{query} closeup view"
+            if expanded not in out:
+                out.append(expanded)
+            continue
+        out.append(query)
+    if not out:
+        scene = _scene_for_folded(folded_text)
+        out.append(scene or _FALLBACK_QUERY)
+    return out[:3]
+
 
 def _queries(
     terms: list[str],
@@ -530,7 +678,7 @@ def _queries(
         cleaned.append(query)
     if not cleaned:
         cleaned.append(_FALLBACK_QUERY)
-    return cleaned[:3]
+    return _ensure_concrete_queries(cleaned, folded_text)
 
 
 
@@ -1043,6 +1191,8 @@ def suggest_broll_slots(
     scene_map: SceneMap | None = None,
     avoid_screen_recording: bool = True,
     warnings_out: list[str] | None = None,
+    coverage_mode: str = "sparse",
+    slots_per_45s: int = 2,
 ) -> list[BrollSlotSuggestion]:
     """Suggest deterministic B-roll windows from edited sentences.
 
@@ -1069,6 +1219,32 @@ def suggest_broll_slots(
     duration = float(transcript.edited_duration_sec)
     if duration <= 0:
         return []
+    if coverage_mode == "off":
+        return []
+    if coverage_mode == "full_cover":
+        return _full_cover_slots(
+            transcript,
+            min_slot_duration_sec=min_slot_duration_sec,
+            max_slot_duration_sec=max_slot_duration_sec,
+        )
+    if coverage_mode == "dense":
+        dense_slots = _dense_slots(
+            transcript,
+            density_sec=density_sec,
+            slots_per_45s=max(1, int(slots_per_45s)),
+            skip_initial_sec=skip_initial_sec,
+            pre_roll_sec=pre_roll_sec,
+            variable_pacing=variable_pacing,
+            min_slot_duration_sec=min_slot_duration_sec,
+            max_slot_duration_sec=max_slot_duration_sec,
+        )
+        dense_slots = _drop_screen_slots(
+            dense_slots,
+            scene_map,
+            avoid_screen_recording=avoid_screen_recording,
+            warnings_out=warnings_out,
+        )
+        return _truncate_balanced(dense_slots, max_slots)
     if pair_video_and_image:
         slots = _paired_slots(
             transcript,
@@ -1106,3 +1282,203 @@ def suggest_broll_slots(
         avoid_screen_recording=avoid_screen_recording,
         warnings_out=warnings_out,
     )
+
+
+def _dense_slots(
+    transcript: EditedTranscript,
+    *,
+    density_sec: float,
+    slots_per_45s: int,
+    skip_initial_sec: float,
+    pre_roll_sec: float,
+    variable_pacing: bool,
+    min_slot_duration_sec: float,
+    max_slot_duration_sec: float,
+) -> list[BrollSlotSuggestion]:
+    """2-3 slots of min..max seconds per density window."""
+    duration = float(transcript.edited_duration_sec)
+    parts_n = max(1, min(4, int(slots_per_45s)))
+    mid_duration = (min_slot_duration_sec + max_slot_duration_sec) / 2.0
+    slots: list[BrollSlotSuggestion] = []
+    window_start = 0.0
+    window_index = 0
+    while window_start < duration - 1e-9:
+        window_end = min(duration, window_start + density_sec)
+        window_len = window_end - window_start
+        effective_parts = max(
+            1,
+            min(
+                parts_n,
+                int(window_len // max(1.0, min_slot_duration_sec)),
+            ),
+        )
+        part_len = window_len / effective_parts
+        for part in range(effective_parts):
+            part_start = window_start + part * part_len
+            part_end = window_start + (part + 1) * part_len
+            kind: BrollKind = (
+                "video"
+                if (window_index * effective_parts + part) % 2 == 0
+                else "image"
+            )
+            motion = _MOTIONS[
+                (window_index * effective_parts + part)
+                % len(_MOTIONS)
+            ]
+            slot = _best_slot_in_half(
+                transcript,
+                half_start=part_start,
+                half_end=part_end,
+                kind=kind,
+                motion=motion,
+                slot_duration_sec=mid_duration,
+                skip_initial_sec=skip_initial_sec,
+                pre_roll_sec=pre_roll_sec,
+                variable_pacing=variable_pacing,
+                min_slot_duration_sec=min_slot_duration_sec,
+                max_slot_duration_sec=max_slot_duration_sec,
+            )
+            if slot is None:
+                slot = _anchor_slot(
+                    transcript,
+                    half_start=part_start,
+                    half_end=part_end,
+                    kind=kind,
+                    motion=motion,
+                    slot_duration_sec=mid_duration,
+                    skip_initial_sec=skip_initial_sec,
+                    pre_roll_sec=pre_roll_sec,
+                    variable_pacing=variable_pacing,
+                    min_slot_duration_sec=min_slot_duration_sec,
+                    max_slot_duration_sec=max_slot_duration_sec,
+                )
+            if slot is None:
+                continue
+            if (
+                slot.end_sec - slot.start_sec
+                < min_slot_duration_sec - 1e-9
+            ):
+                new_start = max(
+                    part_start,
+                    min(
+                        slot.start_sec,
+                        part_end - min_slot_duration_sec,
+                    ),
+                )
+                new_end = min(
+                    part_end, new_start + min_slot_duration_sec
+                )
+                slot = slot.model_copy(
+                    update={
+                        "start_sec": round(float(new_start), 6),
+                        "end_sec": round(float(new_end), 6),
+                    }
+                )
+            if slot.end_sec <= slot.start_sec:
+                continue
+            slots.append(slot)
+        window_start = window_end
+        window_index += 1
+    return sorted(slots, key=lambda item: item.start_sec)
+
+
+def _sentence_at(
+    transcript: EditedTranscript,
+    at_sec: float,
+) -> EditedSentence | None:
+    for sentence in transcript.sentences:
+        if (
+            sentence.edited_start_sec <= at_sec
+            < sentence.edited_end_sec
+        ):
+            return sentence
+    return None
+
+
+def _full_cover_slots(
+    transcript: EditedTranscript,
+    *,
+    min_slot_duration_sec: float,
+    max_slot_duration_sec: float,
+) -> list[BrollSlotSuggestion]:
+    """Contiguous 100% coverage in min..max blocks (zero gaps)."""
+    duration = float(transcript.edited_duration_sec)
+    if duration <= 0:
+        return []
+    target = min(
+        max(
+            (min_slot_duration_sec + max_slot_duration_sec) / 2.0,
+            min_slot_duration_sec,
+        ),
+        max_slot_duration_sec,
+    )
+    boundaries = [0.0]
+    cursor = 0.0
+    sentence_starts = sorted(
+        float(sentence.edited_start_sec)
+        for sentence in transcript.sentences
+    )
+    while cursor < duration - 1e-9:
+        remaining = duration - cursor
+        if remaining <= max_slot_duration_sec:
+            end = duration
+        else:
+            end = cursor + target
+            snapped = [
+                point
+                for point in sentence_starts
+                if abs(point - end) <= 1.0
+                and point > cursor + min_slot_duration_sec * 0.5
+                and point < cursor + max_slot_duration_sec
+            ]
+            if snapped:
+                end = min(
+                    snapped,
+                    key=lambda point: abs(point - end),
+                )
+            if duration - end < 3.0:
+                end = duration
+            end = max(end, cursor + min_slot_duration_sec)
+            end = min(end, cursor + max_slot_duration_sec)
+            if duration - end < 3.0:
+                end = duration
+        boundaries.append(round(float(end), 6))
+        cursor = float(end)
+    slots: list[BrollSlotSuggestion] = []
+    for index in range(len(boundaries) - 1):
+        block_start = boundaries[index]
+        block_end = boundaries[index + 1]
+        if block_end <= block_start:
+            continue
+        kind: BrollKind = "video" if index % 2 == 0 else "image"
+        motion = _MOTIONS[index % len(_MOTIONS)]
+        midpoint = (block_start + block_end) / 2.0
+        sentence = _sentence_at(transcript, midpoint)
+        if sentence is not None:
+            anchor_word, anchor_sec, covered = _anchor_fields(
+                transcript, sentence, block_start, block_end
+            )
+            text = _sentence_text(sentence)
+            terms = _content_terms(text)
+            score, _terms2, signals = _score(sentence)
+        else:
+            anchor_word, anchor_sec, covered = "", midpoint, ""
+            text = _covered_text(transcript, block_start, block_end)
+            terms = _content_terms(text)
+            score, signals = 0.5, ["full_cover"]
+        slots.append(
+            _make_slot(
+                start=block_start,
+                end=block_end,
+                kind=kind,
+                motion=motion,
+                text=text,
+                terms=terms,
+                score=score,
+                signals=signals,
+                anchor_word=anchor_word,
+                anchor_word_sec=anchor_sec,
+                covered_text=covered,
+            )
+        )
+    return slots

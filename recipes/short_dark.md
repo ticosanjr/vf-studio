@@ -1,0 +1,30 @@
+# Short Dark — `/short-dark`
+
+Short faceless: nenhuma filmagem principal em tela — B-roll
+vertical cobre 100% do Short sobre a narração decupada.
+
+## Ativação
+
+Digite `/short-dark` ou peça *"corta um short dark faceless do
+vídeo ou do job DarkChannel"*.
+
+## Fluxo
+
+1. **Ganchos**: `shorts_suggest_hooks(max_hooks=5)` sobre o job
+   (aceita job DarkChannel com `hide_v1=True`).
+2. **B-roll (`vf-broll`)**: selecione mídias de 3–5 s para
+   cobrir 100% do Short (queries visuais de 2–4 palavras;
+   confira o `broll_candidates.html`).
+3. **Short (`vf-shorts`)**:
+   `shorts_create(layout="faceless_broll",
+   bottom_media_paths=[...])` — V1 sem clips, V2 1080×1920 em
+   `cover` trocando a cada 3–5 s, A1 preservada.
+4. **Áudio (`vf-audio`)**: música ducked contínua + SFX nas
+   trocas de B-roll.
+5. **Legendas (`vf-captions`)**: `mode="full"` centralizada,
+   zero piscar, reuso CTC propagado pelo Short.
+
+## Entrega
+
+Mostre o `short_XX.kdenlive` (V1 vazia de propósito), a contact
+sheet e o `SHORTS_UPLOAD.md`.

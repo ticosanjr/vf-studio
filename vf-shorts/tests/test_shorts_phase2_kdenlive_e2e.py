@@ -1202,3 +1202,91 @@ def test_create_short_reuses_scene_map_without_opencv(
     ]
     assert sliced_words
     assert all(w.timing_source == "ctc" for w in sliced_words)
+
+
+def _png_file(path: Path, color: tuple[int, int, int]) -> Path:
+    Image.new("RGB", (800, 600), color).save(path, format="PNG")
+    return path
+
+
+def test_faceless_broll_layout_and_requires_media(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    job_path = _job_multi_cut(tmp_path, video, cuts=2)
+    with pytest.raises(
+        ValueError, match="faceless_broll_requires_media"
+    ):
+        create_short_project(
+            output_dir=tmp_path / "shorts out",
+            start_sec=1.0,
+            end_sec=6.0,
+            job_state_path=job_path,
+            layout="faceless_broll",
+            track_face=False,
+            short_name="short_dark",
+        )
+    imgs = [
+        _png_file(tmp_path / f"b{i}.png", (220, 30, 30))
+        for i in range(2)
+    ]
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=1.0,
+        end_sec=6.0,
+        job_state_path=job_path,
+        layout="faceless_broll",
+        bottom_media_paths=[str(p) for p in imgs],
+        track_face=False,
+        short_name="short_dark",
+    )
+    payload = json.loads(
+        Path(result.base_timeline_path).read_text(
+            encoding="utf-8-sig"
+        )
+    )
+    tracks = {
+        track["name"]: track
+        for track in payload["tracks"]
+        if track["kind"] == "video"
+    }
+    assert tracks["V1"]["clips"] == []
+    assert len(tracks["V2"]["clips"]) >= 2
+    job = read_json_model(
+        Path(result.job_state_path), JobState
+    )
+    assert job.hide_v1 is True
+
+
+def test_split_screen_rotates_multiple_brolls(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    job_path = _job_multi_cut(tmp_path, video, cuts=2)
+    imgs = [
+        _png_file(tmp_path / f"s{i}.png", (200, 40, 40))
+        for i in range(3)
+    ]
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=0.0,
+        end_sec=8.0,
+        job_state_path=job_path,
+        layout="split_screen",
+        bottom_media_paths=[str(p) for p in imgs],
+        track_face=False,
+        short_name="short_split",
+    )
+    payload = json.loads(
+        Path(result.base_timeline_path).read_text(
+            encoding="utf-8-sig"
+        )
+    )
+    v2 = next(
+        track
+        for track in payload["tracks"]
+        if track["name"] == "V2"
+    )
+    asset_ids = {clip["asset_id"] for clip in v2["clips"]}
+    assert len(v2["clips"]) >= 2
+    assert len(asset_ids) >= 2

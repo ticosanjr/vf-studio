@@ -1223,6 +1223,44 @@ def _resolve_anchor_phrases(
     return resolved
 
 
+def _close_full_cover_gaps(
+    placements: list[BrollPlacement],
+    duration_sec: float,
+) -> list[BrollPlacement]:
+    """Close micro-gaps (< 0.5 s) for continuous full coverage."""
+    if not placements:
+        return placements
+    ordered = sorted(placements, key=lambda item: item.start_sec)
+    closed: list[BrollPlacement] = []
+    for index, placement in enumerate(ordered):
+        start = float(placement.start_sec)
+        end = float(placement.end_sec)
+        if index == 0 and 0.0 < start < 0.5:
+            start = 0.0
+        if index + 1 < len(ordered):
+            next_start = float(ordered[index + 1].start_sec)
+            if 0.0 <= next_start - end < 0.5:
+                end = next_start
+        if (
+            index == len(ordered) - 1
+            and duration_sec > 0
+            and 0.0 < duration_sec - end < 0.5
+        ):
+            end = float(duration_sec)
+        if end > start:
+            closed.append(
+                placement.model_copy(
+                    update={
+                        "start_sec": round(start, 6),
+                        "end_sec": round(end, 6),
+                    }
+                )
+            )
+        else:
+            closed.append(placement)
+    return closed
+
+
 def apply_broll_project(
     *,
     output_dir: Path,
@@ -1237,6 +1275,7 @@ def apply_broll_project(
     background_image_path: str = "",
     allow_duplicates: bool = False,
     avoid_screen_recording: bool = True,
+    full_cover: bool = False,
 ) -> BrollApplyResult:
     """Compile B-roll placements into a cumulative Kdenlive project."""
     configure_clean_cli()
@@ -1279,6 +1318,13 @@ def apply_broll_project(
     channel_profile = resolve_job_profile(job)
     if transcript is not None:
         parsed = _resolve_anchor_phrases(parsed, transcript)
+    if full_cover or job.hide_v1:
+        parsed = _close_full_cover_gaps(
+            parsed,
+            float(transcript.edited_duration_sec)
+            if transcript is not None
+            else 0.0,
+        )
     if overrides_path is not None:
         parsed = _apply_review_overrides(parsed, Path(overrides_path))
     parsed, _overlap_warnings = _resolve_v2_overlaps(parsed)

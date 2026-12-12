@@ -1321,3 +1321,45 @@ def test_smart_selector_blocked_windows() -> None:
         moment.start_sec >= 30.0 or moment.end_sec <= 0.0
         for moment in moments
     )
+
+
+def test_smart_allow_over_broll_from_profile(tmp_path: Path) -> None:
+    transcript = _transcript_from_texts(
+        _LONG_TEXTS,
+        duration_sec=240.0,
+    )
+    job_path = _pipeline_case(tmp_path, transcript, name="paula-job")
+    job = read_json_model(job_path, JobState)
+    job = job.model_copy(update={"channel_profile": "paula_full"})
+    write_json_atomic(job_path, job)
+    result = generate_captions_project(
+        output_dir=tmp_path / "paula-out",
+        job_state_path=job_path,
+        caption_mode="smart",
+    )
+    assert result.chunk_count > 0
+    assert result.selected_moments
+
+
+def test_smart_density_per_minute_caps_moments() -> None:
+    texts = [
+        f"frase numero {index} com palavras relevantes aqui"
+        for index in range(40)
+    ]
+    transcript = _transcript_from_texts(
+        texts, duration_sec=600.0, gap_sec=12.0, sentence_sec=4.0
+    )
+    sparse = select_smart_caption_ranges(
+        transcript,
+        max_moments=0,
+        captions_per_minute=2.5,
+    )
+    dense = select_smart_caption_ranges(
+        transcript,
+        max_moments=0,
+        captions_per_minute=4.0,
+        captions_window_sec=45.0,
+    )
+    assert 0 < len(sparse) <= 25
+    assert 0 < len(dense) <= 40
+    assert len(dense) >= len(sparse)

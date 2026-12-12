@@ -30,6 +30,7 @@ from vf_core.contracts import (
     write_json_atomic,
 )
 from vf_core.envelope import canonical_final_kdenlive_path
+from vf_core.ffmpeg import wrap_audio_to_black_mkv
 from vf_core.profiles import load_channel_profile
 from vf_core.progress import TaskProgress
 from vf_core.transcript import locate_phrase as _core_locate_phrase
@@ -638,6 +639,30 @@ def _load_or_detect_raw_clips(
     return clips
 
 
+_AUDIO_ONLY_EXTENSIONS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".opus"}
+
+
+def _is_pure_audio_input(path: Path) -> bool:
+    """True for audio-only containers (no video stream)."""
+    if path.suffix.casefold() in _AUDIO_ONLY_EXTENSIONS:
+        return True
+    try:
+        from vf_core.ffmpeg import probe_media as _core_probe
+
+        info = _core_probe(path)
+        return bool(info.has_audio and not info.has_video)
+    except Exception:  # noqa: BLE001 - probe is best-effort here
+        return False
+
+
+def _canvas_for_audio(source: Path, work: Path) -> Path:
+    """Black-video canvas for pure audio (cached by mtime)."""
+    canvas = work / f".{source.stem}_canvas.mkv"
+    if canvas.is_file() and canvas.stat().st_mtime >= source.stat().st_mtime:
+        return canvas
+    return wrap_audio_to_black_mkv(source, canvas)
+
+
 def _analyze_impl(
     video_path: str,
     work_dir: str,
@@ -672,6 +697,9 @@ def _analyze_impl(
             for term in profile.default_glossary:
                 if term and term not in glossary_terms:
                     glossary_terms.append(term)
+    audio_only_input = _is_pure_audio_input(video)
+    if audio_only_input:
+        video = _canvas_for_audio(video, work)
     resolved_prompt = initial_prompt.strip()
     hotwords_used = build_hotwords(glossary_terms, topic)
     prompt_sha256 = hashlib.sha256(
@@ -981,6 +1009,7 @@ def _analyze_impl(
             "editorial_counts": editorial_counts,
             "glossary": glossary_terms,
             "channel_profile": channel_profile,
+            "audio_only": audio_only_input,
         },
     )
 
@@ -1768,6 +1797,18 @@ def _resolve_recut_source(plan: CutPlan, work: Path) -> Path | None:
     return None
 
 
+def _bus_hide_v1(bus: dict[str, object], profile_name: str) -> bool:
+    """hide_v1 from audio-only input or the resolved profile."""
+    if bus.get("audio_only") is True:
+        return True
+    if profile_name:
+        try:
+            return bool(load_channel_profile(profile_name).hide_v1)
+        except Exception:  # noqa: BLE001 - unknown profile: no hide
+            return False
+    return False
+
+
 def _bridge_export_artifacts(
     work: Path,
     output: Path,
@@ -1878,6 +1919,7 @@ def _bridge_export_artifacts(
         source_transcript_path=bus["source_transcript_path"],
         audio_envelope_path=bus["audio_envelope_path"],
         channel_profile=effective_profile,
+        hide_v1=_bus_hide_v1(bus, effective_profile),
         glossary=bus["glossary"],
         cut_aligned_words_path=(
             str(aligned_words_path.resolve())
@@ -1946,6 +1988,8 @@ def _bridge_bus_artifacts(
         if isinstance(manifest, dict):
             if isinstance(manifest.get("channel_profile"), str):
                 bus["channel_profile"] = manifest["channel_profile"]
+            if manifest.get("audio_only") is True:
+                bus["audio_only"] = True
             raw_glossary = manifest.get("glossary")
             if isinstance(raw_glossary, list):
                 bus["glossary"] = [
