@@ -1056,6 +1056,7 @@ def _apply_clip_trims_ex(
             index = trim.trim_end_before_word_index
             if not 0 < index < len(clip.words):
                 raise PlannerError(
+                    "trim_index_out_of_range: "
                     f"clip {trim.clip_id} trim_end_before_word_index "
                     f"{index} is out of range"
                 )
@@ -1141,6 +1142,7 @@ def _apply_clip_trims_ex(
             index = trim.trim_start_at_word_index
             if index is None or not 0 < index < len(clip.words):
                 raise PlannerError(
+                    "trim_index_out_of_range: "
                     f"clip {trim.clip_id} trim_start_at_word_index "
                     f"{index} is out of range"
                 )

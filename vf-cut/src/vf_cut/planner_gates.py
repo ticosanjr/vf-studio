@@ -2516,6 +2516,23 @@ def _is_midphrase_preposition(
     return position < len(words) - 2
 
 
+def _positional_index(
+    words: Sequence[Word],
+    resolved: tuple[int, str],
+    *,
+    use_original: bool,
+    original: AtomicClip | None,
+) -> int | None:
+    """Positional index of a resolved trim index in its clip."""
+    value = int(resolved[0])
+    if not use_original:
+        return value
+    for position, word in enumerate(original.words):
+        if int(getattr(word, "index", position)) == value:
+            return position
+    return None
+
+
 def _validate_suggested_action(
     action: dict[str, object] | None,
     clips_by_id: dict[int, AtomicClip],
@@ -2543,6 +2560,10 @@ def _validate_suggested_action(
         )
     )
     if not has_trim:
+        if "clip_id" not in validated and not validated.get(
+            "drop_clip_ids"
+        ):
+            return None
         return validated
     raw_clip_id = validated.get("clip_id")
     clip_id = (
@@ -2589,8 +2610,23 @@ def _validate_suggested_action(
             validated.pop("trim_start_at_word_index", None)
             validated.pop("expected_start_word", None)
         else:
-            validated["trim_start_at_word_index"] = resolved[0]
-            validated["expected_start_word"] = resolved[1]
+            _pos = _positional_index(
+                clip.words,
+                resolved,
+                use_original=use_original,
+                original=original,
+            )
+            _limit = (
+                len(original.words)
+                if use_original and original is not None
+                else len(clip.words)
+            )
+            if _pos is None or not (0 < _pos < _limit):
+                validated.pop("trim_start_at_word_index", None)
+                validated.pop("expected_start_word", None)
+            else:
+                validated["trim_start_at_word_index"] = resolved[0]
+                validated["expected_start_word"] = resolved[1]
     if validated.get("trim_end_before_word_index") == 0 and not isinstance(
         validated.get("trim_end_before_word_index"), bool
     ):
@@ -2632,8 +2668,23 @@ def _validate_suggested_action(
             validated.pop("trim_end_before_word_index", None)
             validated.pop("expected_end_before_word", None)
         else:
-            validated["trim_end_before_word_index"] = resolved[0]
-            validated["expected_end_before_word"] = resolved[1]
+            _pos = _positional_index(
+                clip.words,
+                resolved,
+                use_original=use_original,
+                original=original,
+            )
+            _limit = (
+                len(original.words)
+                if use_original and original is not None
+                else len(clip.words)
+            )
+            if _pos is None or not (1 <= _pos < _limit):
+                validated.pop("trim_end_before_word_index", None)
+                validated.pop("expected_end_before_word", None)
+            else:
+                validated["trim_end_before_word_index"] = resolved[0]
+                validated["expected_end_before_word"] = resolved[1]
 
     raw_ranges = validated.get("excise_ranges")
     if isinstance(raw_ranges, list):
@@ -2725,6 +2776,8 @@ def _validate_suggested_action(
             validated.pop(key, None)
         if not validated:
             return None
+    if "clip_id" not in validated and not validated.get("drop_clip_ids"):
+        return None
     return validated
 
 
@@ -2826,6 +2879,7 @@ def _clip_gate(
     clips_by_id = {clip.clip_id: clip for clip in clips}
     unique: list[ResidualRepetition] = []
     seen: set[tuple[str, tuple[int, ...]]] = set()
+    suggested_drops: set[int] = set()
     for residual in residuals:
         validated_action = _validate_suggested_action(
             residual.suggested_action,
@@ -2836,6 +2890,48 @@ def _clip_gate(
             residual = residual.model_copy(
                 update={"suggested_action": validated_action}
             )
+        _action = validated_action or {}
+        _drops = {
+            int(item)
+            for item in (_action.get("drop_clip_ids") or [])
+            if isinstance(item, int) and not isinstance(item, bool)
+        }
+        _trim_clip = _action.get("clip_id")
+        if (
+            isinstance(_trim_clip, int)
+            and _trim_clip in suggested_drops
+        ):
+            # Coherent resolution: keep the residual, but its
+            # action becomes the already-suggested drop.
+            validated_action = {
+                "drop_clip_ids": [_trim_clip]
+            }
+            residual = residual.model_copy(
+                update={"suggested_action": validated_action}
+            )
+            _action = validated_action
+            _drops = {_trim_clip}
+        if _drops:
+            # Prefer the drop (earlier/smaller take): convert any
+            # trim already kept for a dropped clip into the drop.
+            converted: list[ResidualRepetition] = []
+            for item in unique:
+                _item_action = item.suggested_action or {}
+                _item_clip = _item_action.get("clip_id")
+                if (
+                    isinstance(_item_clip, int)
+                    and _item_clip in _drops
+                ):
+                    item = item.model_copy(
+                        update={
+                            "suggested_action": {
+                                "drop_clip_ids": [_item_clip]
+                            }
+                        }
+                    )
+                converted.append(item)
+            unique = converted
+            suggested_drops |= _drops
         key = (residual.kind, tuple(residual.sentence_ids))
         if key in seen:
             continue

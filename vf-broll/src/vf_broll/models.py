@@ -26,6 +26,7 @@ KenBurnsMotion = Literal[
 ]
 BrollKind = Literal["video", "image"]
 BrollProvider = Literal[
+    "approved",
     "pexels",
     "pixabay",
     "unsplash",
@@ -116,6 +117,7 @@ class BrollPlacement(BaseModel):
     anchor_word: str = ""
     anchor_word_sec: float | None = None
     covered_text: str = ""
+    query: str = ""
     alternatives: list[dict[str, Any]] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -138,3 +140,4 @@ class BrollApplyResult(BaseModel):
     placement_count: int = Field(default=0, ge=0)
     approved_count: int = Field(default=0, ge=0)
     warnings: list[str] = Field(default_factory=list)
+    duplicate_sources: list[str] = Field(default_factory=list)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -447,6 +448,47 @@ def _apply_last_word_ceiling(chunks: list[CaptionChunk]) -> None:
             chunk.end_sec = round(last.end_sec + 0.12, 6)
 
 
+_PUNCT_ONLY = {",", ".", ";", ":", "!", "?"}
+
+
+def _capitalize_first_token(text: str) -> str:
+    """Capitalize a lowercase first token, preserving brands.
+
+    Tokens with digits (``n8n``) or a camelCase second character
+    (``iPhone``) and all-caps acronyms are left untouched.
+    """
+    if not text or not text[0].islower():
+        return text
+    if len(text) > 1 and text[1].isupper():
+        return text
+    if any(character.isdigit() for character in text):
+        return text
+    return text[0].upper() + text[1:]
+
+
+def _hygiene_chunk(chunk: CaptionChunk) -> CaptionChunk:
+    """Collapse spaces, glue loose punctuation, capitalize start."""
+    texts: list[str] = []
+    for word in chunk.words:
+        cleaned = " ".join(word.text.split())
+        cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+        if not cleaned:
+            continue
+        if cleaned in _PUNCT_ONLY and texts:
+            texts[-1] = texts[-1] + cleaned
+        else:
+            texts.append(cleaned)
+    if not texts:
+        return chunk
+    texts[0] = _capitalize_first_token(texts[0])
+    kept_words = chunk.words[: len(texts)]
+    new_words = [
+        word.model_copy(update={"text": text})
+        for word, text in zip(kept_words, texts, strict=True)
+    ]
+    return chunk.model_copy(update={"words": new_words})
+
+
 def build_caption_chunks(
     transcript: EditedTranscript,
     ranges: Sequence[CaptionRange | dict[str, Any]] = (),
@@ -466,6 +508,7 @@ def build_caption_chunks(
     warnings_out: list[str] | None = None,
     tail_linger_note_out: list[str] | None = None,
     theme: BrandTheme | None = None,
+    smart_hygiene: bool = False,
 ) -> list[CaptionChunk]:
     """Filter transcript words by ranges and group them into caption chunks."""
     project_width = width or transcript.width
@@ -572,6 +615,8 @@ def build_caption_chunks(
         tail_linger_sec=effective_tail_linger_sec,
     )
     _apply_last_word_ceiling(chunks)
+    if smart_hygiene:
+        chunks = [_hygiene_chunk(chunk) for chunk in chunks]
     capped_by_max = (
         effective_tail_linger_sec < requested_tail_linger_sec
     )

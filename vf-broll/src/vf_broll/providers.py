@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
@@ -18,6 +19,10 @@ from uuid import uuid4
 
 import httpx
 from PIL import Image, UnidentifiedImageError
+from vf_core.approved_media import (
+    ApprovedSourceMode,
+    list_approved_media,
+)
 from vf_core.env import load_workspace_env
 from vf_core.ffmpeg import CoreMediaError, probe_media
 from vf_core.workspace import SearchCache, resolve_shared_cache_dir
@@ -30,6 +35,30 @@ USER_AGENT = (
 )
 MAX_VIDEO_BYTES = 40 * 1024 * 1024
 MAX_VIDEO_DURATION_SEC = 180.0
+_UNSAFE_CONTENT_TERMS = (
+    "shooting",
+    "gunman",
+    "murder",
+    "homicide",
+    "assassination",
+    "massacre",
+    "terrorist",
+    "dead body",
+    "corpse",
+    "gore",
+    "bloodshed",
+    "cctv crime",
+    "nsfw",
+    "porn",
+    "xxx",
+    "nude",
+    "naked",
+    "prostitution",
+    "red light district",
+    "strip club",
+    "execution",
+    "suicide",
+)
 ARCHIVE_MAX_VIDEO_BYTES = MAX_VIDEO_BYTES
 HTTP_TIMEOUT_SEC = 20.0
 MIN_LONG_SIDE = 640
@@ -1266,6 +1295,137 @@ def _provider_order(
 
 
 
+def _is_unsafe_content(candidate: BrollCandidate) -> bool:
+    """True when title/creator/URLs match unsafe-content terms."""
+    folded = unicodedata.normalize(
+        "NFKD",
+        " ".join(
+            str(field or "")
+            for field in (
+                candidate.title,
+                candidate.creator,
+                candidate.source_url,
+                candidate.download_url,
+            )
+        ).casefold(),
+    )
+    folded = "".join(
+        character
+        for character in folded
+        if not unicodedata.combining(character)
+    )
+    return any(
+        re.search(rf"\b{re.escape(term)}\b", folded)
+        for term in _UNSAFE_CONTENT_TERMS
+    )
+
+
+def _mark_used(
+    used_ids: set[str] | None,
+    used_lock: threading.Lock | None,
+    candidate_id: str,
+) -> None:
+    if used_ids is None:
+        return
+    if used_lock is not None:
+        with used_lock:
+            used_ids.add(candidate_id)
+    else:
+        used_ids.add(candidate_id)
+
+
+def _claim_used(
+    used_ids: set[str] | None,
+    used_lock: threading.Lock | None,
+    candidate_id: str,
+) -> bool:
+    """Atomically claim ``candidate_id``; True when newly claimed."""
+    if used_ids is None:
+        return True
+    if used_lock is not None:
+        with used_lock:
+            if candidate_id in used_ids:
+                return False
+            used_ids.add(candidate_id)
+            return True
+    if candidate_id in used_ids:
+        return False
+    used_ids.add(candidate_id)
+    return True
+
+
+def _approved_candidates(
+    query: str,
+    kind: SearchKind,
+    orientation: Orientation,
+    *,
+    approved_dir: str | Path | None,
+    search_from: Path,
+) -> list[BrollCandidate]:
+    """Ranked approved-folder candidates (provider="approved")."""
+    media_filter = kind if kind in {"video", "image"} else "all"
+    files = list_approved_media(
+        "broll",
+        explicit_dir=approved_dir,
+        search_from=search_from,
+        media_filter=media_filter,  # type: ignore[arg-type]
+    )
+    candidates: list[BrollCandidate] = []
+    for path in files:
+        suffix = path.suffix.lower()
+        is_video = suffix in VIDEO_EXTENSIONS
+        try:
+            if is_video:
+                probe = probe_media(path)
+                if not probe.has_video or probe.duration_sec <= 0:
+                    continue
+                if probe.duration_sec > MAX_VIDEO_DURATION_SEC:
+                    continue
+                width, height = probe.width, probe.height
+                duration = float(probe.duration_sec)
+                cand_kind: Literal["video", "image"] = "video"
+            else:
+                with Image.open(path) as image:
+                    image.load()
+                    width, height = image.size
+                duration = 0.0
+                cand_kind = "image"
+        except (CoreMediaError, OSError, UnidentifiedImageError):
+            continue
+        if max(width, height) < MIN_LONG_SIDE:
+            continue
+        if not _orientation_matches(width, height, orientation):
+            continue
+        suffix_hash = hashlib.sha1(
+            str(path.resolve()).encode("utf-8")
+        ).hexdigest()[:6]
+        scoring_text = f"{path.parent.name} {path.stem}"
+        candidates.append(
+            BrollCandidate(
+                candidate_id=_safe_stem(
+                    f"approved-{path.stem}-{suffix_hash}"
+                ),
+                kind=cand_kind,
+                provider="approved",
+                title=path.stem,
+                creator="Unknown",
+                license="local_curated",
+                source_url=str(path.resolve()),
+                download_url=str(path.resolve()),
+                local_path=str(path.resolve()),
+                width=int(width),
+                height=int(height),
+                duration_sec=duration,
+                query=query,
+                relevance_score=_relevance_score(query, scoring_text),
+            )
+        )
+    candidates.sort(
+        key=lambda item: (-item.relevance_score, item.local_path)
+    )
+    return candidates
+
+
 def _persist_catalog(
     output_dir: Path,
     candidates: Sequence[BrollCandidate],
@@ -1284,7 +1444,18 @@ def _persist_catalog(
     for candidate in candidates:
         if not candidate.local_path:
             continue
+        _existing = catalog.get(candidate.candidate_id)
+        _queries: list[str] = []
+        if isinstance(_existing, dict):
+            _prev = _existing.get("queries")
+            if isinstance(_prev, list):
+                _queries = [str(q) for q in _prev]
+            elif _existing.get("query"):
+                _queries = [str(_existing["query"])]
+        if candidate.query and candidate.query not in _queries:
+            _queries.append(candidate.query)
         catalog[candidate.candidate_id] = {
+            "queries": _queries,
             "candidate_id": candidate.candidate_id,
             "local_path": candidate.local_path,
             "kind": candidate.kind,
@@ -1336,6 +1507,10 @@ def search_broll(
     persist_catalog: bool = True,
     shared_cache_dir: str | Path | None = None,
     rate_limit_state: _RateLimitBreaker | None = None,
+    source_mode: ApprovedSourceMode = "auto",
+    approved_dir: str | Path | None = None,
+    _used_ids: set[str] | None = None,
+    _used_lock: threading.Lock | None = None,
 ) -> tuple[list[BrollCandidate], list[str]]:
     """Cascade free providers, download valid media and return warnings."""
     load_workspace_env()
@@ -1354,6 +1529,33 @@ def search_broll(
     output = Path(output_dir)
     results: list[BrollCandidate] = []
     warnings: list[str] = []
+    if source_mode != "online_only":
+        for _cand in _approved_candidates(
+            query,
+            kind,
+            orientation,
+            approved_dir=approved_dir,
+            search_from=output,
+        ):
+            if len(results) >= limit:
+                break
+            if not _claim_used(
+                _used_ids,
+                _used_lock,
+                f"{_cand.candidate_id}|{_cand.local_path}",
+            ):
+                continue
+            results.append(_cand)
+    if source_mode == "approved_only":
+        if not results:
+            warnings.append("approved_broll_dir_empty")
+        if persist_catalog and results:
+            _persist_catalog(output, results)
+        return results[:limit], warnings
+    if len(results) >= limit:
+        if persist_catalog:
+            _persist_catalog(output, results[:limit])
+        return results[:limit], warnings
     cache = (
         SearchCache(
             resolve_shared_cache_dir(output, shared_cache_dir),
@@ -1371,6 +1573,7 @@ def search_broll(
             f"ai={allow_ai_generated}",
             f"min={min_long_side}",
             f"limit={limit}",
+            f"mode={source_mode}",
             query,
         ]
     )
@@ -1551,6 +1754,20 @@ def search_broll(
             for candidate in candidates:
                 if len(results) >= limit:
                     break
+                if provider != "local" and _is_unsafe_content(candidate):
+                    warnings.append(
+                        f"{provider}: unsafe_content_dropped "
+                        f"{candidate.candidate_id}"
+                    )
+                    continue
+                _claim_key = (
+                    f"{candidate.candidate_id}|"
+                    f"{candidate.download_url or candidate.local_path}"
+                )
+                if not _claim_used(
+                    _used_ids, _used_lock, _claim_key
+                ):
+                    continue
                 try:
                     validated = _validated_candidate(
                         candidate,
@@ -1573,6 +1790,12 @@ def search_broll(
                     )
                     continue
                 results.append(validated)
+                _mark_used(
+                    _used_ids,
+                    _used_lock,
+                    f"{validated.candidate_id}|"
+                    f"{validated.download_url or validated.local_path}",
+                )
                 if (
                     validated.provider == "unsplash"
                     and validated.download_location
@@ -1636,6 +1859,8 @@ def search_broll_batch(
     use_cache: bool = True,
     client: httpx.Client | None = None,
     shared_cache_dir: str | Path | None = None,
+    source_mode: ApprovedSourceMode = "auto",
+    approved_dir: str | Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Run N searches sharing one HTTP client and one catalog write.
 
@@ -1701,12 +1926,18 @@ def search_broll_batch(
                 persist_catalog=False,
                 shared_cache_dir=shared_cache_dir,
                 rate_limit_state=breaker,
+                source_mode=source_mode,
+                approved_dir=approved_dir,
+                _used_ids=used_ids,
+                _used_lock=used_lock,
             )
         except ValueError as exc:
             return [], [str(exc)]
 
     results_by_key: dict[tuple[str, str, str, int], tuple[list[BrollCandidate], list[str]]] = {}
     breaker = _RateLimitBreaker()
+    used_ids: set[str] = set()
+    used_lock = threading.Lock()
     client_ctx = (
         nullcontext(client)
         if client is not None
@@ -1746,4 +1977,24 @@ def search_broll_batch(
             }
         )
         all_warnings.extend(warnings)
-    return results_by_query, _cap_batch_warnings(all_warnings)
+    capped = _cap_batch_warnings(all_warnings)
+    if len(set(all_warnings)) > 25:
+        log_path = output / "cache" / "broll_warnings.json"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = log_path.with_name(
+            f".{log_path.name}.{uuid4().hex}.tmp"
+        )
+        try:
+            temporary.write_text(
+                json.dumps(
+                    list(dict.fromkeys(all_warnings)),
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            temporary.replace(log_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return results_by_query, capped

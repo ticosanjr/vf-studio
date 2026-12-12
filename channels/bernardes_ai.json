@@ -12,5 +12,6 @@
   "speaker_x_hint": null,
   "local_music_dir": "",
   "local_sfx_dir": "",
+  "local_broll_dir": "",
   "default_glossary": []
 }

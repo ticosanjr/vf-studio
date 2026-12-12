@@ -200,7 +200,13 @@ def _directed_samples(
     fps: float,
     max_frames: int,
 ) -> list[tuple[int, str]]:
-    """Sample frames at real broll/motion/camera_fx asset windows."""
+    """Sample frames at real broll/motion/camera_fx asset windows.
+
+    Motion assets are guaranteed: every approved motion item is
+    sampled once at ``start + min(1.8, max(0.3, span * 0.45))``
+    (middle of its static readable state) before any other
+    samples are distributed, up to a 24-frame cap.
+    """
     try:
         job_path = Path(job_state_path).expanduser().resolve()
         if not job_state_path or not job_path.is_file():
@@ -212,16 +218,32 @@ def _directed_samples(
     except (OSError, ValueError, json.JSONDecodeError):
         return []
     total_sec = total_frames / fps if fps > 0 and total_frames > 0 else 0.0
-    raw_samples: list[tuple[float, str]] = []
 
-    def add_window(start: float, end: float, label: str) -> None:
+    def _to_frame(ts: float) -> int:
+        clamped = max(0.0, ts)
+        if total_sec > 0:
+            clamped = min(clamped, total_sec)
+        frame = int(round(clamped * fps)) if fps > 0 else 0
+        if total_frames > 0:
+            frame = max(0, min(frame, total_frames - 1))
+        return frame
+
+    motion_by_frame: dict[int, str] = {}
+    other_by_frame: dict[int, str] = {}
+
+    def add_window(
+        target: dict[int, str], start: float, end: float, label: str
+    ) -> None:
         if end <= start:
             return
         span = end - start
         inset = min(0.3, span * 0.1)
-        raw_samples.append((start + inset, f"{label} in"))
-        raw_samples.append(((start + end) / 2.0, f"{label} mid"))
-        raw_samples.append((max(start, end - inset), f"{label} out"))
+        for ts in (
+            start + inset,
+            (start + end) / 2.0,
+            max(start, end - inset),
+        ):
+            target.setdefault(_to_frame(ts), label)
 
     for stage, raw_path in raw_manifests.items():
         if not isinstance(raw_path, str) or not raw_path:
@@ -258,8 +280,20 @@ def _directed_samples(
                     end = float(asset.get("end_sec", 0.0))
                 except (TypeError, ValueError):
                     continue
+                if end <= start:
+                    continue
                 asset_id = str(asset.get("asset_id") or "asset")
-                add_window(start, end, f"{stage}:{asset_id}")
+                if stage == "motion":
+                    span = end - start
+                    ts = start + min(1.8, max(0.3, span * 0.45))
+                    ts = min(ts, end)
+                    motion_by_frame.setdefault(
+                        _to_frame(ts), f"{asset_id} @{ts:.1f}s"
+                    )
+                else:
+                    add_window(
+                        other_by_frame, start, end, f"{stage}:{asset_id}"
+                    )
         meta = payload.get("meta")
         camera_fx = meta.get("v1_camera_fx") if isinstance(meta, dict) else None
         if isinstance(camera_fx, list):
@@ -272,32 +306,52 @@ def _directed_samples(
                 except (TypeError, ValueError):
                     continue
                 effect = str(item.get("effect") or "camera_fx")
-                add_window(start, end, f"camera_fx:{effect}")
-    if not raw_samples:
+                add_window(
+                    other_by_frame, start, end, f"camera_fx:{effect}"
+                )
+    motion_ordered = sorted(motion_by_frame.items())
+    other_ordered = sorted(other_by_frame.items())
+    if not motion_ordered and not other_ordered:
         return []
-    by_frame: dict[int, str] = {}
-    for ts, label in raw_samples:
-        ts = max(0.0, ts)
-        if total_sec > 0:
-            ts = min(ts, total_sec)
-        frame = int(round(ts * fps)) if fps > 0 else 0
-        if total_frames > 0:
-            frame = max(0, min(frame, total_frames - 1))
-        by_frame.setdefault(frame, label)
-    ordered = sorted(by_frame.items())
     cap = max(0, int(max_frames))
-    if cap > 0 and len(ordered) > cap:
-        if cap == 1:
-            ordered = [ordered[len(ordered) // 2]]
+    effective_cap = max(cap, min(24, len(motion_ordered)))
+    if motion_ordered and len(motion_ordered) + len(other_ordered) <= 24:
+        effective_cap = max(effective_cap, min(24, len(motion_ordered) + len(other_ordered)))
+    if effective_cap <= 0:
+        return motion_ordered
+    if len(motion_ordered) >= effective_cap:
+        picked = motion_ordered
+        if len(picked) > effective_cap:
+            if effective_cap == 1:
+                picked = [picked[len(picked) // 2]]
+            else:
+                idxs = {
+                    int(round(i * (len(picked) - 1) / (effective_cap - 1)))
+                    for i in range(effective_cap)
+                }
+                picked = [
+                    picked[i] for i in range(len(picked)) if i in idxs
+                ]
+        return sorted(picked)
+    remaining = effective_cap - len(motion_ordered)
+    chosen_other: list[tuple[int, str]] = []
+    if remaining > 0 and other_ordered:
+        if len(other_ordered) <= remaining:
+            chosen_other = other_ordered
+        elif remaining == 1:
+            chosen_other = [other_ordered[len(other_ordered) // 2]]
         else:
-            picked = {
-                int(round(i * (len(ordered) - 1) / (cap - 1)))
-                for i in range(cap)
+            idxs = {
+                int(round(i * (len(other_ordered) - 1) / (remaining - 1)))
+                for i in range(remaining)
             }
-            ordered = [
-                ordered[i] for i in range(len(ordered)) if i in picked
+            chosen_other = [
+                other_ordered[i]
+                for i in range(len(other_ordered))
+                if i in idxs
             ]
-    return ordered
+    return sorted(motion_ordered + chosen_other)
+
 
 
 def generate_qa_contact_sheet(

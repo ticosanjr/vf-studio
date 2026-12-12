@@ -699,18 +699,32 @@ def _load_cut_aligned_words(
             if not isinstance(item, dict):
                 continue
             text = item.get("text")
-            start = item.get("start_sample")
-            end = item.get("end_sample")
             if not isinstance(text, str) or not text.strip():
                 continue
-            if isinstance(start, bool) or isinstance(end, bool):
-                continue
-            if not isinstance(start, (int, float)) or not isinstance(
-                end, (int, float)
+            start = item.get("start_sample")
+            end = item.get("end_sample")
+            if (
+                isinstance(start, (int, float))
+                and not isinstance(start, bool)
+                and isinstance(end, (int, float))
+                and not isinstance(end, bool)
             ):
-                continue
-            start_sec = float(start) / CUT_SAMPLE_RATE
-            end_sec = float(end) / CUT_SAMPLE_RATE
+                start_sec = float(start) / CUT_SAMPLE_RATE
+                end_sec = float(end) / CUT_SAMPLE_RATE
+            else:
+                # Short-relative format written by vf-shorts:
+                # edited_start_sec/edited_end_sec in seconds.
+                es = item.get("edited_start_sec")
+                ee = item.get("edited_end_sec")
+                if (
+                    isinstance(es, bool)
+                    or isinstance(ee, bool)
+                    or not isinstance(es, (int, float))
+                    or not isinstance(ee, (int, float))
+                ):
+                    continue
+                start_sec = float(es)
+                end_sec = float(ee)
             if end_sec <= start_sec or start_sec < 0:
                 continue
             pool.append((_cut_word_key(text), start_sec, end_sec))

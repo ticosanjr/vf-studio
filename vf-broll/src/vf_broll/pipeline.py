@@ -589,6 +589,8 @@ def _asset_from_placement(
         "motion": placement.motion,
         "video_fade_in_frames": fade_in_frames,
         "video_fade_out_frames": fade_out_frames,
+        "query": placement.query,
+        "provider": placement.provider,
     }
     bg_entry: AssetEntry | None = None
     if placement.kind == "image":
@@ -907,6 +909,8 @@ def _resolve_candidate(
             ),
             "source_url": _pick("source_url", placement.source_url),
             "provider": _pick("provider", placement.provider),
+            "query": placement.query
+            or str(entry.get("query") or ""),
             "title": placement.title
             or str(entry.get("title") or ""),
         }
@@ -1101,6 +1105,9 @@ def cleanup_unused_broll_pool(output_dir: Path) -> dict[str, Any]:
         "pool_dir": str(pool_dir.resolve()),
         "removed": removed,
         "removed_count": len(removed),
+        "retention_reason": (
+            "pool_originals_removed_processed_assets_kept"
+        ),
     }
 
 
@@ -1170,6 +1177,7 @@ def apply_broll_project(
     overrides_path: Path | None = None,
     default_fit_mode: str = "auto",
     background_image_path: str = "",
+    allow_duplicates: bool = False,
 ) -> BrollApplyResult:
     """Compile B-roll placements into a cumulative Kdenlive project."""
     configure_clean_cli()
@@ -1243,6 +1251,7 @@ def apply_broll_project(
     review_items: list[ReviewItem] = []
     warnings: list[str] = list(_overlap_warnings)
     _seen_sources: set[str] = set()
+    duplicate_sources: list[str] = []
     for _placement, _local in resolved:
         for _key in {
             f"candidate:{_placement.candidate_id}"
@@ -1255,9 +1264,13 @@ def apply_broll_project(
             if not _key or _key == "candidate:" or _key == "url:":
                 continue
             if _key in _seen_sources:
-                warnings.append(
-                    f"broll_duplicate_source: {_key.split(':', 1)[1]}"
-                )
+                _dup = _key.split(":", 1)[1]
+                if _dup not in duplicate_sources:
+                    duplicate_sources.append(_dup)
+                if not allow_duplicates:
+                    warnings.append(
+                        f"broll_duplicate_source: {_dup}"
+                    )
             else:
                 _seen_sources.add(_key)
     used_ids: set[str] = set()
@@ -1447,6 +1460,7 @@ def apply_broll_project(
         placement_count=len(assets),
         approved_count=sum(1 for asset in assets if asset.approved),
         warnings=warnings,
+        duplicate_sources=duplicate_sources,
     )
 
 

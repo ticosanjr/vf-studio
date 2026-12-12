@@ -819,7 +819,22 @@ def _envelope_guides(
             continue
         pos = _frame_at(float(entry.start_sec), profile)
         if stage == "broll":
-            typed.append((pos, 1, f"B-roll {entry.asset_id}"))
+            meta = entry.meta or {}
+            provider = str(
+                meta.get("provider") or entry.provider or "local"
+            )
+            query = str(
+                meta.get("query")
+                or meta.get("search_query")
+                or meta.get("anchor_word")
+                or ""
+            ).strip()
+            comment = (
+                f'B-roll [{provider}] "{query}"'
+                if query
+                else f"B-roll [{provider}]"
+            )
+            typed.append((pos, 1, comment[:60]))
         elif stage == "motion":
             typed.append((pos, 2, f"Motion {entry.asset_id}"))
     for raw in camera_fx_items:

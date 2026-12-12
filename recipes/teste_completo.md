@@ -42,7 +42,9 @@ ASR** e pare após a 1ª passada com glossário) → `cut_transcript`
 paginado: repita com `offset=next_offset` até
 `read_progress.complete == true` → `cut_plan` (resolver gates +
 `verify_audio=True` até `verify_passed == true` e
-`export_blocked == false`; semântica unificada:
+`export_blocked == false`; com `align_scope="all_kept"` no
+plano final, alinhando todos os clipes mantidos e populando o
+`aligned_words.json` completo para `vf-captions` e `vf-shorts`; semântica unificada:
 `update_mode="replace"` para a lista completa e
 `update_mode="merge"` apenas com `add_*` (`add_trim_clips=[...]`,
 `add_discard_clip_ids=[...]`) / `verify_audio=True` — merge sem
@@ -63,7 +65,10 @@ palavra-chave — nunca antes do início da sentença — e sai depois
 dela, com `covered_text` na janela; `variable_pacing=True` dá
 durações de 2.5–5.5 s pelo arco da frase)
 → `broll_search_batch` em lote (1 cliente/catálogo, até 2 por slot;
-`shared_cache_dir` compartilhado opcional) e `broll_search` buscando
+`shared_cache_dir` compartilhado — default persistente entre
+vídeos) e `source_mode="auto"` (todos os aprovados de
+`~/.vf-studio/approved/broll` primeiro, completando online só o
+necessário; ver `docs/MIDIA_APROVADA.md`) e `broll_search` buscando
 em cascata pelo menos o suficiente para aplicar
 **pelo menos 1 vídeo e 1 imagem para cada 45 segundos** do vídeo editado
 (variedade de `zoom_in`,
@@ -75,7 +80,8 @@ não preenche 16:9 usa `fit_mode="blur_bg"` no item — ou
 `job_state_path` atualizado e `generate_review_html=True`, enviando cada
 item por `candidate_id` puro (só `candidate_id` + `start_sec` +
 `end_sec` são obrigatórios; título, licença e créditos são herdados
-do `broll_catalog.json` da busca) e com
+do `broll_catalog.json` da busca; os guias Kdenlive preservam
+`query`/`provider` de cada item) e com
 `fade_in_sec`/`fade_out_sec` **dentro de cada item**, nunca como
 argumentos do apply. Limites duros da busca: vídeo `<= 40 MB` e
 `<= 180 s` (pré-corte `.mkv` na aplicação); downloads novos ficam
@@ -130,7 +136,11 @@ Isto atualiza **1 único arquivo `.kdenlive` final**
 `stages/<stem>_motion.kdenlive`) contendo tudo junto no mesmo projeto,
 com o retorno persistido em `motion_apply_result.json` (`status`/
 `items_status` incrementais, warnings, contagens e caminhos — mesmo
-se a sessão cair no meio — e `has_alpha == true` nos `.webm`):
+se a sessão cair no meio — e `has_alpha == true` obrigatório em
+todo `.webm` (alfa real VP9a verificado fail-closed:
+`motion_webm_missing_alpha` reprova; **proibido**
+`allow_broll_overlap=true` como contorno — sobreposição se corrige
+cortando, movendo ou descartando, nunca autorizando manualmente):
 decupagem (`V1`/`A1`), B-rolls vídeo+imagem (`V2`), motion (`V3`/`V4`),
 áudio nivelado/ducked/SFX (`A1`/`A2`/`A3`) e legendas smart alinhadas
 (`.ass`). Confira o `review_motion.html` e `0` `.mp4` gerados.
@@ -141,8 +151,11 @@ decupagem (`V1`/`A1`), B-rolls vídeo+imagem (`V2`), motion (`V3`/`V4`),
 `audio_health` → `audio_suggest_cues(max_sfx=4)` (lê os manifestos
 `broll` + `motion` do job; SFX **básicos** — `whoosh`, `click`,
 `pop`, `hit` — só em mudanças reais na tela, com `gain_db` sutil
-de `-20` a `-14 dB`; com manifestos visuais, zero cue em midpoint) → `audio_search` buscando `1` trilha
+de `-20` a `-14 dB`; com manifestos visuais, zero cue em midpoint) → `audio_search` com `source_mode="auto"` buscando `1` trilha
 `kind="music"` com `allow_vocals=False` e `allow_attribution=True`
+(aprovados exclusivos se `~/.vf-studio/approved/{sfx,music}` tiver
+arquivos — zero HTTP; senão online, com trim de pico para `whoosh`
+de 3,5–12 s)
 (música/SFX CC-BY entram com crédito; `shared_cache_dir` opcional) e `min_duration_sec=60`
 (sem voz; playlist `music_tracks` com 2 trilhas + `crossfade_sec`
 se disponíveis) e `>= 3` efeitos
@@ -252,7 +265,9 @@ uv run --project <raiz>/vf-core vf-core clean-cache teste_completo_out
 ```
 
 Confira `ok == true` e `attributions_complete == true` no relatório
-(o `--summary` imprime só o resumo: contagens, atribuições e áudio)
+(o `--summary` imprime só o resumo: contagens, atribuições e áudio),
+mais `editorial_checks.motion_alpha_ok == true` e
+`editorial_checks.v3_v4_graphic_overlaps == []`
 de validação, a geração de
 `final_validation_report.json` e **`CREDITS.md`** (tabela de
 atribuições pronta para a descrição), além das imagens da contact

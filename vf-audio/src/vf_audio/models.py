@@ -28,6 +28,7 @@ SfxCategory = Literal[
     "ambience",
 ]
 AudioProvider = Literal[
+    "approved",
     "local",
     "freesound",
     "jamendo",

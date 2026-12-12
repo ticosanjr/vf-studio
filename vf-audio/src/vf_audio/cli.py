@@ -82,6 +82,12 @@ def main(argv: list[str] | None = None) -> int:
         help="teto de duração-fonte de SFX (default 3.5 s)",
     )
     search_parser.add_argument("--shared-cache-dir", default="")
+    search_parser.add_argument(
+        "--source-mode",
+        choices=("auto", "approved_only", "online_only"),
+        default="auto",
+    )
+    search_parser.add_argument("--approved-dir", default="")
     search_parser.add_argument("--local-audio-dir", default="")
     search_parser.add_argument(
         "--prefer-local",
@@ -207,6 +213,8 @@ def main(argv: list[str] | None = None) -> int:
                 min_duration_sec=args.min_duration_sec,
                 max_duration_sec=args.max_duration_sec,
                 shared_cache_dir=args.shared_cache_dir,
+                source_mode=args.source_mode,
+                approved_dir=args.approved_dir,
             )
         )
     if args.command == "apply":

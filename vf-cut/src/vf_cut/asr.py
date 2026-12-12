@@ -1967,6 +1967,42 @@ _COMMON_VERBS_FOLDED = frozenset(
 
 
 
+_GLOSSARY_COMMON_FOLDED = frozenset(
+    {
+        "deles",
+        "delas",
+        "vao",
+        "pra",
+        "pro",
+        "quem",
+        "entao",
+        "agora",
+        "isso",
+        "aqui",
+        "ali",
+        "como",
+        "onde",
+        "quando",
+        "porque",
+        "tambem",
+        "muito",
+        "tudo",
+        "nada",
+        "gente",
+        "coisa",
+        "coisas",
+        "fazer",
+        "pode",
+        "tem",
+        "ser",
+        "esta",
+        "estao",
+        "tipo",
+        "cara",
+        "olha",
+        "vamos",
+    }
+)
 _GLOSSARY_BLOCKED_FOLDED = frozenset(
     {
         "nao",
@@ -2103,6 +2139,7 @@ def extract_post_transcript_glossary_candidates(
         surface = " ".join(match.group() for match in trimmed)
         if set(_normalize_tokens(surface)) & (
             _GLOSSARY_BLOCKED_FOLDED
+            | _GLOSSARY_COMMON_FOLDED
             | {
                 "entao",
                 "agora",
@@ -2153,6 +2190,7 @@ def extract_post_transcript_glossary_candidates(
                 token in _STOPWORDS
                 or token in _COMMON_VERBS_FOLDED
                 or token in _GLOSSARY_BLOCKED_FOLDED
+                or token in _GLOSSARY_COMMON_FOLDED
                 or token
                 in {"entao", "agora", "depois", "quando", "porque", "mais"}
                 or token.isdigit()

@@ -411,7 +411,7 @@ def ensure_analysis_assets(
 
     media_info = probe_media(source)
     _write_json_atomic(media_path, media_info.model_dump(mode="json"))
-    raw_wav = work / ".analysis_16k.raw.wav"
+    raw_wav = work / f".analysis_16k.{uuid4().hex}.raw.wav"
     try:
         extract_analysis_wav(
             source,

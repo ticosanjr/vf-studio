@@ -564,4 +564,9 @@ def clean_project_cache(
         "kept_count": kept,
         "freed_bytes": int(freed_bytes),
         "remaining_bytes": int(remaining_bytes),
+        "retention_reason": "retained_referenced_or_processed_assets",
+        "pool_vs_assets_note": (
+            "originais nao referenciados no pool sao removidos; "
+            "copias processadas em assets/ sao mantidas"
+        ),
     }

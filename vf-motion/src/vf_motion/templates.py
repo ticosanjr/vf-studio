@@ -18,7 +18,7 @@ _BASE_CSS = """
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body {
   width: 100%; height: 100%;
-  background: transparent;
+  background: transparent !important;
   overflow: hidden;
   font-family: Arial, Helvetica, sans-serif;
   color: #ffffff;
@@ -57,6 +57,9 @@ html, body {
   align-items: center; justify-content: center; text-align: center; }
 .kinetic-title { font-size: 96px; font-weight: 900; line-height: 1.05;
   text-shadow: 0 6px 30px rgba(0,0,0,0.55); }
+.kinetic.top { justify-content: flex-start; padding-top: 110px; }
+.kinetic.bottom { justify-content: flex-end; padding-bottom: 110px; }
+.quote-mark { display: block; line-height: 0.8; margin-bottom: 12px; }
 .kinetic-sub { font-size: 36px; margin-top: 18px; opacity: 0.9;
   text-shadow: 0 4px 18px rgba(0,0,0,0.55); }
 .callout { position: absolute; max-width: 640px; }
@@ -333,11 +336,19 @@ def _lower_third(
 
 def _news_card(params: dict[str, Any], theme: BrandTheme | None = None) -> tuple[str, str]:
     accent = _accent_for(params, theme)
+    source_text = str(params.get("source", "") or "")
     body = (
         '<div class="card news-card" id="news">'
-        '<span class="news-source" style="background:' + accent + '">'
-        + _esc(params.get("source", ""))
-        + '</span><div class="news-headline">'
+        + (
+            '<span class="news-source" style="background:'
+            + accent
+            + '">'
+            + _esc(source_text)
+            + "</span>"
+            if source_text.strip()
+            else ""
+        )
+        + '<div class="news-headline">'
         + _esc(params.get("headline", ""))
         + ' <span style="color:' + accent + '">'
         + _esc(params.get("highlight", ""))
@@ -356,8 +367,13 @@ def _news_card(params: dict[str, Any], theme: BrandTheme | None = None) -> tuple
 
 def _kinetic_title(params: dict[str, Any], theme: BrandTheme | None = None) -> tuple[str, str]:
     accent = _accent_for(params, theme)
+    position = str(params.get("position") or "")
+    if position not in {"top", "bottom"}:
+        position = ""
     body = (
-        '<div class="kinetic" id="kinetic">'
+        '<div class="kinetic'
+        + (f" {position}" if position else "")
+        + '" id="kinetic">'
         '<div class="kinetic-title" style="color:' + accent + '">'
         + _esc(params.get("title", ""))
         + '</div><div class="kinetic-sub">'
@@ -380,11 +396,19 @@ def _callout_box(params: dict[str, Any], theme: BrandTheme | None = None) -> tup
     position = str(params.get("position") or "top_right")
     if position not in {"top_right", "top_left", "bottom_center"}:
         position = "top_right"
+    badge_text = str(params.get("badge", "") or "")
     body = (
         '<div class="card callout ' + position + '" id="callout">'
-        '<span class="callout-badge" style="background:' + accent + '">'
-        + _esc(params.get("badge", ""))
-        + '</span><div class="callout-text">'
+        + (
+            '<span class="callout-badge" style="background:'
+            + accent
+            + '">'
+            + _esc(badge_text)
+            + "</span>"
+            if badge_text.strip()
+            else ""
+        )
+        + '<div class="callout-text">'
         + _esc(params.get("text", ""))
         + "</div></div>"
     )
@@ -635,17 +659,51 @@ def _quote_card(
     params: dict[str, Any], theme: BrandTheme | None = None
 ) -> tuple[str, str]:
     accent = _accent_for(params, theme)
-    body = (
-        '<div class="quote-wrap" id="quoteCard">'
-        '<div class="quote-text">&ldquo;'
-        + _esc(params.get("quote", ""))
-        + "&rdquo;</div>"
-        '<div class="quote-author" style="color:' + accent + '">'
-        + _esc(params.get("author", ""))
-        + '</div><div class="quote-role">'
-        + _esc(params.get("role", ""))
-        + "</div></div>"
+    quote_raw = str(params.get("quote", "") or "")
+    if len(quote_raw) > 220:
+        cut = quote_raw[:220]
+        boundary = cut.rfind(" ")
+        quote_text = (cut[:boundary] if boundary > 0 else cut) + "\u2026"
+    else:
+        quote_text = quote_raw
+    if len(quote_text) <= 90:
+        quote_px = 44
+    elif len(quote_text) <= 150:
+        quote_px = 38
+    else:
+        quote_px = 34
+    parts = ['<div class="quote-wrap" id="quoteCard">']
+    kicker = str(params.get("kicker") or params.get("source") or "")
+    if kicker.strip():
+        parts.append(
+            '<div class="kicker">' + _esc(kicker) + "</div>"
+        )
+    parts.append(
+        '<div class="quote-mark" style="color:'
+        + accent
+        + '">&ldquo;</div>'
     )
+    parts.append(
+        f'<div class="quote-text" style="font-size:{quote_px}px">'
+        + _esc(quote_text)
+        + "</div>"
+    )
+    author = str(params.get("author") or "")
+    if author.strip():
+        parts.append(
+            '<div class="quote-author" style="color:'
+            + accent
+            + '">'
+            + _esc(author)
+            + "</div>"
+        )
+    role = str(params.get("role") or "")
+    if role.strip():
+        parts.append(
+            '<div class="quote-role">' + _esc(role) + "</div>"
+        )
+    parts.append("</div>")
+    body = "".join(parts)
     script = (
         "window.__vfSetTime = function(t) {"
         + "var p = __vfEaseOut(t / 0.45);"
@@ -655,6 +713,7 @@ def _quote_card(
         + "};"
     )
     return body, script
+
 
 
 def _bullet_checklist(

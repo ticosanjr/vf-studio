@@ -21,13 +21,18 @@ pasta raiz"*.
    `update_mode="replace"` para lista completa, `update_mode="merge"`
    apenas com `add_*` / `verify_audio=True`;
    `confirm_verify_clip_ids`/`confirm_keep_clip_ids` também são
-   aceitos em merge, unidos aos `add_*`) →
+   aceitos em merge, unidos aos `add_*`) com `align_scope="all_kept"`
+    no plano final (popula o `aligned_words.json` completo para
+    `vf-captions`/`vf-shorts`) →
    export `targets=["kdenlive"]` (grava `stages/<stem>_cut.kdenlive` +
    `<stem>_final.kdenlive`). Guarde o `job_state_path`.
 2. **B-roll (`vf-broll`)**: `broll_health` →
    `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.15, variable_pacing=True)`
    (alinhado à `anchor_word`, nunca antes da sentença) +
-   `broll_search_batch` em lote (`shared_cache_dir` opcional) →
+   `broll_search_batch` em lote (`shared_cache_dir` persistente +
+    `source_mode="auto"`: aprovados de `~/.vf-studio/approved/broll`
+    primeiro, completa online só o necessário; guias preservam
+    `query`/`provider`) →
    busque/aplique pelo menos 1 vídeo e 1 imagem para cada 45 segundos
    (variedade `zoom_in`/`zoom_out`/`pan_left`/`pan_right`/`tilt_up`/
    `diagonal_kb`/`slide_in_right`, cover-crop
@@ -51,14 +56,19 @@ pasta raiz"*.
    `project_name` (default `<stem>_final.kdenlive` + `stages/`) com
    itens `camera_fx` na V1, >= 1 gráfico em V3, 1 `perspective_25d` e,
    se `[matte]` estiver disponível, 1 `text_behind` com
-   `fallback_on_matte_error=True`; confira também o
+   `fallback_on_matte_error=True`; todo `.webm` exige
+   `has_alpha == true` (alfa VP9a verificado fail-closed) e é
+   **proibido** `allow_broll_overlap=true` como contorno; confira também o
    `motion_apply_result.json` persistido na saída.
 4. **Áudio (`vf-audio`)**: `audio_health` → `audio_suggest_cues`
    (lê manifestos `broll` + `motion`; SFX **básicos** — `whoosh`,
    `click`, `pop`, `hit` — só em mudanças reais na tela, zero cue em
    midpoint, `gain_db` de `-20` a `-14 dB`, `align_peak=True`) →
-   `audio_search` com `allow_vocals=False`, `allow_attribution=True`
-   (música/SFX CC-BY com crédito) e `min_duration_sec=60` para música
+   `audio_search` com `source_mode="auto"`, `allow_vocals=False`,
+    `allow_attribution=True`
+    (música/SFX CC-BY com crédito; aprovados exclusivos se existirem
+    em `~/.vf-studio/approved/{sfx,music}`, senão online com trim de
+    pico para `whoosh` de 3,5–12 s) e `min_duration_sec=60` para música
    (SFX usa fonte ≤ 3,5 s; 1 música instrumental, ou playlist
    `music_tracks` com crossfade, + >= 3 SFX básicos distribuídos) →
    `audio_apply` por `candidate_id` (`MusicPlacement.asset_id`
@@ -85,7 +95,9 @@ pasta raiz"*.
    `uv run --project <raiz>/vf-core vf-core validate-project
    <saida>/<stem>_final.kdenlive --job-state <job_state_path>
    --summary` →
-   confira `ok == true` e `attributions_complete == true`,
+   confira `ok == true`, `attributions_complete == true`,
+    `editorial_checks.motion_alpha_ok == true` e
+    `editorial_checks.v3_v4_graphic_overlaps == []`,
    `final_validation_report.json` e `CREDITS.md`; rode os cleanups
    (`broll_cleanup_unused`/`audio_cleanup_unused`) só agora, no fim;
    em seguida `uv run --project <raiz>/vf-core vf-core qa-sheet

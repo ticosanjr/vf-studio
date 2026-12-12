@@ -558,14 +558,54 @@ def _propagate_aligned_words(
             item_start < float(end_sec) + 1.0
         )
 
+    def _with_relative_times(item: object) -> object:
+        if not isinstance(item, dict):
+            return item
+        start_sample = item.get("start_sample")
+        end_sample = item.get("end_sample")
+        if (
+            isinstance(start_sample, bool)
+            or isinstance(end_sample, bool)
+            or not isinstance(start_sample, (int, float))
+            or not isinstance(end_sample, (int, float))
+        ):
+            return item
+        return {
+            **item,
+            "edited_start_sec": round(
+                max(
+                    0.0,
+                    float(start_sample) / _ALIGNED_SAMPLE_RATE
+                    - float(start_sec),
+                ),
+                6,
+            ),
+            "edited_end_sec": round(
+                max(
+                    0.0,
+                    float(end_sample) / _ALIGNED_SAMPLE_RATE
+                    - float(start_sec),
+                ),
+                6,
+            ),
+        }
+
     def _filter_value(value: object) -> Any:
         if isinstance(value, dict) and isinstance(
             value.get("entries"), list
         ):
-            kept = [item for item in value["entries"] if _keep(item)]
+            kept = [
+                _with_relative_times(item)
+                for item in value["entries"]
+                if _keep(item)
+            ]
             return {**value, "entries": kept}
         if isinstance(value, list):
-            return [item for item in value if _keep(item)]
+            return [
+                _with_relative_times(item)
+                for item in value
+                if _keep(item)
+            ]
         return value
 
     entries = payload.get("entries")
@@ -1027,23 +1067,73 @@ def create_short_project(
             0, top_h, int(target_width), bottom_h
         )
         new_tracks = []
+        _fps = (
+            sliced_base.profile.fps_num / sliced_base.profile.fps_den
+        )
         for track in sliced_base.tracks:
             if track.kind != "video":
                 new_tracks.append(track)
                 continue
-            clips = [
-                clip.model_copy(
-                    update={
-                        "crop": presenter_crop,
-                        "transform_keyframes": [
-                            KdenliveTransformKeyframe.model_validate(
-                                dict(top_rect)
+            clips = []
+            for clip in track.clips:
+                if is_speaker_split:
+                    _clip_start = clip.timeline_in_frame / _fps
+                    _clip_end = (
+                        clip.timeline_in_frame
+                        + clip.duration_frames
+                    ) / _fps
+                    _seg_points = [
+                        pt
+                        for pt in points
+                        if _clip_start <= pt.time_sec < _clip_end
+                    ] or points
+                    _seg_crop = _safe_face_crop_spec(
+                        _seg_points,
+                        source_width=source_width,
+                        source_height=source_height,
+                        target_width=int(target_width),
+                        target_height=top_h,
+                        tight_head=True,
+                        force=True,
+                    ) or presenter_crop
+                    if _seg_points:
+                        _seg_cx = float(
+                            statistics.median(
+                                pt.cx for pt in _seg_points
                             )
-                        ],
-                    }
+                        )
+                        _seg_cy = float(
+                            statistics.median(
+                                pt.cy for pt in _seg_points
+                            )
+                        )
+                    else:
+                        _seg_cx, _seg_cy = center_x, center_y
+                    _seg_rect = _cover_area_rect(
+                        source_width=source_width,
+                        source_height=source_height,
+                        area_width=int(target_width),
+                        area_height=top_h,
+                        origin_x=0,
+                        origin_y=0,
+                        center_x_frac=_seg_cx,
+                        center_y_frac=_seg_cy,
+                    )
+                else:
+                    _seg_crop = presenter_crop
+                    _seg_rect = top_rect
+                clips.append(
+                    clip.model_copy(
+                        update={
+                            "crop": _seg_crop,
+                            "transform_keyframes": [
+                                KdenliveTransformKeyframe.model_validate(
+                                    dict(_seg_rect)
+                                )
+                            ],
+                        }
+                    )
                 )
-                for clip in track.clips
-            ]
             new_tracks.append(
                 track.model_copy(update={"clips": clips})
             )
@@ -1280,27 +1370,50 @@ def create_short_project(
                     center_x_frac=center_x,
                     center_y_frac=center_y,
                 )
-            bottom_clip = KdenliveClipItem(
-                asset_id=(
-                    first_clip.asset_id
-                    if first_clip
-                    else (
-                        sliced_base.assets[0].asset_id
-                        if sliced_base.assets
-                        else "source"
+            if is_speaker_split and video_tracks and video_tracks[0].clips:
+                # Mirror every decupated V1 segment exactly (same
+                # timeline/source frames) so screen and presenter
+                # stay in sync across cuts.
+                bottom_clips = [
+                    KdenliveClipItem(
+                        asset_id=seg_clip.asset_id,
+                        timeline_in_frame=seg_clip.timeline_in_frame,
+                        source_in_frame=seg_clip.source_in_frame,
+                        duration_frames=seg_clip.duration_frames,
+                        av_group_key=f"{clean_name}_bottom",
+                        crop=bottom_crop_fallback,
+                        transform_keyframes=[
+                            KdenliveTransformKeyframe.model_validate(
+                                dict(bottom_fallback_rect)
+                            )
+                        ],
                     )
-                ),
-                timeline_in_frame=0,
-                source_in_frame=bottom_source_in,
-                duration_frames=short_frames,
-                av_group_key=f"{clean_name}_bottom",
-                crop=bottom_crop_fallback,
-                transform_keyframes=[
-                    KdenliveTransformKeyframe.model_validate(
-                        dict(bottom_fallback_rect)
+                    for seg_clip in video_tracks[0].clips
+                ]
+            else:
+                bottom_clips = [
+                    KdenliveClipItem(
+                        asset_id=(
+                            first_clip.asset_id
+                            if first_clip
+                            else (
+                                sliced_base.assets[0].asset_id
+                                if sliced_base.assets
+                                else "source"
+                            )
+                        ),
+                        timeline_in_frame=0,
+                        source_in_frame=bottom_source_in,
+                        duration_frames=short_frames,
+                        av_group_key=f"{clean_name}_bottom",
+                        crop=bottom_crop_fallback,
+                        transform_keyframes=[
+                            KdenliveTransformKeyframe.model_validate(
+                                dict(bottom_fallback_rect)
+                            )
+                        ],
                     )
-                ],
-            )
+                ]
             sliced_base = sliced_base.model_copy(
                 update={
                     "tracks": [
@@ -1308,7 +1421,7 @@ def create_short_project(
                         KdenliveTrackSpec(
                             name="V2",
                             kind="video",
-                            clips=[bottom_clip],
+                            clips=bottom_clips,
                         ),
                     ]
                 }

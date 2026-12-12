@@ -1338,6 +1338,7 @@ def _plan_impl(
     require_trim_words: bool = False,
     verify_audio: bool = False,
     verify_model_factory: Callable[..., object] | None = None,
+    align_scope: Literal["trimmed", "all_kept"] = "trimmed",
 ) -> dict[str, object]:
     if update_mode == "merge" and confirm_verify_clip_ids:
         # Merge mode unions confirmations: treat the non-add fields
@@ -1427,6 +1428,7 @@ def _plan_impl(
         remove_trim_clip_ids=remove_trim_clip_ids or [],
         verify_audio=verify_audio,
         verify_model_factory=verify_model_factory,
+        align_scope=align_scope,
     )
     if verify_progress is not None and not dry_run:
         verify_progress.done("ok")
@@ -2621,6 +2623,7 @@ def cut_plan(
     add_confirm_verify_clip_ids: list[int] | None = None,
     inspect_long_gaps: bool = True,
     verify_audio: bool = False,
+    align_scope: Literal["trimmed", "all_kept"] = "trimmed",
 ) -> dict[str, object]:
     """Build cut_plan.json and cut_audit.md from the analyzed transcript."""
     return _plan_impl(
@@ -2654,6 +2657,7 @@ def cut_plan(
         inspect_long_gaps=inspect_long_gaps,
         require_trim_words=True,
         verify_audio=verify_audio,
+        align_scope=align_scope,
     )
 
 

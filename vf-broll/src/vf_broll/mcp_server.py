@@ -13,6 +13,10 @@ from typing import Any, Literal
 
 from fastmcp import FastMCP
 from vf_core import __version__ as vf_core_version
+from vf_core.approved_media import (
+    list_approved_media,
+    resolve_approved_dir,
+)
 from vf_core.contracts import (
     EditedTranscript,
     JobState,
@@ -141,6 +145,19 @@ def tool_guard(fn: Callable[..., Any]) -> Callable[..., Any]:
     return guarded
 
 
+def _approved_media_health() -> dict[str, Any]:
+    directory = resolve_approved_dir("broll")
+    return {
+        "dir": str(directory),
+        "video_count": len(
+            list_approved_media("broll", media_filter="video")
+        ),
+        "image_count": len(
+            list_approved_media("broll", media_filter="image")
+        ),
+    }
+
+
 def _health_payload() -> dict[str, Any]:
     ffmpeg: str | None = None
     ffprobe: str | None = None
@@ -193,6 +210,7 @@ def _health_payload() -> dict[str, Any]:
         "nvenc": nvenc_payload,
         "providers": provider_status,
         "capability_summary": capability_summary,
+        "approved_media": _approved_media_health(),
     }
 
 
@@ -345,6 +363,8 @@ def broll_search_impl(
     allow_ai_generated: bool = False,
     use_cache: bool = True,
     shared_cache_dir: str = "",
+    source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
+    approved_dir: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid media."""
     candidates, warnings = search_broll(
@@ -358,6 +378,8 @@ def broll_search_impl(
         allow_ai_generated=allow_ai_generated,
         use_cache=use_cache,
         shared_cache_dir=shared_cache_dir or None,
+        source_mode=source_mode,
+        approved_dir=approved_dir or None,
     )
     return {
         "ok": True,
@@ -389,6 +411,8 @@ def broll_search(
     allow_ai_generated: bool = False,
     use_cache: bool = True,
     shared_cache_dir: str = "",
+    source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
+    approved_dir: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid media."""
     return broll_search_impl(
@@ -402,6 +426,8 @@ def broll_search(
         allow_ai_generated=allow_ai_generated,
         use_cache=use_cache,
         shared_cache_dir=shared_cache_dir,
+        source_mode=source_mode,
+        approved_dir=approved_dir,
     )
 
 
@@ -421,6 +447,8 @@ def broll_search_batch_impl(
     allow_ai_generated: bool = False,
     use_cache: bool = True,
     shared_cache_dir: str = "",
+    source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
+    approved_dir: str = "",
 ) -> dict[str, Any]:
     """Search several queries in batch sharing one HTTP client.
 
@@ -440,7 +468,10 @@ def broll_search_batch_impl(
         allow_ai_generated=allow_ai_generated,
         use_cache=use_cache,
         shared_cache_dir=shared_cache_dir or None,
+        source_mode=source_mode,
+        approved_dir=approved_dir or None,
     )
+    _warnings_log = Path(output_dir) / "cache" / "broll_warnings.json"
     return {
         "ok": True,
         "results": [
@@ -458,6 +489,12 @@ def broll_search_batch_impl(
         ],
         "query_count": len(results_by_query),
         "warnings": warnings,
+        "warnings_log_path": (
+            str(_warnings_log)
+            if "warnings_truncated_count" in warnings
+            and _warnings_log.is_file()
+            else None
+        ),
     }
 
 
@@ -477,6 +514,8 @@ def broll_search_batch(
     allow_ai_generated: bool = False,
     use_cache: bool = True,
     shared_cache_dir: str = "",
+    source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
+    approved_dir: str = "",
 ) -> dict[str, Any]:
     """Search several queries in batch sharing one HTTP client."""
     return broll_search_batch_impl(
@@ -490,6 +529,8 @@ def broll_search_batch(
         allow_ai_generated=allow_ai_generated,
         use_cache=use_cache,
         shared_cache_dir=shared_cache_dir,
+        source_mode=source_mode,
+        approved_dir=approved_dir,
     )
 
 

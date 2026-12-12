@@ -10,6 +10,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from vf_core.setup_local import default_global_config_dirs
+from vf_core.workspace import write_text_atomic
+
 from . import __version__
 from .mcp_server import run_self_check
 
@@ -85,9 +88,9 @@ def _read_config(path: Path) -> dict[str, Any]:
 
 
 def _write_config(path: Path, payload: dict[str, Any]) -> None:
-    path.write_text(
+    write_text_atomic(
+        path,
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
     )
 
 
@@ -99,12 +102,12 @@ def run(
 ) -> dict[str, Any]:
     """Register the vf-cut MCP server in ``target_dir/opencode.json``."""
     target = Path(target_dir).expanduser().resolve()
-    global_dir = _global_config_dir()
-    if target == global_dir or global_dir in target.parents:
-        raise SetupError(
-            "refusing to modify the global OpenCode config; "
-            "choose a local project directory instead"
-        )
+    for global_dir in default_global_config_dirs():
+        if target == global_dir or global_dir in target.parents:
+            raise SetupError(
+                "refusing to modify the global OpenCode config; "
+                "choose a local project directory instead"
+            )
 
     if target.exists() and not target.is_dir():
         raise SetupError(f"target is not a directory: {target}")

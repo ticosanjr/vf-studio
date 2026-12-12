@@ -1469,3 +1469,132 @@ def test_media_write_json_atomic_retries_permission_error(
     }
     assert attempts["count"] == 3
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_validate_suggested_action_rejects_orphan_and_range() -> None:
+    clip = _word_clip(3, "um dois tres quatro", 0.0, 2.0)
+    # Orphan {"force": True} without any target is not actionable.
+    assert (
+        planner_gates._validate_suggested_action(
+            {"force": True}, {3: clip}
+        )
+        is None
+    )
+    # trim_end at len(words) is out of range.
+    validated = planner_gates._validate_suggested_action(
+        {
+            "clip_id": 3,
+            "trim_end_before_word_index": len(clip.words),
+            "expected_end_before_word": "quatro",
+        },
+        {3: clip},
+    )
+    assert validated is None
+
+
+def test_apply_clip_trims_ex_rejects_out_of_range() -> None:
+    from vf_cut.planner_trims import (
+        PlannerError,
+        _apply_clip_trims_ex,
+    )
+
+    clip = _word_clip(5, "um dois tres quatro", 0.0, 2.0)
+    trim = models.ClipTrim(
+        clip_id=5,
+        trim_end_before_word_index=len(clip.words),
+        expected_end_before_word="quatro",
+    )
+    with pytest.raises(PlannerError, match="trim_index_out_of_range"):
+        _apply_clip_trims_ex([clip], [trim], rms_db_10ms=None)
+
+
+def test_glossary_candidates_filter_common_stopwords() -> None:
+    clip = _word_clip(
+        1,
+        "deles delas vão pra pro quem então agora isso aqui "
+        "deles delas vão pra pro quem então agora isso aqui "
+        "Bernardes Tecnologia",
+        0.0,
+        4.0,
+    )
+    candidates = asr.extract_post_transcript_glossary_candidates(
+        [clip], []
+    )
+    folded = {
+        " ".join(asr._normalize_tokens(item)) for item in candidates
+    }
+    for noise in ("deles", "delas", "vao", "pra", "pro", "quem"):
+        assert noise not in folded
+    assert any(item.startswith("bernardes") for item in folded)
+
+
+def test_build_cut_plan_align_scope_all_kept(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wave as wav_module
+
+
+    info = _fake_media(tmp_path)
+    work = tmp_path / "work"
+    clips = [
+        _word_clip(1, "primeira frase do roteiro", 0.0, 2.0),
+        _word_clip(2, "segunda frase do roteiro", 2.0, 4.0),
+    ]
+    _write_work_files(work, info, clips)
+    wav_path = work / "analysis_16k.wav"
+    with wav_module.open(str(wav_path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(b"\x00\x00" * 16000)
+    captured: dict[str, object] = {}
+
+    def fake_align(clips_in, ids, _audio, _work, **_kwargs):
+        captured["ids"] = set(ids)
+        return list(clips_in), sorted(ids), None
+
+    monkeypatch.setattr(
+        planner.aligner, "align_clips_for_trims", fake_align
+    )
+    plan = planner.build_cut_plan(work, align_scope="all_kept")
+    assert captured["ids"] == {1, 2}
+    assert plan.aligned_clip_ids == [1, 2]
+
+
+def test_build_cut_plan_dry_run_reports_cached_alignments(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_cut import aligner
+
+    info = _fake_media(tmp_path)
+    work = tmp_path / "work"
+    clips = [
+        _word_clip(1, "primeira frase do roteiro", 0.0, 2.0),
+        _word_clip(2, "segunda frase do roteiro", 2.0, 4.0),
+    ]
+    _write_work_files(work, info, clips)
+    model_id = aligner.ALIGNER_MODELS["pt"]
+    aligner._write_cache(
+        work / "aligned_words.json",
+        {
+            aligner._cache_key(clips[0], model_id): [
+                {"text": "primeira", "start_sample": 0, "end_sample": 1}
+            ]
+        },
+    )
+    calls = {"count": 0}
+
+    def counting_align(*_args, **_kwargs):
+        calls["count"] += 1
+        raise AssertionError("dry_run must not load the aligner")
+
+    monkeypatch.setattr(
+        planner.aligner, "align_clips_for_trims", counting_align
+    )
+    plan = planner.build_cut_plan(
+        work, align_scope="all_kept", dry_run=True
+    )
+    assert plan.aligned_clip_ids == [1]
+    assert calls["count"] == 0

@@ -1,7 +1,14 @@
 """vf-core: shared media, transcript and review primitives."""
 
-__version__ = "1.8.0"
+__version__ = "1.9.0"
 
+from .approved_media import (
+    ApprovedKind,
+    ApprovedSourceMode,
+    default_approved_root,
+    list_approved_media,
+    resolve_approved_dir,
+)
 from .contracts import KdenliveGuide
 from .env import (
     configure_clean_cli,
@@ -64,6 +71,11 @@ from .workspace import (
 
 __all__ = [
     "__version__",
+    "list_approved_media",
+    "resolve_approved_dir",
+    "default_approved_root",
+    "ApprovedKind",
+    "ApprovedSourceMode",
     "find_package_project_root",
     "find_package_guide",
     "default_global_config_dirs",

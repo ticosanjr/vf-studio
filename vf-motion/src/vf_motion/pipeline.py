@@ -65,6 +65,7 @@ from .renderer import (
 )
 from .subject_matte import (
     SegmentFrameFn,
+    detect_face_band_y,
     matte_model_cached,
     render_foreground_alpha_webm_from_segments,
 )
@@ -747,6 +748,105 @@ def _find_anchor_start(
     return min(nearby, key=lambda start: (abs(start - desired_start), start))
 
 
+_OVERLAY_KINDS = {"graphic", "perspective_25d", "text_behind"}
+
+
+def _resolve_overlay_overlaps(
+    placements: list[MotionPlacement],
+    edited_duration: float,
+) -> tuple[list[tuple[int, MotionPlacement]], list[int], list[str]]:
+    """Guarantee zero overlap (+0.30 s gap) between motion overlays.
+
+    Approved graphic/perspective/text_behind placements are
+    processed in applied-start order: on collision the previous
+    end is trimmed when its readable minimum still fits,
+    otherwise the current start shifts past it (dropped when
+    nothing fits before the video end).
+    """
+    warnings: list[str] = []
+    dropped: list[int] = []
+    approved_overlays = sorted(
+        (
+            (index, placement)
+            for index, placement in enumerate(placements)
+            if placement.approved and placement.kind in _OVERLAY_KINDS
+        ),
+        key=lambda pair: (float(pair[1].start_sec), pair[0]),
+    )
+    kept: list[tuple[int, MotionPlacement]] = []
+    for index, placement in approved_overlays:
+        if not kept:
+            kept.append((index, placement))
+            continue
+        prev_index, prev = kept[-1]
+        if float(placement.start_sec) >= float(prev.end_sec) + 0.30 - 1e-9:
+            kept.append((index, placement))
+            continue
+        trimmed_end = float(placement.start_sec) - 0.30
+        if (
+            prev.kind == "graphic"
+            and prev.template is not None
+            and prev.enforce_reading_time
+        ):
+            min_required = compute_min_readable_duration(
+                prev.template, prev.params
+            )
+        else:
+            min_required = 1.0
+        if trimmed_end - float(prev.start_sec) >= min_required:
+            update: dict[str, Any] = {
+                "end_sec": round(float(trimmed_end), 6)
+            }
+            if prev.duration_sec > 0:
+                update["duration_sec"] = round(
+                    float(trimmed_end) - float(prev.start_sec), 6
+                )
+            kept[-1] = (
+                prev_index,
+                prev.model_copy(update=update),
+            )
+            kept.append((index, placement))
+            continue
+        shifted_start = float(prev.end_sec) + 0.30
+        if shifted_start >= float(edited_duration):
+            dropped.append(index)
+            warnings.append(
+                f"motion_overlay_dropped:{placement.asset_id or index}"
+            )
+            continue
+        new_end = min(float(placement.end_sec), float(edited_duration))
+        if new_end - shifted_start < 0.5:
+            dropped.append(index)
+            warnings.append(
+                f"motion_overlay_dropped:{placement.asset_id or index}"
+            )
+            continue
+        kept.append(
+            (
+                index,
+                placement.model_copy(
+                    update={
+                        "start_sec": round(float(shifted_start), 6),
+                        "end_sec": round(float(new_end), 6),
+                    }
+                ),
+            )
+        )
+    paired: list[tuple[int, MotionPlacement]] = []
+    kept_by_index = dict(kept)
+    for index, placement in enumerate(placements):
+        if index in kept_by_index:
+            paired.append((index, kept_by_index[index]))
+        elif index in dropped:
+            continue
+        else:
+            paired.append((index, placement))
+    paired.sort(
+        key=lambda pair: (float(pair[1].start_sec), pair[0])
+    )
+    return paired, dropped, warnings
+
+
 def _normalize_placements(
     parsed: list[MotionPlacement],
     transcript: EditedTranscript,
@@ -882,6 +982,17 @@ def apply_motion_project(
     parsed, _anchor_warnings = _normalize_placements(
         parsed, transcript, edited_duration
     )
+    _planned_starts = [float(p.start_sec) for p in parsed]
+    _paired_overlays, _dropped_overlay_idx, _overlay_warnings = (
+        _resolve_overlay_overlaps(parsed, edited_duration)
+    )
+    _dropped_placements = [
+        (idx, parsed[idx]) for idx in _dropped_overlay_idx
+    ]
+    parsed = [placement for _idx, placement in _paired_overlays]
+    _planned_by_position = [
+        _planned_starts[idx] for idx, _placement in _paired_overlays
+    ]
     resolved = []
     for placement in parsed:
         local = None
@@ -904,7 +1015,10 @@ def apply_motion_project(
     entries: list[AssetEntry] = []
     review_items: list[ReviewItem] = []
     used_ids: set[str] = set()
-    warnings: list[str] = list(_anchor_warnings)
+    warnings: list[str] = [
+        *_anchor_warnings,
+        *_overlay_warnings,
+    ]
     camera_fx_items: list[dict[str, Any]] = []
     catalog_by_path, catalog_loaded = _load_broll_catalogs(
         [output, job_path.parent]
@@ -1052,6 +1166,24 @@ def apply_motion_project(
                         cancel_event.set()
                         for pending in futures:
                             pending.cancel()
+        for _drop_idx, _drop_placement in _dropped_placements:
+            items_status.append(
+                {
+                    "asset_id": _drop_placement.asset_id
+                    or f"overlay_{_drop_idx}",
+                    "kind": _drop_placement.kind,
+                    "status": "dropped_overlap",
+                    "planned_start_sec": round(
+                        float(_planned_starts[_drop_idx]), 6
+                    ),
+                    "applied_start_sec": round(
+                        float(_planned_starts[_drop_idx]), 6
+                    ),
+                    "anchor_shift_sec": 0.0,
+                    "has_alpha": False,
+                    "cached": False,
+                }
+            )
         for item_index, (placement, local) in enumerate(resolved):
             progress.update(
                 item_index,
@@ -1060,6 +1192,7 @@ def apply_motion_project(
             current_kind = placement.kind
             uid = uids[item_index]
             current_uid = uid
+            item_has_alpha = False
             duration = float(placement.end_sec - placement.start_sec)
             if placement.kind == "graphic":
                 dest = assets_dir / f"{uid}.webm"
@@ -1118,6 +1251,10 @@ def apply_motion_project(
                                 assets_dir / f".{uid}.hash",
                                 _digest + "\n",
                             )
+                    item_has_alpha = bool(
+                        pre_rendered_alpha
+                        or probe_webm_has_alpha(dest)
+                    )
                 entries.append(
                     AssetEntry(
                         asset_id=uid,
@@ -1138,9 +1275,7 @@ def apply_motion_project(
                         meta={
                             **_video_entry_meta(probe, profile),
                             "has_alpha": (
-                                True
-                                if pre_rendered_alpha
-                                else probe_webm_has_alpha(dest)
+                                True if pre_rendered_alpha else item_has_alpha
                             ),
                             "template": placement.template,
                             "pre_rendered_webm": pre_rendered,
@@ -1258,9 +1393,14 @@ def apply_motion_project(
                         "polished": bool(placement.polish),
                     }
                     review_kind: Literal["video", "image"] = "image"
+                    item_has_alpha = bool(placement.polish)
                 elif suffix in _VIDEO_EXTENSIONS:
                     kind = "video"
                     review_kind = "video"
+                    item_has_alpha = bool(
+                        suffix == ".webm"
+                        and probe_webm_has_alpha(local)
+                    )
                     try:
                         probe = probe_media(local)
                     except CoreMediaError as exc:
@@ -1377,7 +1517,7 @@ def apply_motion_project(
                         screen_zone=_effective_screen_zone(placement),
                         meta={
                             **_video_entry_meta(scroll_probe, profile),
-                            "has_alpha": probe_webm_has_alpha(scroll_dest),
+                            "has_alpha": (item_has_alpha := probe_webm_has_alpha(scroll_dest)),
                             "web_scroll": True,
                             "allow_broll_overlap": bool(
                                 placement.allow_broll_overlap
@@ -1469,6 +1609,7 @@ def apply_motion_project(
                 if not source_segments:
                     raise ValueError("motion_out_of_bounds")
                 presenter_probe = None
+                fallback_band = ""
                 matte_error: Exception | None = None
                 matte_code = ""
                 effective_allow_download = bool(
@@ -1529,8 +1670,39 @@ def apply_motion_project(
                                 f"{uid}:{matte_code}"
                             )
                         presenter_probe = None
+                        _seg0 = source_segments[0]
+                        _band_top, _band_bottom = detect_face_band_y(
+                            source_video,
+                            float(_seg0.get("source_start_sec", 0.0)),
+                            float(_seg0.get("source_end_sec", 0.0)),
+                        )
+                        if _band_bottom > _band_top:
+                            _band_center = (_band_top + _band_bottom) / 2.0
+                            _sign_position = (
+                                "bottom" if _band_center < 0.55 else "top"
+                            )
+                            fallback_band = _sign_position
+                        else:
+                            _sign_position = "bottom"
+                            fallback_band = "bottom_default"
+                        sign_probe = _render_graphic(
+                            template="kinetic_title",
+                            params={
+                                "title": placement.text,
+                                "subtitle": placement.subtitle,
+                                "accent_color": placement.accent_color,
+                                "position": _sign_position,
+                            },
+                            duration_sec=duration,
+                            dest=sign_dest,
+                            profile=profile,
+                            theme=placement.theme,
+                            theme_path=placement.theme_path,
+                            browser=shared_browser,
+                        )
                     else:
                         raise matte_error
+                item_has_alpha = probe_webm_has_alpha(sign_dest)
                 entries.append(
                     AssetEntry(
                         asset_id=uid,
@@ -1555,6 +1727,11 @@ def apply_motion_project(
                                 placement.allow_broll_overlap
                             ),
                             "text_behind": True,
+                            **(
+                                {"fallback_band": fallback_band}
+                                if fallback_band
+                                else {}
+                            ),
                         },
                         screen_zone=_effective_screen_zone(placement),
                     )
@@ -1611,6 +1788,19 @@ def apply_motion_project(
                     "asset_id": uid,
                     "kind": placement.kind,
                     "status": "ok",
+                    "planned_start_sec": round(
+                        float(_planned_by_position[item_index]), 6
+                    ),
+                    "applied_start_sec": round(
+                        float(placement.start_sec), 6
+                    ),
+                    "anchor_shift_sec": round(
+                        float(placement.start_sec)
+                        - float(_planned_by_position[item_index]),
+                        6,
+                    ),
+                    "has_alpha": bool(item_has_alpha),
+                    "cached": item_index in cached_indices,
                 }
             )
             _write_result_snapshot("running")

@@ -1,4 +1,4 @@
-# vf-motion v1.8.0
+# vf-motion v1.9.0
 
 Gráficos Web Animation com alfa real, perspectiva 2.5D e Texto Atrás do
 Apresentador, compilados cumulativamente no `.kdenlive` em modo
@@ -42,7 +42,9 @@ vf-motion render ./motion/projeto_motion.kdenlive ./motion/preview.mp4 --mode pr
 - `motion_render_graphic` — gera um WebM VP9 transparente isolado.
 - `motion_apply` — gráficos V3, 2.5D e texto atrás (V3+V4) no envelope,
   com cache de WebMs por hash de conteúdo (re-render só quando
-  template/params/duração/tema mudam);
+  template/params/duração/tema mudam), zero sobreposição entre
+  gráficos (`V4` só para o presenter matte real) e alfa VP9a real
+  verificado em todo WebM (`yuva420p` fail-closed);
   `asset_id` opcional (auto `g01`/`persp01`/`tb01`), `anchor_text`
   sincroniza à palavra falada, `enforce_reading_time` garante leitura
   mínima e `local_path` de WebM com alfa pré-renderizado é reusado sem

@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.8.0"
+    assert vf_core.__version__ == "1.9.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -731,3 +731,75 @@ def test_load_channel_profile_relative_path_vs_search_from(
     )
     assert loaded.name == "meu"
     assert loaded.theme == "bernardes_ai"
+
+
+def test_approved_media_resolution_and_listing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_core.approved_media import (
+        default_approved_root,
+        list_approved_media,
+        resolve_approved_dir,
+    )
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("VF_STUDIO_APPROVED_DIR", raising=False)
+    ws = tmp_path / "ws"
+    (ws / "approved" / "sfx").mkdir(parents=True)
+    (ws / "approved" / "sfx" / "whoosh.wav").write_bytes(b"audio")
+    (ws / "approved" / "sfx" / "notes.txt").write_text(
+        "ignore", encoding="utf-8"
+    )
+    (ws / "approved" / "sfx" / ".hidden.wav").write_bytes(b"hidden")
+    (ws / "approved" / "sfx" / "empty.wav").write_bytes(b"")
+    (ws / "approved" / "music").mkdir(parents=True)
+    (ws / "approved" / "music" / "bed.mp3").write_bytes(b"music")
+    (ws / "approved" / "broll").mkdir(parents=True)
+    (ws / "approved" / "broll" / "clip.mp4").write_bytes(b"video")
+    (ws / "approved" / "broll" / "img.png").write_bytes(b"image")
+
+    assert resolve_approved_dir(
+        "sfx", explicit_dir="/tmp/explicit"
+    ) == Path("/tmp/explicit")
+    env_root = tmp_path / "envroot"
+    monkeypatch.setenv("VF_STUDIO_APPROVED_DIR", str(env_root))
+    assert resolve_approved_dir("music") == env_root / "music"
+    monkeypatch.delenv("VF_STUDIO_APPROVED_DIR", raising=False)
+    assert resolve_approved_dir(
+        "sfx", search_from=ws
+    ) == ws / "approved" / "sfx"
+    assert resolve_approved_dir(
+        "sfx", search_from=tmp_path / "nowhere"
+    ) == default_approved_root() / "sfx"
+
+    assert [
+        p.name for p in list_approved_media("sfx", search_from=ws)
+    ] == ["whoosh.wav"]
+    assert [
+        p.name
+        for p in list_approved_media(
+            "broll", search_from=ws, media_filter="video"
+        )
+    ] == ["clip.mp4"]
+    assert list_approved_media(
+        "music", explicit_dir="/tmp/nao-existe"
+    ) == []
+
+
+def test_clean_project_cache_retention_reason(tmp_path: Path) -> None:
+    from vf_core.workspace import clean_project_cache
+
+    out = tmp_path / "out"
+    manifests = out / "manifests"
+    manifests.mkdir(parents=True)
+    (manifests / "broll.json").write_text(
+        json.dumps({"assets": []}), encoding="utf-8"
+    )
+    result = clean_project_cache(out)
+    assert (
+        result["retention_reason"]
+        == "retained_referenced_or_processed_assets"
+    )
+    assert "assets/" in result["pool_vs_assets_note"]

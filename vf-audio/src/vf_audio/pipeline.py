@@ -714,6 +714,7 @@ def apply_audio_project(
         if sfx_cancel.is_set():
             raise RuntimeError("sfx_prepare_cancelled")
         _key, (src_path, dest_path) = item
+        max_duration = float(_key[1])
         prepared_path, _probe = prepare_audio_wav(
             src_path, dest_path, kind="sfx"
         )
@@ -723,6 +724,46 @@ def apply_audio_project(
         trim_start = 0.0
         if leading_silence > 0.02:
             trim_start = max(0.0, leading_silence - 0.015)
+        source_duration = float(_probe.duration_sec)
+        if source_duration > max_duration:
+            # Long SFX fallback: extract the peak-centered window
+            # (peak - 0.35s .. +max_duration) with short fades.
+            peak_sec = trim_start + float(peak_offset)
+            win_start = max(0.0, peak_sec - 0.35)
+            win_end = min(
+                source_duration, win_start + max_duration
+            )
+            fade_out_start = max(win_start, win_end - 0.06)
+            trimmed = dest_path.with_name(
+                dest_path.stem + ".trimmed.wav"
+            )
+            run_ffmpeg_safe(
+                [
+                    find_ffmpeg(),
+                    "-y",
+                    "-i",
+                    str(prepared_path),
+                    "-af",
+                    f"atrim=start={win_start:.6f}:end={win_end:.6f},"
+                    "asetpts=PTS-STARTPTS,"
+                    "afade=t=in:st=0:d=0.02,"
+                    f"afade=t=out:st={fade_out_start - win_start:.6f}:d=0.06",
+                    "-c:a",
+                    "pcm_s16le",
+                    str(trimmed),
+                ],
+                timeout=180.0,
+                stage="vf_audio_sfx_trim",
+            )
+            trimmed.replace(dest_path)
+            _lead2, peak2 = analyze_sfx_envelope(dest_path)
+            return (
+                prepared_path,
+                probe_media(dest_path),
+                round(float(win_start), 6),
+                round(float(peak2), 6),
+            )
+        if trim_start > 0.0:
             trimmed = dest_path.with_name(
                 dest_path.stem + ".trimmed.wav"
             )

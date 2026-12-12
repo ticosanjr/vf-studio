@@ -29,6 +29,7 @@ from vf_core.ffmpeg import (
 )
 from vf_core.ffmpeg import kill_process_tree as _kill_process_tree
 from vf_core.progress import TaskProgress, compute_task_timeout
+from vf_core.workspace import write_text_atomic
 
 _MODEL_FILENAME = "u2net_human_seg.onnx"
 
@@ -156,17 +157,137 @@ def _compose_rgba(
 
 
 def _write_worker_status(status_path: Path, payload: dict[str, Any]) -> None:
-    status_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = status_path.with_name(
-        f".{status_path.name}.{uuid4().hex}.tmp"
-    )
+    write_text_atomic(status_path, json.dumps(payload) + "\n")
+
+
+def detect_face_band_y(
+    video_path: Path,
+    start_sec: float,
+    end_sec: float,
+) -> tuple[float, float]:
+    """Estimate the face vertical band ``(top, bottom)`` fractions.
+
+    Samples a few frames in ``[start_sec, end_sec]``; uses Haar
+    faces when OpenCV is installed, otherwise a skin-tone row
+    heuristic over ffmpeg-extracted frames. Returns ``(0.0, 0.0)``
+    when no face/skin band is found (caller falls back safely).
+    """
+    source = Path(video_path).expanduser()
+    if not source.is_file() or end_sec <= start_sec:
+        return 0.0, 0.0
+    sample_times = [
+        start_sec + (end_sec - start_sec) * frac
+        for frac in (0.25, 0.5, 0.75)
+    ]
     try:
-        temporary.write_text(
-            json.dumps(payload) + "\n", encoding="utf-8"
-        )
-        temporary.replace(status_path)
-    finally:
-        temporary.unlink(missing_ok=True)
+        import cv2
+    except ImportError:
+        cv2 = None  # type: ignore[assignment]
+    if cv2 is not None:
+        try:
+            cascade = cv2.CascadeClassifier(
+                cv2.data.haarcascades
+                + "haarcascade_frontalface_default.xml"
+            )
+            capture = cv2.VideoCapture(str(source))
+            top_frac = 1.0
+            bottom_frac = 0.0
+            found = False
+            for ts in sample_times:
+                capture.set(cv2.CAP_PROP_POS_MSEC, ts * 1000.0)
+                ok, frame = capture.read()
+                if not ok or frame is None:
+                    continue
+                height = frame.shape[0]
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                faces = cascade.detectMultiScale(
+                    gray,
+                    scaleFactor=1.1,
+                    minNeighbors=4,
+                    minSize=(40, 40),
+                )
+                for _x, y, _w, h in faces:
+                    top_frac = min(top_frac, float(y) / height)
+                    bottom_frac = max(
+                        bottom_frac, float(y + h) / height
+                    )
+                    found = True
+            capture.release()
+            if found:
+                return (
+                    round(max(0.0, top_frac), 6),
+                    round(min(1.0, bottom_frac), 6),
+                )
+        except Exception:  # noqa: BLE001 - detection is best-effort
+            pass
+    # Fallback: skin-tone row density over extracted frames.
+    try:
+        from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+    except Exception:  # noqa: BLE001
+        return 0.0, 0.0
+    top_frac = 1.0
+    bottom_frac = 0.0
+    found = False
+    with tempfile.TemporaryDirectory(
+        prefix="vf_motion_faceband_"
+    ) as raw:
+        frames_dir = Path(raw)
+        for idx, ts in enumerate(sample_times):
+            frame_path = frames_dir / f"f{idx}.png"
+            try:
+                run_ffmpeg_safe(
+                    [
+                        find_ffmpeg(),
+                        "-y",
+                        "-ss",
+                        f"{ts:.3f}",
+                        "-i",
+                        str(source),
+                        "-frames:v",
+                        "1",
+                        "-vf",
+                        "scale=480:-2",
+                        str(frame_path),
+                    ],
+                    timeout=30.0,
+                    stage="vf_motion_faceband",
+                )
+            except Exception:  # noqa: BLE001 - best-effort sampling
+                continue
+            if not frame_path.is_file():
+                continue
+            with Image.open(frame_path) as image:
+                ycbcr = np.asarray(
+                    image.convert("YCbCr"), dtype=np.int16
+                )
+            if ycbcr.ndim != 3 or ycbcr.shape[0] == 0:
+                continue
+            height, width = ycbcr.shape[:2]
+            cb = ycbcr[:, :, 1]
+            cr = ycbcr[:, :, 2]
+            skin = (
+                (cr >= 133)
+                & (cr <= 173)
+                & (cb >= 77)
+                & (cb <= 127)
+            )
+            row_frac = skin.mean(axis=1)
+            rows = [
+                i for i, frac in enumerate(row_frac) if frac > 0.05
+            ]
+            if rows:
+                found = True
+                top_frac = min(top_frac, rows[0] / height)
+                bottom_frac = max(
+                    bottom_frac, (rows[-1] + 1) / height
+                )
+    if not found:
+        return 0.0, 0.0
+    return (
+        round(max(0.0, top_frac), 6),
+        round(min(1.0, bottom_frac), 6),
+    )
+
 
 
 def _matte_worker_main(argv: list[str]) -> int:

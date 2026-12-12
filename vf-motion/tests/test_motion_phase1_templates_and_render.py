@@ -1589,3 +1589,53 @@ def test_snap_to_v1_boundaries_rejects_blocked_and_shrink() -> None:
         free, base, blocked_windows=[], duration_sec=20.0
     )
     assert snapped4[0].start_sec == pytest.approx(10.0)
+
+
+def test_quote_card_long_quote_no_overlap_or_header() -> None:
+    quote = " ".join(["palavra"] * 30)
+    html_content = render_template(
+        "quote_card", {"quote": quote}
+    )
+    assert "FAA" not in html_content
+    assert "quote-mark" in html_content
+    # Decorative quote glyph is its own block, never absolute.
+    mark_block = html_content.split(".quote-mark", 1)[1].split("}", 1)[0]
+    assert "display: block" in mark_block
+    assert "absolute" not in mark_block
+    # 239-char quote truncates at a word boundary with ellipsis
+    # and shrinks the font tier.
+    assert "font-size:34px" in html_content
+    over = render_template(
+        "quote_card", {"quote": " ".join(["termo"] * 60)}
+    )
+    assert "…" in over
+    assert "FAA" not in over
+
+
+def test_real_render_lower_third_and_quote_have_alpha(
+    tmp_path: Path,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    cases = {
+        "lower_third": {"name": "Ana Silva", "role": "Especialista"},
+        "quote_card": {
+            "quote": "Menos, mas melhor sempre.",
+            "author": "Dieter Rams",
+        },
+    }
+    for template, params in cases.items():
+        html_content = render_template(
+            template, params, width=640, height=360
+        )
+        out = tmp_path / f"{template}.webm"
+        probe = render_html_alpha_webm(
+            html_content,
+            out,
+            width=640,
+            height=360,
+            fps=10,
+            duration_sec=0.5,
+        )
+        assert probe.has_video
+        assert probe_webm_has_alpha(out) is True

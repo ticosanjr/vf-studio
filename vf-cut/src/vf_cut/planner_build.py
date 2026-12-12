@@ -12,6 +12,9 @@ from typing import Literal
 
 import numpy as np
 
+from . import aligner
+from .acoustic import compute_hf_rms_db_10ms
+from .media import load_wav_16k_float32
 from .models import (
     MIN_SEGMENT_MS,
     SAMPLE_RATE,
@@ -674,6 +677,91 @@ def _subtract_clip_ranges(
             if right > left:
                 result.append((left, right, members))
     return result
+
+
+def _align_planning_clips(
+    loaded_clips: Sequence[AtomicClip],
+    base_trims: Sequence[ClipTrim],
+    *,
+    work: Path,
+    align_scope: str,
+    dry_run: bool,
+    verify_language: str,
+) -> tuple[list[AtomicClip], list[int], str | None, object]:
+    """Align trim (or all kept) clips; dry-run reads cache only."""
+    planning_clips = list(loaded_clips)
+    aligned_clip_ids: list[int] = []
+    aligner_error: str | None = None
+    hf_rms = None
+    align_ids = {trim.clip_id for trim in base_trims}
+    if align_scope == "all_kept" and not dry_run:
+        align_ids |= {
+            clip.clip_id for clip in loaded_clips if clip.words
+        }
+    if align_ids and not dry_run:
+        wav_path = work / "analysis_16k.wav"
+        if wav_path.is_file():
+            audio_16k = load_wav_16k_float32(wav_path)
+            hf_rms = compute_hf_rms_db_10ms(audio_16k)
+            (
+                planning_clips,
+                aligned_clip_ids,
+                aligner_error,
+            ) = aligner.align_clips_for_trims(
+                loaded_clips,
+                align_ids,
+                audio_16k,
+                work,
+                language=verify_language,
+                write_cache=True,
+            )
+        else:
+            aligner_error = (
+                "analysis_16k.wav missing; rerun cut_analyze"
+            )
+    elif base_trims:
+        wav_path = work / "analysis_16k.wav"
+        if wav_path.is_file():
+            audio_16k = load_wav_16k_float32(wav_path)
+            hf_rms = compute_hf_rms_db_10ms(audio_16k)
+            (
+                planning_clips,
+                aligned_clip_ids,
+                aligner_error,
+            ) = aligner.align_clips_for_trims(
+                loaded_clips,
+                {trim.clip_id for trim in base_trims},
+                audio_16k,
+                work,
+                language=verify_language,
+                write_cache=not dry_run,
+            )
+        else:
+            aligner_error = (
+                "analysis_16k.wav missing; rerun cut_analyze"
+            )
+    elif dry_run:
+        cache_entries = aligner._read_cache(
+            work / "aligned_words.json"
+        )
+        if cache_entries:
+            model_id = aligner.ALIGNER_MODELS.get(
+                (verify_language or "pt").lower()[:2],
+                aligner.ALIGNER_MODELS["pt"],
+            )
+            aligned_clip_ids = [
+                clip.clip_id
+                for clip in loaded_clips
+                if clip.words
+                and aligner._cache_key(clip, model_id)
+                in cache_entries
+            ]
+    return (
+        planning_clips,
+        aligned_clip_ids,
+        aligner_error,
+        hf_rms,
+    )
 
 
 def _build_clip_plan(

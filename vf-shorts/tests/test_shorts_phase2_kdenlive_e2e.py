@@ -936,3 +936,162 @@ def test_aligned_words_propagated_to_short_job(tmp_path: Path) -> None:
     assert item["text"] == "dentro"
     assert item["start_sample"] == 48000
     assert item["end_sample"] == 96000
+
+
+def _job_multi_cut(
+    tmp_path: Path, video: Path, *, cuts: int
+) -> Path:
+    work = tmp_path / "job"
+    work.mkdir(parents=True, exist_ok=True)
+    total_frames = 240
+    per = total_frames // cuts
+    clips = [
+        KdenliveClipItem(
+            asset_id="source",
+            timeline_in_frame=index * per,
+            source_in_frame=index * per,
+            duration_frames=(
+                per
+                if index + 1 < cuts
+                else total_frames - index * per
+            ),
+            av_group_key=f"cut-{index + 1}",
+        )
+        for index in range(cuts)
+    ]
+    base = BaseTimeline(
+        source_video=str(video.resolve()),
+        edited_duration_sec=8.0,
+        profile=KdenliveProfile(
+            width=WIDTH, height=HEIGHT, fps_num=FPS, fps_den=1
+        ),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(video.resolve()),
+                kind="video",
+                duration_frames=total_frames,
+                width=WIDTH,
+                height=HEIGHT,
+                fps_num=FPS,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=clips),
+            KdenliveTrackSpec(name="V1", kind="video", clips=clips),
+        ],
+    )
+    base_path = work / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    transcript_path = work / "edited_transcript.json"
+    write_json_atomic(transcript_path, _transcript(video))
+    job = JobState(
+        job_id="shorts-job",
+        project_dir=str(work),
+        source_video=str(video.resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_path.resolve()),
+        completed_stages=["cut"],
+        manifests={},
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+    return job_path
+
+
+def test_screen_speaker_split_mirrors_v1_segments(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    job_path = _job_multi_cut(tmp_path, video, cuts=3)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=0.0,
+        end_sec=8.0,
+        job_state_path=job_path,
+        layout="screen_speaker_split",
+        track_face=False,
+        short_name="short_parity",
+    )
+    assert result.layout == "screen_speaker_split"
+    payload = json.loads(
+        Path(result.base_timeline_path).read_text(
+            encoding="utf-8-sig"
+        )
+    )
+    tracks = {
+        track["name"]: track
+        for track in payload["tracks"]
+        if track["kind"] == "video"
+    }
+    v1_clips = tracks["V1"]["clips"]
+    v2_clips = tracks["V2"]["clips"]
+    assert len(v1_clips) == 3
+    assert len(v2_clips) == 3
+    for v1_clip, v2_clip in zip(v1_clips, v2_clips, strict=True):
+        assert v2_clip["timeline_in_frame"] == v1_clip["timeline_in_frame"]
+        assert v2_clip["source_in_frame"] == v1_clip["source_in_frame"]
+        assert (
+            v2_clip["duration_frames"] == v1_clip["duration_frames"]
+        )
+
+
+def test_screen_speaker_split_per_segment_crops(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vf_shorts.pipeline as pipeline_module
+    from vf_shorts.models import FaceTrackPoint
+
+    points = [
+        FaceTrackPoint(
+            time_sec=1.0,
+            cx=0.25,
+            cy=0.4,
+            bw=0.15,
+            bh=0.3,
+        ),
+        FaceTrackPoint(
+            time_sec=5.0,
+            cx=0.82,
+            cy=0.4,
+            bw=0.15,
+            bh=0.3,
+        ),
+    ]
+
+    def fake_track(*_args, **_kwargs):
+        return points, "haar_face", []
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "track_speaker_from_segments_detailed",
+        fake_track,
+    )
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    job_path = _job_multi_cut(tmp_path, video, cuts=2)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=0.0,
+        end_sec=8.0,
+        job_state_path=job_path,
+        layout="screen_speaker_split",
+        track_face=True,
+        short_name="short_segcrop",
+    )
+    payload = json.loads(
+        Path(result.base_timeline_path).read_text(
+            encoding="utf-8-sig"
+        )
+    )
+    v1 = next(
+        track
+        for track in payload["tracks"]
+        if track["name"] == "V1"
+    )
+    crops = [clip.get("crop") for clip in v1["clips"]]
+    assert len(crops) == 2
+    assert all(crop is not None for crop in crops)
+    assert crops[0]["left"] != crops[1]["left"]

@@ -1413,3 +1413,167 @@ def test_short_job_reuses_propagated_aligned_words(
     )
     assert result.reused_cut_alignments >= 1
     assert result.alignment_applied is True
+
+
+def test_smart_hygiene_capitalizes_and_glues_punctuation() -> None:
+    from vf_captions.chunker import build_caption_chunks
+
+    transcript = _transcript(
+        [
+            ("e", 0.0, 0.4),
+            ("numa", 0.4, 0.8),
+            ("entrevista", 0.8, 1.4),
+            (",", 1.4, 1.5),
+            ("OpenAI", 1.5, 2.2),
+            ("disse", 2.2, 2.8),
+        ],
+        sentence_start=0.0,
+        sentence_end=2.8,
+        duration=3.0,
+    )
+    chunks = build_caption_chunks(
+        transcript,
+        [{"start_sec": 0.0, "end_sec": 2.8}],
+        preset="editorial_gold",
+        smart_hygiene=True,
+    )
+    texts = [word.text for chunk in chunks for word in chunk.words]
+    assert texts[0] == "E"
+    assert "," not in texts
+    assert "entrevista," in texts
+    assert "OpenAI" in texts
+
+
+def test_short_job_reuses_edited_format_aligned_words(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import JobState, write_json_atomic
+    from vf_core.envelope import BaseTimeline
+    from vf_core.kdenlive import (
+        KdenliveAsset,
+        KdenliveClipItem,
+        KdenliveProfile,
+        KdenliveTrackSpec,
+    )
+
+    from vf_captions.pipeline import generate_captions_project
+
+    work = tmp_path / "short"
+    work.mkdir(parents=True)
+    video = _make_mp4(work / "source.mp4")
+    clip = KdenliveClipItem(
+        asset_id="source",
+        timeline_in_frame=0,
+        source_in_frame=30,
+        duration_frames=60,
+        av_group_key="cut-1",
+    )
+    base = BaseTimeline(
+        source_video=str(video.resolve()),
+        edited_duration_sec=2.0,
+        profile=KdenliveProfile(
+            width=1080, height=1920, fps_num=30, fps_den=1
+        ),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(video.resolve()),
+                kind="video",
+                duration_frames=120,
+                width=320,
+                height=180,
+                fps_num=30,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=[clip]),
+            KdenliveTrackSpec(name="V1", kind="video", clips=[clip]),
+        ],
+    )
+    base_path = work / "base_timeline.json"
+    write_json_atomic(base_path, base)
+    word_specs = [
+        ("fala", 0.0, 0.5, 1.0, 1.5),
+        ("simulada", 0.5, 1.0, 1.5, 2.0),
+        ("teste", 1.0, 2.0, 2.0, 3.0),
+    ]
+    transcript = EditedTranscript(
+        source_video=str(video.resolve()),
+        width=1080,
+        height=1920,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=2.0,
+        sentences=[
+            EditedSentence(
+                id=0,
+                edited_start_sec=0.0,
+                edited_end_sec=2.0,
+                source_start_sec=1.0,
+                source_end_sec=3.0,
+                text="fala simulada teste",
+                words=[
+                    EditedWord(
+                        word=word,
+                        edited_start_sec=es,
+                        edited_end_sec=ee,
+                        source_start_sec=ss,
+                        source_end_sec=se,
+                    )
+                    for word, es, ee, ss, se in word_specs
+                ],
+            )
+        ],
+    )
+    transcript_path = work / "edited_transcript.json"
+    write_json_atomic(transcript_path, transcript)
+    aligned_path = work / "aligned_words.json"
+    aligned_path.write_text(
+        json.dumps(
+            {
+                "version": "vf-cut-test",
+                "entries": {
+                    "c1": [
+                        {
+                            "text": "fala",
+                            "edited_start_sec": 0.0,
+                            "edited_end_sec": 0.5,
+                        },
+                        {
+                            "text": "simulada",
+                            "edited_start_sec": 0.5,
+                            "edited_end_sec": 1.0,
+                        },
+                        {
+                            "text": "teste",
+                            "edited_start_sec": 1.0,
+                            "edited_end_sec": 2.0,
+                        },
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    job = JobState(
+        job_id="short_01",
+        project_dir=str(work),
+        source_video=str(video.resolve()),
+        base_video="",
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_path.resolve()),
+        cut_aligned_words_path=str(aligned_path.resolve()),
+        completed_stages=["cut", "shorts"],
+        manifests={},
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+
+    result = generate_captions_project(
+        output_dir=tmp_path / "out",
+        job_state_path=job_path,
+        caption_mode="full",
+        align_words="auto",
+    )
+    assert result.reused_cut_alignments >= 1

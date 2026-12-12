@@ -594,7 +594,7 @@ def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
 
 
 def test_public_phase5_api() -> None:
-    assert vf_core.__version__ == "1.8.0"
+    assert vf_core.__version__ == "1.9.0"
     assert callable(vf_core.configure_clean_cli)
     assert callable(vf_core.map_edited_window_to_source)
     assert callable(vf_core.canonical_final_kdenlive_path)
@@ -1444,3 +1444,165 @@ def test_validator_v4_only_at_z30(tmp_path: Path) -> None:
     assert result30["video_track_roles"].get("V4") == (
         "presenter_matte"
     )
+
+
+def test_validate_editorial_checks_detects_problems(
+    tmp_path: Path,
+) -> None:
+    kdenlive, job_path, out_dir = _project(tmp_path)
+    manifests_dir = Path(job_path).parent / "manifests"
+    # Opaque dummy webm (not a real VP9a file) as a motion graphic.
+    opaque = tmp_path / "opaque.webm"
+    opaque.write_bytes(b"not a real webm")
+    presenter = tmp_path / "presenter.mp4"
+    presenter.write_bytes(b"presenter")
+    motion = StageManifest(
+        stage="motion",
+        base_video="/tmp/source.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="gfx_opaque",
+                stage="motion",
+                kind="video",
+                path=str(opaque),
+                start_sec=0.5,
+                end_sec=2.5,
+                duration_sec=2.0,
+                z_hint=20,
+            ),
+            AssetEntry(
+                asset_id="presenter_fg",
+                stage="motion",
+                kind="video",
+                path=str(presenter),
+                start_sec=1.0,
+                end_sec=3.0,
+                duration_sec=2.0,
+                z_hint=30,
+            ),
+        ],
+        created_at_utc="2026-12-10T00:00:00Z",
+    )
+    motion_path = manifests_dir / "motion.json"
+    write_json_atomic(motion_path, motion)
+    # Duplicate the broll source path under a second asset id.
+    broll_payload = json.loads(
+        (manifests_dir / "broll.json").read_text(encoding="utf-8")
+    )
+    duplicate = dict(broll_payload["assets"][0])
+    duplicate["asset_id"] = "broll_clip_copy"
+    broll_payload["assets"].append(duplicate)
+    (manifests_dir / "broll.json").write_text(
+        json.dumps(broll_payload), encoding="utf-8"
+    )
+    job_payload = json.loads(
+        Path(job_path).read_text(encoding="utf-8-sig")
+    )
+    job_payload["manifests"]["motion"] = str(motion_path)
+    Path(job_path).write_text(
+        json.dumps(job_payload), encoding="utf-8"
+    )
+
+    result = validate_final_project(kdenlive, job_path)
+    checks = result["editorial_checks"]
+    assert checks["motion_alpha_ok"] is False
+    assert "gfx_opaque" in checks["motion_missing_alpha"]
+    assert "motion_webm_missing_alpha" in result["warnings"]
+    assert checks["broll_duplicate_sources"]
+    assert checks["broll_windows_total"] >= 1
+    assert checks["broll_windows_with_video"] >= 1
+    overlaps = checks["v3_v4_graphic_overlaps"]
+    assert overlaps
+    assert overlaps[0]["v3_asset_id"] == "gfx_opaque"
+    assert overlaps[0]["v4_asset_id"] == "presenter_fg"
+
+    strict = validate_final_project(
+        kdenlive, job_path, strict_editorial=True
+    )
+    assert strict["ok"] is False
+
+
+def test_directed_samples_include_all_motion_assets(
+    tmp_path: Path,
+) -> None:
+    from vf_core.qa_sheet import _directed_samples
+
+    manifests_dir = tmp_path / "manifests"
+    manifests_dir.mkdir()
+    motion_assets = []
+    for index in range(7):
+        asset = AssetEntry(
+            asset_id=f"gfx_{index}",
+            stage="motion",
+            kind="video",
+            path=f"/tmp/gfx{index}.webm",
+            start_sec=float(index * 10),
+            end_sec=float(index * 10 + 4),
+            duration_sec=4.0,
+            z_hint=20,
+            meta={"template": "kpi_counter"},
+        )
+        motion_assets.append(asset.model_dump(mode="json"))
+    motion_path = manifests_dir / "motion.json"
+    motion_path.write_text(
+        json.dumps(
+            {
+                "stage": "motion",
+                "base_video": "/tmp/source.mp4",
+                "assets": motion_assets,
+                "kdenlive_path": "",
+                "created_at_utc": "2026-12-10T00:00:00Z",
+                "meta": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    broll_path = manifests_dir / "broll.json"
+    broll_path.write_text(
+        json.dumps(
+            {
+                "stage": "broll",
+                "base_video": "/tmp/source.mp4",
+                "assets": [
+                    AssetEntry(
+                        asset_id="b1",
+                        stage="broll",
+                        kind="video",
+                        path="/tmp/b.mp4",
+                        start_sec=5.0,
+                        end_sec=8.0,
+                        duration_sec=3.0,
+                        z_hint=10,
+                    ).model_dump(mode="json")
+                ],
+                "kdenlive_path": "",
+                "created_at_utc": "2026-12-10T00:00:00Z",
+                "meta": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    job_path = tmp_path / "job_state.json"
+    job_path.write_text(
+        json.dumps(
+            {
+                "job_id": "qa-motion",
+                "project_dir": str(tmp_path),
+                "source_video": "/tmp/source.mp4",
+                "manifests": {
+                    "motion": str(motion_path),
+                    "broll": str(broll_path),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    samples = _directed_samples(
+        job_path, total_frames=30 * 90, fps=30.0, max_frames=8
+    )
+    labels = [label for _frame, label in samples]
+    for index in range(7):
+        assert any(
+            label.startswith(f"gfx_{index} @") for label in labels
+        ), labels
+    assert any(label.startswith("broll:") for label in labels)

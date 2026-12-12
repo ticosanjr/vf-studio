@@ -1949,3 +1949,49 @@ def test_apply_broll_review_overrides_one_step(
     assert manifest.assets[0].creator == "Grace Hopper"
     credits = Path(outcome["credits_path"]).read_text(encoding="utf-8")
     assert "Grace Hopper" in credits
+
+
+def test_apply_records_query_provider_meta_and_guide(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=2.5, color="blue"
+    )
+    job_path = _job_fixture(
+        tmp_path, video, duration_sec=2.0, cuts=1
+    )
+    image = _make_small_png(tmp_path / "typing.png", (40, 200, 40))
+    result = apply_broll_project(
+        output_dir=tmp_path / "meta out",
+        job_state_path=job_path,
+        placements=[
+            {
+                "asset_id": "broll_meta",
+                "local_path": str(image),
+                "kind": "image",
+                "start_sec": 0.5,
+                "end_sec": 1.5,
+                "query": "typing keyboard",
+                "provider": "wikimedia",
+            }
+        ],
+    )
+    manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    main = [
+        a for a in manifest.assets if not a.asset_id.endswith("_bg")
+    ]
+    assert main[0].meta.get("query") == "typing keyboard"
+    assert main[0].meta.get("provider") == "wikimedia"
+    root = ET.parse(result.kdenlive_path).getroot()
+    guides_prop = root.find(
+        ".//property[@name='kdenlive:sequenceproperties.guides']"
+    )
+    assert guides_prop is not None
+    guide_comments = [
+        str(item.get("comment") or "")
+        for item in json.loads(guides_prop.text or "[]")
+        if isinstance(item, dict)
+    ]
+    assert 'B-roll [wikimedia] "typing keyboard"' in guide_comments

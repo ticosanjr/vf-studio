@@ -102,6 +102,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     search_parser.add_argument("--no-cache", action="store_true")
     search_parser.add_argument("--shared-cache-dir", default="")
+    search_parser.add_argument(
+        "--source-mode",
+        choices=("auto", "approved_only", "online_only"),
+        default="auto",
+    )
+    search_parser.add_argument("--approved-dir", default="")
 
     batch_parser = subparsers.add_parser("search-batch")
     batch_parser.add_argument("--queries-file", required=True)
@@ -124,6 +130,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     batch_parser.add_argument("--no-cache", action="store_true")
     batch_parser.add_argument("--shared-cache-dir", default="")
+    batch_parser.add_argument(
+        "--source-mode",
+        choices=("auto", "approved_only", "online_only"),
+        default="auto",
+    )
+    batch_parser.add_argument("--approved-dir", default="")
 
     apply_parser = subparsers.add_parser("apply")
     apply_parser.add_argument("--output-dir", required=True)
@@ -228,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
                 allow_ai_generated=args.allow_ai_generated,
                 use_cache=not args.no_cache,
                 shared_cache_dir=args.shared_cache_dir,
+                source_mode=args.source_mode,
+                approved_dir=args.approved_dir,
             )
         )
     if args.command == "search-batch":
@@ -270,6 +284,8 @@ def main(argv: list[str] | None = None) -> int:
                 allow_ai_generated=args.allow_ai_generated,
                 use_cache=not args.no_cache,
                 shared_cache_dir=args.shared_cache_dir,
+                source_mode=args.source_mode,
+                approved_dir=args.approved_dir,
             )
         )
     if args.command == "apply":

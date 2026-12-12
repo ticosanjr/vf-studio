@@ -595,7 +595,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.8.0"
+    assert health_payload["version"] == "1.9.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -681,7 +681,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.8.0" in wrapper
+        assert "v1.9.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -1865,3 +1865,98 @@ def test_apply_webm_cache_hit_skips_rerender(
         Path(third.manifest_path), StageManifest
     )
     assert manifest3.assets[0].meta.get("cached") is False
+
+
+def test_text_behind_fallback_sign_positions_bottom(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    import vf_motion.pipeline as pipeline_module
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "detect_face_band_y",
+        lambda *_args, **_kwargs: (0.05, 0.35),
+    )
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    result = apply_motion_project(
+        output_dir=tmp_path / "fallback band out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "behind_fb",
+                "kind": "text_behind",
+                "start_sec": 4.5,
+                "end_sec": 6.0,
+                "text": "SINAL SEGURO",
+            }
+        ],
+        fallback_on_matte_error=True,
+    )
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    sign = manifest.assets[0]
+    assert sign.meta.get("fallback_band") == "bottom"
+    assert sign.meta.get("has_alpha") is True
+
+
+def test_apply_graphics_zero_overlap_and_item_fields(
+    tmp_path: Path,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    result = apply_motion_project(
+        output_dir=tmp_path / "overlap out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "gfx_a",
+                "kind": "graphic",
+                "start_sec": 0.5,
+                "end_sec": 1.5,
+                "template": "kinetic_title",
+                "params": {"title": "Titulo A"},
+                "anchor_text": "simulada",
+                "enforce_reading_time": False,
+            },
+            {
+                "asset_id": "gfx_b",
+                "kind": "graphic",
+                "start_sec": 3.5,
+                "end_sec": 6.0,
+                "template": "kinetic_title",
+                "params": {"title": "Titulo B"},
+                "enforce_reading_time": False,
+            },
+        ],
+    )
+    assert result.status == "completed"
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    graphics = sorted(
+        manifest.assets, key=lambda asset: asset.start_sec
+    )
+    assert len(graphics) == 2
+    assert all(asset.z_hint == 20 for asset in graphics)
+    first, second = graphics
+    assert second.start_sec >= first.end_sec + 0.30 - 1e-9
+
+    persisted = json.loads(
+        Path(result.result_json_path).read_text(encoding="utf-8")
+    )
+    by_id = {
+        entry["asset_id"]: entry
+        for entry in persisted["items_status"]
+    }
+    for asset_id in ("gfx_a", "gfx_b"):
+        entry = by_id[asset_id]
+        assert "planned_start_sec" in entry
+        assert "applied_start_sec" in entry
+        assert "anchor_shift_sec" in entry
+        assert entry["has_alpha"] is True
+    assert by_id["gfx_b"]["applied_start_sec"] >= (
+        by_id["gfx_a"]["applied_start_sec"] + 0.30
+    )

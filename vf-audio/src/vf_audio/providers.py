@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
@@ -17,6 +18,10 @@ from uuid import uuid4
 
 import httpx
 import numpy as np
+from vf_core.approved_media import (
+    ApprovedSourceMode,
+    list_approved_media,
+)
 from vf_core.audio import normalize_loudness_2pass, read_wav_mono_float32
 from vf_core.env import load_workspace_env
 from vf_core.ffmpeg import (
@@ -39,6 +44,7 @@ USER_AGENT = (
 HTTP_TIMEOUT_SEC = 20.0
 MAX_SFX_DURATION_SEC = 45.0
 SFX_MAX_SOURCE_DURATION_SEC = 3.5
+SFX_TRIM_FALLBACK_MAX_SEC = 12.0
 _SFX_REJECT_TERMS = (
     "laser",
     "alien",
@@ -370,7 +376,12 @@ def _is_vocal_title(title: str) -> bool:
         if not unicodedata.combining(character)
     )
     tokens = set(re.findall(r"[a-z0-9]+", folded))
-    return bool(tokens & _VOCAL_BLOCKLIST)
+    if tokens & _VOCAL_BLOCKLIST:
+        return True
+    return any(
+        phrase in folded
+        for phrase in ("hip hop vocal", "feat.", "ft.", "feat ", "ft ")
+    )
 
 
 def _safe_stem(value: str) -> str:
@@ -1272,6 +1283,10 @@ def _persist_audio_catalog(
             "source_url": candidate.source_url,
             "download_url": candidate.download_url,
             "duration_sec": candidate.duration_sec,
+            "needs_peak_trim": bool(
+                candidate.kind == "sfx"
+                and candidate.duration_sec > SFX_MAX_SOURCE_DURATION_SEC
+            ),
             "sample_rate": candidate.sample_rate,
             "channels": candidate.channels,
         }
@@ -1341,7 +1356,76 @@ def cleanup_unused_audio_pool(output_dir: Path) -> dict[str, Any]:
         "pool_dir": str(pool_dir.resolve()),
         "removed": removed,
         "removed_count": len(removed),
+        "retention_reason": (
+            "pool_originals_removed_processed_assets_kept"
+        ),
     }
+
+
+def _approved_audio_candidates(
+    query: str,
+    kind: AudioKind,
+    limit: int,
+    *,
+    approved_dir: str | Path | None,
+    search_from: Path,
+) -> list[AudioCandidate]:
+    """Ranked candidates from the approved-media folder."""
+    files = list_approved_media(
+        kind,
+        explicit_dir=approved_dir,
+        search_from=search_from,
+    )
+    tokens = [
+        token.casefold()
+        for token in re.findall(r"[A-Za-zÀ-ÿ0-9]+", query)
+        if len(token) >= 2 or token.isdigit()
+    ]
+
+    def _score(path: Path) -> int:
+        haystack = f"{path.parent.name} {path.stem}".casefold()
+        return sum(1 for token in tokens if token in haystack)
+
+    ranked = sorted(files, key=lambda p: (-_score(p), str(p)))
+    candidates: list[AudioCandidate] = []
+    for path in ranked:
+        if len(candidates) >= limit:
+            break
+        try:
+            probe = probe_media(path)
+        except CoreMediaError:
+            continue
+        if not probe.has_audio or probe.duration_sec <= 0:
+            continue
+        if kind == "sfx" and _is_speech_blocked(
+            path.name, str(path)
+        ):
+            continue
+        suffix_hash = hashlib.sha1(
+            str(path.resolve()).encode("utf-8")
+        ).hexdigest()[:6]
+        candidates.append(
+            AudioCandidate(
+                candidate_id=_safe_stem(
+                    f"approved-{path.stem}-{suffix_hash}"
+                ),
+                kind=kind,
+                provider="approved",
+                title=path.stem,
+                creator="Unknown",
+                license="local_curated",
+                license_safe=True,
+                attribution_required=False,
+                source_url=str(path.resolve()),
+                download_url=str(path.resolve()),
+                local_path=str(path.resolve()),
+                duration_sec=probe.duration_sec,
+                sample_rate=probe.sample_rate,
+                channels=probe.channels,
+                query=query,
+            )
+        )
+    return candidates
 
 
 def search_audio(
@@ -1360,6 +1444,8 @@ def search_audio(
     min_duration_sec: float | None = None,
     max_duration_sec: float | None = None,
     shared_cache_dir: str | Path | None = None,
+    source_mode: ApprovedSourceMode = "auto",
+    approved_dir: str | Path | None = None,
 ) -> tuple[list[AudioCandidate], list[str]]:
     """Cascade free providers, download valid audio and return warnings."""
     load_workspace_env()
@@ -1388,6 +1474,21 @@ def search_audio(
     output = Path(output_dir)
     results: list[AudioCandidate] = []
     warnings: list[str] = []
+    if source_mode != "online_only":
+        _approved = _approved_audio_candidates(
+            query,
+            kind,
+            limit,
+            approved_dir=approved_dir,
+            search_from=output,
+        )
+        if _approved:
+            results = _approved[:limit]
+            _persist_audio_catalog(output, results)
+            return results, warnings
+        if source_mode == "approved_only":
+            warnings.append("approved_audio_dir_empty")
+            return [], warnings
     if kind == "sfx" and providers and "coverr" in providers:
         warnings.append("coverr_supports_music_only")
     cache = (
@@ -1399,6 +1500,7 @@ def search_audio(
         else None
     )
     sfx_long_filtered = {"value": False}
+    deferred_sfx: list[tuple[str, AudioCandidate, str]] = []
     cache_key = "|".join(
         [
             kind,
@@ -1410,6 +1512,7 @@ def search_audio(
             f"local={local_audio_dir}",
             f"mindur={resolved_min_duration}",
             f"maxdur={sfx_max_duration if kind == 'sfx' else '' }",
+            f"mode={source_mode}",
             query,
         ]
     )
@@ -1548,7 +1651,15 @@ def search_audio(
                     and candidate.duration_sec > sfx_max_duration
                     and candidate.duration_sec > 0
                 ):
-                    sfx_long_filtered["value"] = True
+                    if (
+                        candidate.duration_sec
+                        <= SFX_TRIM_FALLBACK_MAX_SEC
+                    ):
+                        deferred_sfx.append(
+                            (provider, candidate, effective_query)
+                        )
+                    else:
+                        sfx_long_filtered["value"] = True
                     continue
                 if kind == "sfx" and _is_speech_blocked(
                     candidate.title,
@@ -1590,6 +1701,8 @@ def search_audio(
                 if (
                     kind == "sfx"
                     and validated.duration_sec > sfx_max_duration
+                    and validated.duration_sec
+                    > SFX_TRIM_FALLBACK_MAX_SEC
                 ):
                     sfx_long_filtered["value"] = True
                     Path(validated.local_path).unlink(missing_ok=True)
@@ -1665,6 +1778,49 @@ def search_audio(
                         break
                 if results:
                     break
+    if kind == "sfx" and deferred_sfx and len(results) < limit:
+        _trim_warned = False
+        for _provider, _cand, _eff_query in deferred_sfx:
+            if len(results) >= limit:
+                break
+            if _provider == "local":
+                results.append(_cand)
+                if not _trim_warned:
+                    warnings.append(
+                        "sfx_long_candidate_will_trim_to_peak"
+                    )
+                    _trim_warned = True
+                continue
+            try:
+                with _build_client(transport) as _client:
+                    _validated = _download_prepared(
+                        _cand,
+                        output,
+                        _client,
+                        downloads_dir=_shared_downloads_dir(
+                            output, shared_cache_dir
+                        ),
+                    )
+            except (
+                httpx.HTTPError,
+                OSError,
+                ValueError,
+            ) as _exc:
+                warnings.append(
+                    f"{_provider}: {type(_exc).__name__}: {_exc}"
+                )
+                continue
+            if _validated.duration_sec > SFX_TRIM_FALLBACK_MAX_SEC:
+                Path(_validated.local_path).unlink(missing_ok=True)
+                continue
+            if _validated.query != _eff_query:
+                _validated = _validated.model_copy(
+                    update={"query": _eff_query}
+                )
+            results.append(_validated)
+            if not _trim_warned:
+                warnings.append("sfx_long_candidate_will_trim_to_peak")
+                _trim_warned = True
     if kind == "music" and results and resolved_min_duration > 0:
         long_tracks = [
             c

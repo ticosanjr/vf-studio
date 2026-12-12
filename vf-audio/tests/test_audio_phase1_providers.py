@@ -1488,8 +1488,11 @@ def test_search_sfx_long_source_rejected_unless_max_raised(
         providers=["openverse"],
         transport=httpx.MockTransport(handler),
     )
-    assert candidates == []
-    assert "sfx_candidates_exceeded_max_duration" in warnings
+    # v1.10 rescue: 7 s clean whoosh is accepted as trim fallback
+    # (<= 12 s) instead of being discarded.
+    assert len(candidates) == 1
+    assert candidates[0].duration_sec > 3.5
+    assert "sfx_long_candidate_will_trim_to_peak" in warnings
 
     accepted, _w = search_audio(
         "whoosh",
@@ -1655,3 +1658,212 @@ def test_search_sfx_corrupt_shared_download_redownloads(
     assert len(candidates) == 1
     assert calls["cdn"] == 1
     assert (downloads / "openverse-ov-dl-1.wav").stat().st_size > 0
+
+
+def test_search_sfx_approved_auto_strict_no_http(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    approved = tmp_path / "approved" / "sfx"
+    approved.mkdir(parents=True)
+    _make_tone(approved / "whoosh_clean.wav", seconds=0.8, freq=660)
+    _make_tone(approved / "click_soft.wav", seconds=0.5, freq=880)
+    calls = {"total": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["total"] += 1
+        return httpx.Response(404)
+
+    candidates, _warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=2,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        approved_dir=str(approved),
+    )
+    assert calls["total"] == 0
+    assert [c.title for c in candidates] == [
+        "whoosh_clean",
+        "click_soft",
+    ]
+    assert all(c.provider == "approved" for c in candidates)
+
+
+def test_search_sfx_approved_empty_falls_back_online(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    empty = tmp_path / "approved_empty"
+    empty.mkdir()
+    tone = _tone_bytes(tmp_path, "fb.mp3", seconds=0.8)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-fb",
+                            "title": "whoosh soft",
+                            "duration": 0.8,
+                            "license": "cc0",
+                            "url": "https://cdn.test/fb.mp3",
+                            "foreign_landing_url": (
+                                "https://ov.test/fb"
+                            ),
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=tone)
+
+    candidates, _warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        approved_dir=str(empty),
+    )
+    assert len(candidates) == 1
+    assert candidates[0].provider == "openverse"
+
+
+def test_search_music_approved_auto_strict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    approved = tmp_path / "approved" / "music"
+    approved.mkdir(parents=True)
+    _make_tone(approved / "bed.mp3", seconds=12.0, freq=220)
+    calls = {"total": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["total"] += 1
+        return httpx.Response(404)
+
+    candidates, _warnings = search_audio(
+        "ambient",
+        tmp_path / "out",
+        kind="music",
+        limit=2,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        approved_dir=str(approved),
+    )
+    assert calls["total"] == 0
+    assert [c.title for c in candidates] == ["bed"]
+    assert candidates[0].provider == "approved"
+
+
+def test_search_sfx_long_whoosh_rescued_with_trim_flag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    tone = _tone_bytes(tmp_path, "longwhoosh.mp3", seconds=6.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-long6",
+                            "title": "whoosh soft long",
+                            "duration": 6.0,
+                            "license": "cc0",
+                            "url": "https://cdn.test/long6.mp3",
+                            "foreign_landing_url": (
+                                "https://ov.test/long6"
+                            ),
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=tone)
+
+    candidates, warnings = search_audio(
+        "whoosh",
+        tmp_path / "out",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+    )
+    assert len(candidates) == 1
+    assert candidates[0].duration_sec > 3.5
+    assert "sfx_long_candidate_will_trim_to_peak" in warnings
+    catalog = json.loads(
+        (tmp_path / "out" / "audio_catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    entry = catalog[candidates[0].candidate_id]
+    assert entry["needs_peak_trim"] is True
+
+
+def test_search_music_rejects_vocal_titles(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    tone = _tone_bytes(tmp_path, "bed12.mp3", seconds=12.0, freq=220)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-vocal",
+                            "title": "ambient vocals feat. singer",
+                            "duration": 120,
+                            "license": "cc0",
+                            "url": "https://cdn.test/vocal.mp3",
+                            "foreign_landing_url": (
+                                "https://ov.test/vocal"
+                            ),
+                        },
+                        {
+                            "id": "ov-clean",
+                            "title": "ambient instrumental",
+                            "duration": 120,
+                            "license": "cc0",
+                            "url": "https://cdn.test/clean.mp3",
+                            "foreign_landing_url": (
+                                "https://ov.test/clean"
+                            ),
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, content=tone)
+
+    candidates, _warnings = search_audio(
+        "ambient instrumental",
+        tmp_path / "out",
+        kind="music",
+        limit=2,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        allow_vocals=False,
+    )
+    assert [c.title for c in candidates] == ["ambient instrumental"]

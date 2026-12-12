@@ -7,13 +7,13 @@ sem exportadores para outros editores):
 
 | Componente | Versão | Papel |
 | --- | --- | --- |
-| [`vf-core`](vf-core/README.md) | 1.8.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
+| [`vf-core`](vf-core/README.md) | 1.9.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
 | [`vf-cut`](vf-cut/README.md) | 4.4.1 | Motor standalone de decupagem com MCP, planner e export Kdenlive-first |
-| [`vf-captions`](vf-captions/README.md) | 1.9.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
-| [`vf-broll`](vf-broll/README.md) | 1.9.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
-| [`vf-audio`](vf-audio/README.md) | 1.9.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
-| [`vf-shorts`](vf-shorts/README.md) | 1.6.0 | Shorts 9:16 com face tracking, full-face, split-screen e screen_speaker_split |
-| [`vf-motion`](vf-motion/README.md) | 1.8.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
+| [`vf-captions`](vf-captions/README.md) | 1.10.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
+| [`vf-broll`](vf-broll/README.md) | 1.10.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
+| [`vf-audio`](vf-audio/README.md) | 1.10.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
+| [`vf-shorts`](vf-shorts/README.md) | 1.7.0 | Shorts 9:16 com face tracking, full-face, split-screen e screen_speaker_split |
+| [`vf-motion`](vf-motion/README.md) | 1.9.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
 
 ## Origem
 
@@ -43,9 +43,39 @@ vf-studio/
 ├── vf-shorts/                      # Shorts 9:16 (face tracking + split)
 ├── vf-motion/                      # Web Animation alfa + 2.5D + texto atrás
 ├── recipes/                        # /teste-completo, /decupar, /youtube, /shorts
+├── docs/MIDIA_APROVADA.md          # biblioteca local de mídia aprovada
 ├── .env.example                    # modelo de chaves gratuitas opcionais
 └── releases/                       # uma pasta por versão, no máximo 3
 ```
+
+## Novidades v2.11.0
+
+- **Mídia aprovada local** (`vf-core` 1.9.0): biblioteca curada em
+  `~/.vf-studio/approved/{sfx,music,broll}` (ver
+  [`docs/MIDIA_APROVADA.md`](docs/MIDIA_APROVADA.md)) com resolução
+  por precedência, guias B-roll `B-roll [provider] "query"` e
+  `editorial_checks` no `validate-project` (alfa de motion,
+  duplicados, cobertura de janelas de 45 s e overlaps V3/V4).
+- **B-roll só com aprovados quando a pasta existe** (`vf-broll`
+  1.10.0): `source_mode` auto completa online, `approved_only` é
+  zero-HTTP, filtro NSFW fail-closed, dedup entre queries e bônus
+  de resolução no ranking.
+- **Áudio estrito com aprovados** (`vf-audio` 1.10.0): pasta
+  não-vazia ⇒ só aprovados; `whoosh` online de 3,5–12 s é resgatado
+  com trim de pico; vocais com `feat.`/`ft.` rejeitados.
+- **Alfa VP9a real** (`vf-motion` 1.9.0): WebM sem alfa reprova
+  fail-closed (`motion_webm_missing_alpha`), `quote_card` e
+  `text_behind` consertados e zero overlap V3 resolvido por
+  deslocamento/trim/descarte com telemetria.
+- **Legendas higiênicas e CTC em Shorts** (`vf-captions` 1.10.0,
+  `vf-shorts` 1.7.0): modo smart higieniza espaços/pontuação e
+  capitaliza preservando marcas, `screen_speaker_split` espelha
+  cada segmento na V2 com crop por segmento e o reuso CTC lê o
+  formato editado.
+- **`vf-cut` 4.4.1 cirúrgico**: suggestions acionáveis-ou-`None`,
+  trim fail-closed tipado, conflito drop×trim coerente, glossário
+  sem stopwords comuns, `align_scope="all_kept"` e escritas
+  Windows reforçadas.
 
 ## Novidades v2.10.0
 
@@ -326,8 +356,8 @@ são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe o bundle único `vf-studio-v2.10.0-windows.zip` em
-   [`releases/v2.10.0/`](releases/v2.10.0/) e extraia.
+1. Baixe o bundle único `vf-studio-v2.11.0-windows.zip` em
+   [`releases/v2.11.0/`](releases/v2.11.0/) e extraia.
 2. Execute **`instalar_vf_studio.bat`** uma única vez.
    Ele instala `vf-core[asr]`, `vf-cut[align]`, `vf-captions[asr,align]`,
    `vf-broll`, `vf-audio`, `vf-shorts` e `vf-motion[matte]`, valida
@@ -360,13 +390,13 @@ API ficam no modelo `.env.example` (nunca commite valores reais).
 ### Python wheels
 
 ```bash
-uv pip install vf_core-1.4.0-py3-none-any.whl
+uv pip install vf_core-1.9.0-py3-none-any.whl
 uv pip install vf_cut-4.4.1-py3-none-any.whl
-uv pip install vf_captions-1.5.0-py3-none-any.whl
-uv pip install vf_broll-1.5.0-py3-none-any.whl
-uv pip install vf_audio-1.5.0-py3-none-any.whl
-uv pip install vf_shorts-1.3.0-py3-none-any.whl
-uv pip install vf_motion-1.4.0-py3-none-any.whl
+uv pip install vf_captions-1.10.0-py3-none-any.whl
+uv pip install vf_broll-1.10.0-py3-none-any.whl
+uv pip install vf_audio-1.10.0-py3-none-any.whl
+uv pip install vf_shorts-1.7.0-py3-none-any.whl
+uv pip install vf_motion-1.9.0-py3-none-any.whl
 vf-core health
 vf-cut health
 vf-captions health
@@ -387,14 +417,15 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v2.10.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.10.0):
-**vf-studio v2.10.0 — blindagem Windows, ducking sem pumping,
-downloads compartilhados e pipeline mais rápido**, com
-`vf-core` 1.8.0, `vf-cut` 4.4.1, `vf-captions` 1.9.0,
-`vf-broll` 1.9.0, `vf-audio` 1.9.0, `vf-shorts` 1.6.0 e
-`vf-motion` 1.8.0. Assets e checksums em
-[`releases/v2.10.0/`](releases/v2.10.0/); o histórico fica nas pastas
-por versão em [`releases/`](releases/). O `v2.9.0` endureceu
+O release atual é [`v2.11.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.11.0):
+**vf-studio v2.11.0 — mídia aprovada local, guias B-roll com
+query/provider, validação editorial e alfa VP9a real**, com
+`vf-core` 1.9.0, `vf-cut` 4.4.1, `vf-captions` 1.10.0,
+`vf-broll` 1.10.0, `vf-audio` 1.10.0, `vf-shorts` 1.7.0 e
+`vf-motion` 1.9.0. Assets e checksums em
+[`releases/v2.11.0/`](releases/v2.11.0/); o histórico fica nas pastas
+por versão em [`releases/`](releases/). O `v2.10.0` blindou o
+Windows e acelerou o pipeline; o `v2.9.0` endureceu
 Windows/legendas/WebMs; o `v2.8.0` fechou o canal
 100% Kdenlive; o `v2.7.0` otimizou sem
 funcionalidades novas (thread-safety e fim dos N+1); o `v2.6.0` fechou a produção

@@ -13,6 +13,10 @@ from typing import Any, Literal
 
 from fastmcp import FastMCP
 from vf_core import __version__ as vf_core_version
+from vf_core.approved_media import (
+    list_approved_media,
+    resolve_approved_dir,
+)
 from vf_core.contracts import (
     EditedTranscript,
     JobState,
@@ -142,6 +146,15 @@ def tool_guard(fn: Callable[..., Any]) -> Callable[..., Any]:
     return guarded
 
 
+def _approved_media_health() -> dict[str, Any]:
+    return {
+        "sfx_dir": str(resolve_approved_dir("sfx")),
+        "sfx_count": len(list_approved_media("sfx")),
+        "music_dir": str(resolve_approved_dir("music")),
+        "music_count": len(list_approved_media("music")),
+    }
+
+
 def _health_payload() -> dict[str, Any]:
     ffmpeg: str | None = None
     ffprobe: str | None = None
@@ -193,6 +206,7 @@ def _health_payload() -> dict[str, Any]:
         "nvenc": nvenc_payload,
         "providers": provider_status,
         "capability_summary": capability_summary,
+        "approved_media": _approved_media_health(),
     }
 
 
@@ -389,6 +403,8 @@ def audio_search_impl(
     min_duration_sec: float | None = None,
     max_duration_sec: float | None = None,
     shared_cache_dir: str = "",
+    source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
+    approved_dir: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid audio."""
     candidates, warnings = search_audio(
@@ -404,6 +420,8 @@ def audio_search_impl(
         min_duration_sec=min_duration_sec,
         max_duration_sec=max_duration_sec,
         shared_cache_dir=shared_cache_dir or None,
+        source_mode=source_mode,
+        approved_dir=approved_dir or None,
         use_cache=use_cache,
     )
     return {
@@ -434,6 +452,8 @@ def audio_search(
     min_duration_sec: float | None = None,
     max_duration_sec: float | None = None,
     shared_cache_dir: str = "",
+    source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
+    approved_dir: str = "",
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid audio."""
     return audio_search_impl(
@@ -450,6 +470,8 @@ def audio_search(
         min_duration_sec=min_duration_sec,
         max_duration_sec=max_duration_sec,
         shared_cache_dir=shared_cache_dir,
+        source_mode=source_mode,
+        approved_dir=approved_dir,
     )
 
 

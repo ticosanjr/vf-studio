@@ -217,6 +217,7 @@ def _validate_project(args: argparse.Namespace) -> int:
                 "incomplete_attributions"
             ),
             "audio_loudness": payload.get("audio"),
+            "editorial_checks": payload.get("editorial_checks"),
             "report_path": payload.get("report_path"),
             "credits_path": payload.get("credits_path"),
         }

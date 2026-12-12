@@ -10,7 +10,9 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
 
 1. Se ainda não houver job do vídeo longo, rode `/decupar` (receita
    `vf-cut`) para obter `job_state_path`, `BaseTimeline` e
-   `EditedTranscript`.
+   `EditedTranscript`. No plano final do vídeo longo, use
+   `align_scope="all_kept"` para o `aligned_words.json` propagado
+   aos Shorts cobrir todos os clipes mantidos.
 2. `shorts_health` → `shorts_suggest_hooks(max_hooks=5)` e escolha
    **3 ganchos distintos** (se o vídeo for curto demais para 3 janelas sem
    sobreposição, avise explicitamente e gere quantas couberem).
@@ -26,7 +28,10 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
      rosto inteiro, nunca cortado na borda — e a tela apresentada na
      inferior: mesma fonte recortada longe da facecam de canto ou
      `bottom_media_path`; `bottom_fit_mode="blur_bg"` compõe fundo
-     desfocado quando a mídia inferior não for 16:9).
+     desfocado quando a mídia inferior não for 16:9). Sem
+   `bottom_media_path`, a V2 espelha **cada segmento decupado** da
+   V1 (sincronia tela/apresentador mantida após cada corte) e o
+   crop do apresentador é por segmento.
    Os três layouts (`full_face`, `split_screen`,
    `screen_speaker_split`) usam `compute_safe_face_crop`: 100% da
    caixa facial (`bw`/`bh`) dentro do crop, sem corte na borda.
@@ -38,8 +43,9 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
    preset="opus_punch", align_words="auto"` e, opcionalmente,
    `theme="bernardes_ai"` ou `channel_profile="bernardes_ai"`) sobre o
    `job_state_path`
-   daquele Short, atualizando cada `short_0X.kdenlive` **no lugar**
-   (in-place) com legendas 9:16.
+   daquele Short (reusa o alinhamento CTC propagado pelo
+   `vf-shorts` — confira `reused_cut_alignments >= 1`), atualizando
+   cada `short_0X.kdenlive` **no lugar** (in-place) com legendas 9:16.
 
 ## Entrega
 

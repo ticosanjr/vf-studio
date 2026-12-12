@@ -1661,4 +1661,41 @@ def test_envelope_guides_skip_suppressed_broll(tmp_path: Path) -> None:
     )
     guides2 = _json.loads((guides_prop2.text or "[]") if guides_prop2 is not None else "[]")
     comments2 = [str(item.get("comment") or "") for item in guides2]
-    assert any("B-roll broll_one" in c for c in comments2)
+    assert any(c.startswith("B-roll [") for c in comments2)
+
+
+def test_envelope_broll_guide_shows_provider_and_query() -> None:
+    from vf_core.contracts import AssetEntry
+    from vf_core.envelope import _envelope_guides
+    from vf_core.kdenlive import KdenliveProfile
+
+    profile = KdenliveProfile(
+        width=1280, height=720, fps_num=30, fps_den=1
+    )
+    entry = AssetEntry(
+        asset_id="uuid-raw-file-name",
+        stage="broll",
+        kind="video",
+        path="/tmp/typing.mp4",
+        start_sec=5.0,
+        end_sec=9.0,
+        duration_sec=4.0,
+        z_hint=10,
+        provider="wikimedia",
+        meta={
+            "provider": "wikimedia",
+            "query": "typing keyboard",
+        },
+    )
+    guides = _envelope_guides([("broll", entry)], [], profile)
+    comments = [g.comment for g in guides]
+    assert 'B-roll [wikimedia] "typing keyboard"' in comments
+    assert not any("uuid-raw-file-name" in c for c in comments)
+
+    without_query = entry.model_copy(
+        update={"meta": {"provider": "pexels"}}
+    )
+    guides2 = _envelope_guides(
+        [("broll", without_query)], [], profile
+    )
+    assert "B-roll [pexels]" in [g.comment for g in guides2]

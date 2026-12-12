@@ -586,6 +586,7 @@ def generate_captions_project(
         warnings_out=chunk_warnings,
         tail_linger_note_out=tail_linger_notes,
         theme=brand_theme,
+        smart_hygiene=effective_mode == "smart",
     )
     clamped_chunks_count = 0
     edited_audio = _load_edited_audio_16k(

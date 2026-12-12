@@ -20,7 +20,7 @@ def test_setup_local_creates_workspace(tmp_path) -> None:
     assert (target / "VF_CORE_GUIDE.md").is_file()
     payload = json.loads((target / "vf_core.json").read_text(encoding="utf-8"))
     assert payload["tool"] == "vf-core"
-    assert payload["version"] == "1.8.0"
+    assert payload["version"] == "1.9.0"
     assert payload["project_dir"] == str(target.resolve())
 
 
@@ -133,7 +133,7 @@ def test_setup_local_public_helpers(tmp_path: Path) -> None:
         find_package_project_root,
     )
 
-    assert vf_core.__version__ == "1.8.0"
+    assert vf_core.__version__ == "1.9.0"
     root = find_package_project_root(
         Path(vf_core.__file__), "vf-core"
     )

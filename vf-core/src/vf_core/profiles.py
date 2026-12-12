@@ -29,6 +29,7 @@ class ChannelProfile(BaseModel):
     speaker_x_hint: float | None = None
     local_music_dir: str = ""
     local_sfx_dir: str = ""
+    local_broll_dir: str = ""
     default_glossary: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")

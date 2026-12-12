@@ -1870,7 +1870,7 @@ wheels = [
 
 [[package]]
 name = "vf-audio"
-version = "1.9.0"
+version = "1.10.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastmcp" },
@@ -1904,7 +1904,7 @@ dev = [
 
 [[package]]
 name = "vf-core"
-version = "1.8.0"
+version = "1.9.0"
 source = { editable = "../vf-core" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },

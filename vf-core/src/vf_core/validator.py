@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from .contracts import write_json_atomic
+from .ffmpeg import probe_webm_has_alpha
 from .kdenlive import validate_kdenlive_file
 from .workspace import write_text_atomic
 
@@ -414,6 +415,109 @@ def _credits_markdown(
     return "\n".join(lines)
 
 
+def _editorial_checks(
+    manifests: list[tuple[str, Path, dict[str, Any]]],
+    bases: list[Path],
+) -> dict[str, Any]:
+    """Editorial sanity checks over motion/broll manifests.
+
+    Verifies real alpha on motion WebMs, duplicated B-roll
+    sources, 45 s window coverage (video/image) and V3/V4
+    graphic overlaps.
+    """
+    motion_missing_alpha: list[str] = []
+    source_counts: dict[str, int] = {}
+    broll_assets: list[dict[str, Any]] = []
+    v3_assets: list[tuple[str, float, float]] = []
+    v4_assets: list[tuple[str, float, float]] = []
+    max_end = 0.0
+    for stage, manifest_path, payload in manifests:
+        assets = payload.get("assets")
+        if not isinstance(assets, list):
+            continue
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            if asset.get("approved") is False:
+                continue
+            try:
+                start = float(asset.get("start_sec") or 0.0)
+                end = float(asset.get("end_sec") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            max_end = max(max_end, end)
+            asset_id = str(asset.get("asset_id") or "")
+            raw_path = str(asset.get("path") or "")
+            if stage == "motion":
+                if raw_path.casefold().endswith(".webm"):
+                    resolved = _resolve(
+                        raw_path, [manifest_path.parent, *bases]
+                    )
+                    if resolved.is_file() and not probe_webm_has_alpha(
+                        resolved
+                    ):
+                        motion_missing_alpha.append(
+                            asset_id or resolved.name
+                        )
+                try:
+                    z_hint = int(asset.get("z_hint", 20))
+                except (TypeError, ValueError):
+                    z_hint = 20
+                if 15 <= z_hint <= 25:
+                    v3_assets.append((asset_id, start, end))
+                elif z_hint >= 26:
+                    v4_assets.append((asset_id, start, end))
+            elif stage == "broll":
+                broll_assets.append(asset)
+                if raw_path:
+                    resolved = _resolve(
+                        raw_path, [manifest_path.parent, *bases]
+                    )
+                    key = os.path.normcase(str(resolved.resolve()))
+                    source_counts[key] = source_counts.get(key, 0) + 1
+    windows_total = int(math.ceil(max_end / 45.0)) if max_end > 0 else 0
+    windows_with_video = 0
+    windows_with_image = 0
+    for window_index in range(windows_total):
+        win_start = window_index * 45.0
+        win_end = win_start + 45.0
+        kinds = {
+            str(asset.get("kind") or "")
+            for asset in broll_assets
+            if float(asset.get("start_sec") or 0.0) < win_end
+            and float(asset.get("end_sec") or 0.0) > win_start
+        }
+        if "video" in kinds:
+            windows_with_video += 1
+        if "image" in kinds:
+            windows_with_image += 1
+    overlaps: list[dict[str, Any]] = []
+    for v3_id, v3_start, v3_end in v3_assets:
+        for v4_id, v4_start, v4_end in v4_assets:
+            overlap_start = max(v3_start, v4_start)
+            overlap_end = min(v3_end, v4_end)
+            if overlap_end > overlap_start:
+                overlaps.append(
+                    {
+                        "v3_asset_id": v3_id,
+                        "v4_asset_id": v4_id,
+                        "start_sec": round(overlap_start, 6),
+                        "end_sec": round(overlap_end, 6),
+                    }
+                )
+    return {
+        "motion_alpha_ok": not motion_missing_alpha,
+        "motion_missing_alpha": motion_missing_alpha,
+        "broll_duplicate_sources": sorted(
+            path for path, count in source_counts.items() if count > 1
+        ),
+        "broll_windows_total": windows_total,
+        "broll_windows_with_video": windows_with_video,
+        "broll_windows_with_image": windows_with_image,
+        "v3_v4_graphic_overlaps": overlaps,
+    }
+
+
 def validate_final_project(
     kdenlive_path: Path,
     job_state_path: Path,
@@ -421,6 +525,7 @@ def validate_final_project(
     output_dir: Path | None = None,
     require_zero_mp4: bool = True,
     write_reports: bool = True,
+    strict_editorial: bool = False,
 ) -> dict[str, Any]:
     """Validate a final cumulative project and (optionally) write reports.
 
@@ -619,6 +724,11 @@ def validate_final_project(
         warnings.append(
             "incomplete_attributions: " + ", ".join(incomplete)
         )
+    editorial_checks = _editorial_checks(
+        manifests, [job_path.parent, kdenlive.parent, out_dir]
+    )
+    if editorial_checks["motion_missing_alpha"]:
+        warnings.append("motion_webm_missing_alpha")
 
     ok = bool(
         job_ok
@@ -626,6 +736,10 @@ def validate_final_project(
         and internal_added_ok
         and files_ok
         and mp4_ok
+        and not (
+            strict_editorial
+            and editorial_checks["motion_missing_alpha"]
+        )
     )
 
     report_path: Path | None = None
@@ -655,6 +769,7 @@ def validate_final_project(
         "attributions": attributions,
         "incomplete_attributions": incomplete,
         "attributions_complete": not incomplete,
+        "editorial_checks": editorial_checks,
         "errors": errors,
         "warnings": warnings,
         "report_path": str(report_path) if report_path else None,

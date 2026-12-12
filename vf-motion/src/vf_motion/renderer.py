@@ -27,6 +27,14 @@ from vf_core.kdenlive import KdenliveCornersSpec
 from vf_core.progress import TaskProgress, compute_task_timeout
 
 
+class MotionRenderError(RuntimeError):
+    """Render failure with a stable machine-readable code."""
+
+    def __init__(self, code: str, message: str = "") -> None:
+        super().__init__(message or code)
+        self.code = code
+
+
 def perspective_preset_corners(
     preset: str,
     *,
@@ -415,6 +423,8 @@ def _render_html_alpha_webm_sync(
                         "yuva420p",
                         "-auto-alt-ref",
                         "0",
+                        "-lag-in-frames",
+                        "0",
                         "-row-mt",
                         "1",
                         "-cpu-used",
@@ -424,7 +434,7 @@ def _render_html_alpha_webm_sync(
                         "-b:v",
                         "0",
                         "-crf",
-                        "30",
+                        "28",
                         str(temporary),
                     ],
                     stdin=subprocess.PIPE,
@@ -487,7 +497,11 @@ def _render_html_alpha_webm_sync(
                         pass
         probe = probe_media(temporary)
         if not probe.has_video or not probe_webm_has_alpha(temporary):
-            raise ValueError("invalid_alpha_webm")
+            raise MotionRenderError(
+                "motion_webm_missing_alpha",
+                "alpha webm encode failed alpha verification: "
+                f"{temporary}",
+            )
         temporary.replace(dest)
         return probe_media(dest)
     finally:

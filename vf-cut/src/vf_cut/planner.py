@@ -10,7 +10,7 @@ from typing import Literal
 import numpy as np
 
 from . import (
-    aligner,
+    aligner,  # noqa: F401  (re-exported: tests patch planner.aligner)
     planner_build,
     planner_gates,
     planner_reports,
@@ -364,6 +364,7 @@ def build_cut_plan(
     remove_trim_clip_ids: Sequence[int] = (),
     verify_audio: bool = False,
     verify_model_factory: Callable[..., object] | None = None,
+    align_scope: Literal["trimmed", "all_kept"] = "trimmed",
 ) -> CutPlan:
     """Load a work directory, build the plan and write JSON + audit files."""
     work = Path(work_dir)
@@ -536,27 +537,19 @@ def build_cut_plan(
     planning_clips = loaded_clips
     aligned_clip_ids: list[int] = []
     aligner_error: str | None = None
-    if base_trims:
-        wav_path = work / "analysis_16k.wav"
-        if wav_path.is_file():
-            audio_16k = load_wav_16k_float32(wav_path)
-            hf_rms = compute_hf_rms_db_10ms(audio_16k)
-            (
-                planning_clips,
-                aligned_clip_ids,
-                aligner_error,
-            ) = aligner.align_clips_for_trims(
-                loaded_clips,
-                {trim.clip_id for trim in base_trims},
-                audio_16k,
-                work,
-                language=verify_language,
-                write_cache=not dry_run,
-            )
-        else:
-            aligner_error = (
-                "analysis_16k.wav missing; rerun cut_analyze"
-            )
+    (
+        planning_clips,
+        aligned_clip_ids,
+        aligner_error,
+        hf_rms,
+    ) = planner_build._align_planning_clips(
+        loaded_clips,
+        base_trims,
+        work=work,
+        align_scope=align_scope,
+        dry_run=dry_run,
+        verify_language=verify_language,
+    )
     build = _build_clip_plan(
         media=media,
         clips=planning_clips,

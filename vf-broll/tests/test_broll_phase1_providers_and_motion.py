@@ -1726,8 +1726,10 @@ def test_search_broll_batch_dedup_and_single_catalog_write(
         "ALPHA  scene",
         "beta scene",
     ]
-    assert all(len(entry["items"]) == 1 for entry in results)
+    assert len(results[0]["items"]) == 1
     assert results[0]["items"] == results[1]["items"]
+    # Cross-query dedup: beta's only hit was already claimed by alpha.
+    assert results[2]["items"] == []
     assert sorted(set(api_queries)) == ["alpha scene", "beta scene"]
     assert persist_calls["count"] == 1
     catalog = json.loads(
@@ -2017,7 +2019,9 @@ def test_search_batch_429_circuit_breaker_opens(
     # Without a breaker every query would retry pexels (>= 15 calls);
     # the breaker opens after 3 failed invocations (<= 12 raw calls).
     assert counts["pexels"] <= 12
-    assert all(entry["items"] for entry in results)
+    # Cross-query dedup: the shared fallback candidate is
+    # claimed once; at least one slot proves the fallback.
+    assert any(entry["items"] for entry in results)
 
 
 def test_search_batch_warnings_deduped_and_capped(tmp_path: Path) -> None:
@@ -2230,3 +2234,284 @@ def test_search_broll_image_ranking_prefers_higher_resolution(
         use_cache=False,
     )
     assert [c.width for c in candidates] == [1920, 1024]
+
+
+def _approved_dir(tmp_path: Path, names: list[str]) -> Path:
+    directory = tmp_path / "approved_broll"
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        _write_png(directory / name, 800, 600)
+    return directory
+
+
+def test_search_broll_unsafe_content_rejected_before_download(
+    tmp_path: Path,
+) -> None:
+    calls = {"cdn": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-unsafe",
+                            "title": "CCTV shooting footage",
+                            "license": "cc0",
+                            "url": "https://cdn.test/u.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/u"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        }
+                    ]
+                },
+            )
+        calls["cdn"] += 1
+        return httpx.Response(200, content=_png_bytes(800, 600))
+
+    candidates, _warnings = search_broll(
+        "city",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+    )
+    assert candidates == []
+    assert calls["cdn"] == 0
+
+
+def test_search_broll_long_video_metadata_prefiltered(
+    tmp_path: Path,
+) -> None:
+    calls = {"cdn": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-long",
+                            "title": "city timelapse long",
+                            "duration": 400,
+                            "license": "cc0",
+                            "url": "https://cdn.test/long.mp4",
+                            "foreign_landing_url": (
+                                "https://openverse.test/long"
+                            ),
+                            "width": 1920,
+                            "height": 1080,
+                        }
+                    ]
+                },
+            )
+        calls["cdn"] += 1
+        return httpx.Response(404)
+
+    candidates, _warnings = search_broll(
+        "city timelapse",
+        tmp_path / "out",
+        kind="video",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+    )
+    assert candidates == []
+    assert calls["cdn"] == 0
+
+
+def test_search_batch_approved_auto_zero_http_when_enough(
+    tmp_path: Path,
+) -> None:
+    from vf_broll.providers import search_broll_batch
+
+    approved = _approved_dir(
+        tmp_path, ["alpha.png", "beta.png", "gamma.png"]
+    )
+    calls = {"total": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["total"] += 1
+        return httpx.Response(404)
+
+    results, _warnings = search_broll_batch(
+        ["alpha", "beta", "gamma"],
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        approved_dir=str(approved),
+    )
+    assert calls["total"] == 0
+    all_items = [entry["items"][0] for entry in results]
+    assert len(all_items) == 3
+    assert all(item.provider == "approved" for item in all_items)
+    assert len({item.candidate_id for item in all_items}) == 3
+
+
+def test_search_batch_approved_auto_completes_online(
+    tmp_path: Path,
+) -> None:
+    from vf_broll.providers import search_broll_batch
+
+    approved = _approved_dir(
+        tmp_path, ["alpha.png", "beta.png", "gamma.png"]
+    )
+    image_bytes = _png_bytes(800, 600)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            query = request.url.params.get("q", "")
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": f"ov-{query}",
+                            "title": f"{query} online",
+                            "license": "cc0",
+                            "url": f"https://cdn.test/{query}.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/x"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=image_bytes)
+
+    results, _warnings = search_broll_batch(
+        ["alpha", "beta", "gamma", "delta", "epsilon"],
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        approved_dir=str(approved),
+    )
+    all_items = [entry["items"][0] for entry in results]
+    assert len(all_items) == 5
+    assert (
+        sum(1 for item in all_items if item.provider == "approved") == 3
+    )
+    assert (
+        sum(1 for item in all_items if item.provider == "openverse") == 2
+    )
+    assert len({item.candidate_id for item in all_items}) == 5
+
+
+def test_search_broll_approved_only_empty_dir_no_http(
+    tmp_path: Path,
+) -> None:
+    calls = {"total": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["total"] += 1
+        return httpx.Response(404)
+
+    empty = tmp_path / "empty_approved"
+    empty.mkdir()
+    candidates, warnings = search_broll(
+        "cidade",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=2,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        source_mode="approved_only",
+        approved_dir=str(empty),
+    )
+    assert candidates == []
+    assert "approved_broll_dir_empty" in warnings
+    assert calls["total"] == 0
+
+
+def test_search_batch_cross_query_dedup_and_catalog_queries(
+    tmp_path: Path,
+) -> None:
+    from vf_broll.providers import search_broll_batch
+
+    image_bytes = _png_bytes(800, 600)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-shared",
+                            "title": "cidade azul verde",
+                            "license": "cc0",
+                            "url": "https://cdn.test/shared.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/shared"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        },
+                        {
+                            "id": "ov-second",
+                            "title": "cidade azul",
+                            "license": "cc0",
+                            "url": "https://cdn.test/second.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/second"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, content=image_bytes)
+
+    results, _warnings = search_broll_batch(
+        ["cidade azul", "cidade verde"],
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+    )
+    ids = [entry["items"][0].candidate_id for entry in results]
+    assert len(ids) == 2
+    assert len(set(ids)) == 2
+
+    catalog = json.loads(
+        (tmp_path / "out" / "broll_catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    shared_entry = next(
+        entry
+        for entry in catalog.values()
+        if entry.get("candidate_id") == ids[0]
+        or "shared" in str(entry.get("local_path") or "")
+    )
+    assert shared_entry["queries"]
+    assert shared_entry["provider"]

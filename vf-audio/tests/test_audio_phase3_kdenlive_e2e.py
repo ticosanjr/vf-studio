@@ -1119,3 +1119,52 @@ def test_apply_music_candidate_id_pure_without_asset_id(
     bases = {a.asset_id.rsplit("_s", 1)[0] for a in music_assets}
     assert bases == {"cand-99"}
     assert music_assets[0].creator == "Studio"
+
+
+def test_apply_sfx_long_trimmed_to_peak_window(
+    tmp_path: Path,
+) -> None:
+    import wave as wav_module
+
+    from vf_core.ffmpeg import probe_media
+
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    job_path, _ass = _job(tmp_path, video, with_layers=True)
+    long_sfx = tmp_path / "whoosh_long.wav"
+    sample_rate = 48000
+    total = 6 * sample_rate
+    samples = bytearray(total * 2)
+    for index in range(
+        int(2.8 * sample_rate), int(3.2 * sample_rate)
+    ):
+        value = int(16000 * (1 if index % 2 == 0 else -1))
+        samples[index * 2 : index * 2 + 2] = value.to_bytes(
+            2, "little", signed=True
+        )
+    with wav_module.open(str(long_sfx), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes(bytes(samples))
+
+    result = apply_audio_project(
+        output_dir=tmp_path / "trim out",
+        job_state_path=job_path,
+        sfx=[
+            {
+                "asset_id": "whoosh_long",
+                "local_path": str(long_sfx),
+                "at_sec": 1.0,
+                "max_duration_sec": 1.5,
+                "category": "whoosh",
+                "align_peak": True,
+            }
+        ],
+        normalize_dialogue=False,
+    )
+    assert result.sfx_count == 1
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    asset = manifest.assets[0]
+    assert asset.duration_sec <= 1.5
+    prepared_probe = probe_media(asset.path)
+    assert prepared_probe.duration_sec <= 1.6
