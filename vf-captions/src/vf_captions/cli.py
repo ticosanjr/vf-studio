@@ -109,6 +109,9 @@ def main(argv: list[str] | None = None) -> int:
         default=30.0,
     )
     generate_parser.add_argument(
+        "--min-gap-sec", type=float, default=18.0, dest="min_gap_sec"
+    )
+    generate_parser.add_argument(
         "--smart-max-moments",
         type=int,
         default=0,
@@ -277,6 +280,7 @@ def main(argv: list[str] | None = None) -> int:
                 caption_mode=args.caption_mode,
                 first_seconds=args.first_seconds,
                 smart_max_moments=args.smart_max_moments,
+                min_gap_sec=args.min_gap_sec,
                 smart_hook_preset=args.smart_hook_preset,
                 highlight_mode=args.highlight_mode,
                 max_words_per_line=args.max_words_per_line,

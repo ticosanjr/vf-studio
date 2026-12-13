@@ -114,7 +114,7 @@ def _build_parser() -> argparse.ArgumentParser:
     plan.add_argument(
         "--aggressiveness",
         choices=["relaxed", "balanced", "tight"],
-        default="balanced",
+        default="tight",
     )
     plan.add_argument(
         "--cut-mode",
@@ -212,13 +212,13 @@ def _build_parser() -> argparse.ArgumentParser:
     reuse.add_argument("--channel-profile", default="")
     reuse.add_argument(
         "--aggressiveness",
-        choices=["relaxed", "balanced", "tight"],
-        default="tight",
+        choices=["relaxed", "balanced", "tight", ""],
+        default="",
     )
     reuse.add_argument(
         "--cut-mode",
-        choices=["hard", "j_cut", "l_cut"],
-        default="hard",
+        choices=["hard", "j_cut", "l_cut", ""],
+        default="",
     )
 
     locate = subparsers.add_parser("locate-phrase")

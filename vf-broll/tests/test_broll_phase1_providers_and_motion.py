@@ -2732,3 +2732,238 @@ def test_sparse_slots_avoid_v1_camera_fx_windows() -> None:
         slot.end_sec <= 10.0 or slot.start_sec >= 20.0
         for slot in slots
     )
+
+
+def _pixabay_handler(hits: list[dict], downloads: list[str]):
+    image_bytes = _png_bytes(800, 600)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://pixabay.com/api/"):
+            return httpx.Response(200, json={"hits": hits})
+        if url.startswith("https://cdn.test/"):
+            downloads.append(url)
+            return httpx.Response(200, content=image_bytes)
+        return httpx.Response(404)
+
+    return handler
+
+
+def _pixabay_hit(item_id: int, tags: str, **extra: object) -> dict:
+    hit: dict = {
+        "id": item_id,
+        "tags": tags,
+        "user": "tester",
+        "pageURL": f"https://pixabay.test/{item_id}",
+        "fullHDURL": f"https://cdn.test/{item_id}.png",
+        "imageWidth": 800,
+        "imageHeight": 600,
+    }
+    hit.update(extra)
+    return hit
+
+
+def test_search_broll_filters_ai_generated_pixabay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PIXABAY_API_KEY", "test-key")
+    monkeypatch.setenv(
+        "VF_STUDIO_MEDIA_POOL_DIR", str(tmp_path / "pool")
+    )
+    downloads: list[str] = []
+    hits = [
+        _pixabay_hit(101, "robot, ai generated, art"),
+        _pixabay_hit(102, "robot, technology"),
+        _pixabay_hit(103, "robot, machine", is_ai=True),
+    ]
+
+    candidates, _warnings = search_broll(
+        "robot",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=5,
+        providers=["pixabay"],
+        transport=httpx.MockTransport(_pixabay_handler(hits, downloads)),
+        allow_ai_generated=False,
+        use_cache=False,
+    )
+
+    assert [c.candidate_id for c in candidates] == ["pixabay-image-102"]
+    assert downloads == ["https://cdn.test/102.png"]
+
+
+def test_search_broll_exclude_candidate_ids_and_catalog(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PIXABAY_API_KEY", "test-key")
+    monkeypatch.setenv(
+        "VF_STUDIO_MEDIA_POOL_DIR", str(tmp_path / "pool")
+    )
+    hits = [
+        _pixabay_hit(201, "robot, technology"),
+        _pixabay_hit(202, "robot, machine"),
+    ]
+    downloads: list[str] = []
+    transport = httpx.MockTransport(_pixabay_handler(hits, downloads))
+    output = tmp_path / "out"
+
+    first, _w1 = search_broll(
+        "robot",
+        output,
+        kind="image",
+        orientation="landscape",
+        limit=2,
+        providers=["pixabay"],
+        transport=transport,
+        use_cache=False,
+    )
+    assert {c.candidate_id for c in first} == {
+        "pixabay-image-201",
+        "pixabay-image-202",
+    }
+
+    second, warnings2 = search_broll(
+        "robot",
+        output,
+        kind="image",
+        orientation="landscape",
+        limit=2,
+        providers=["pixabay"],
+        transport=transport,
+        use_cache=False,
+        exclude_candidate_ids=["pixabay-image-202"],
+    )
+    assert [c.candidate_id for c in second] == ["pixabay-image-201"]
+    assert any(
+        "broll_duplicate_candidate_excluded" in warning
+        for warning in warnings2
+    )
+    catalog = json.loads(
+        (output / "broll_catalog.json").read_text(encoding="utf-8")
+    )
+    entry = catalog["pixabay-image-202"]
+    assert "robot" in entry["queries_matched"]
+
+
+def test_search_broll_reuses_global_pool_without_download(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PIXABAY_API_KEY", "test-key")
+    monkeypatch.setenv(
+        "VF_STUDIO_MEDIA_POOL_DIR", str(tmp_path / "pool")
+    )
+    monkeypatch.delenv(
+        "VF_STUDIO_DISABLE_SHARED_CACHE", raising=False
+    )
+    monkeypatch.delenv("VF_STUDIO_CACHE_DIR", raising=False)
+    hits = [_pixabay_hit(301, "robot, technology")]
+    downloads1: list[str] = []
+    first, _w1 = search_broll(
+        "robot",
+        tmp_path / "proj1",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["pixabay"],
+        transport=httpx.MockTransport(
+            _pixabay_handler(hits, downloads1)
+        ),
+        use_cache=False,
+    )
+    assert len(first) == 1
+    assert downloads1 == ["https://cdn.test/301.png"]
+    assert (tmp_path / "pool" / "broll").is_dir()
+
+    downloads2: list[str] = []
+    second, _w2 = search_broll(
+        "robot",
+        tmp_path / "proj2",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["pixabay"],
+        transport=httpx.MockTransport(
+            _pixabay_handler(hits, downloads2)
+        ),
+        use_cache=False,
+    )
+    assert len(second) == 1
+    assert downloads2 == []
+    assert Path(second[0].local_path).is_file()
+
+
+def test_suggest_slots_visual_english_queries_and_anchor() -> None:
+    from vf_core.contracts import (
+        EditedSentence,
+        EditedTranscript,
+        EditedWord,
+    )
+
+    from vf_broll.slot_selector import suggest_broll_slots
+
+    def sentence(
+        sentence_id: int,
+        words: list[tuple[str, float, float]],
+    ) -> EditedSentence:
+        return EditedSentence(
+            id=sentence_id,
+            edited_start_sec=words[0][1],
+            edited_end_sec=words[-1][2],
+            source_start_sec=words[0][1],
+            source_end_sec=words[-1][2],
+            text=" ".join(word for word, _s, _e in words),
+            words=[
+                EditedWord(
+                    word=word,
+                    edited_start_sec=start,
+                    edited_end_sec=end,
+                    source_start_sec=start,
+                    source_end_sec=end,
+                )
+                for word, start, end in words
+            ],
+        )
+
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=30.0,
+        sentences=[
+            sentence(
+                0,
+                [
+                    ("entao", 0.0, 0.4),
+                    ("o", 0.4, 0.5),
+                    ("SamAltman", 0.5, 1.2),
+                    ("falava", 1.2, 1.8),
+                    ("sobre", 1.8, 2.2),
+                    ("inteligencia", 2.2, 3.0),
+                    ("artificial", 3.0, 3.8),
+                    ("usando", 3.8, 4.4),
+                    ("computador", 4.4, 5.2),
+                ],
+            )
+        ],
+    )
+
+    slots = suggest_broll_slots(
+        transcript,
+        pair_video_and_image=False,
+        skip_initial_sec=0.0,
+        min_gap_sec=0.0,
+        variable_pacing=True,
+    )
+
+    assert slots
+    for slot in slots:
+        assert slot.start_sec <= slot.anchor_word_sec <= slot.end_sec
+        for query in slot.suggested_queries:
+            for fragment in ("falava", "usando", "entao"):
+                assert fragment not in query.casefold()

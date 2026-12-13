@@ -384,19 +384,43 @@ def select_smart_caption_ranges(
         )
     else:
         effective_max_moments = max_moments
+    target_moments: int | None = None
+    effective_min_gap_sec = float(min_gap_sec)
+    effective_coverage_ratio = float(max_coverage_ratio)
     if captions_per_minute is not None and captions_per_minute > 0:
-        # Density budget from the channel profile: moments per
-        # minute over the whole timeline (window only documents
-        # the reference cadence, e.g. 3 per 45 s at 4.0/min).
-        budget = max(
+        # Density target from the channel profile: a real target
+        # the selection strives for (e.g. 4.0/min ~ 3 per 45 s),
+        # not a hard cap -- auto budgets grow to reach it and the
+        # gap relaxes so the cadence is physically reachable.
+        target_moments = max(
             1,
             int(
-                float(captions_per_minute)
-                * float(transcript.edited_duration_sec)
-                / 60.0
+                round(
+                    float(transcript.edited_duration_sec)
+                    / 60.0
+                    * float(captions_per_minute)
+                )
             ),
         )
-        effective_max_moments = min(effective_max_moments, budget)
+        if max_moments <= 0:
+            effective_max_moments = max(
+                effective_max_moments, target_moments
+            )
+        effective_min_gap_sec = min(
+            float(min_gap_sec),
+            max(
+                3.0,
+                (
+                    float(transcript.edited_duration_sec)
+                    / max(1, target_moments)
+                )
+                * 0.45,
+            ),
+        )
+        if float(captions_per_minute) >= 3.5:
+            effective_coverage_ratio = max(
+                effective_coverage_ratio, 0.55
+            )
     resolved_exclude_terms: tuple[str, ...] = (
         _DEFAULT_EXCLUDE_TERMS
         if exclude_terms is None
@@ -506,13 +530,16 @@ def select_smart_caption_ranges(
         if len(selected) >= effective_max_moments:
             break
         if not _ends_complete_sentence(candidate.text) and any(
-            _distance(candidate, complete) < min_gap_sec
+            _distance(candidate, complete) < effective_min_gap_sec
             for complete in body_complete_pool
         ):
             # A complete-sentence candidate exists in this coverage
             # window: never fall back to the truncated fragment.
             continue
-        if any(_distance(candidate, item) < min_gap_sec for item in selected):
+        if any(
+            _distance(candidate, item) < effective_min_gap_sec
+            for item in selected
+        ):
             continue
         if duration > 60.0:
             projected = (
@@ -532,4 +559,56 @@ def select_smart_caption_ranges(
         selected.append(
             candidate.model_copy(update={"preset": selected_preset})
         )
+    if (
+        target_moments is not None
+        and len(selected) < int(round(target_moments * 0.85))
+    ):
+        fill_pool = body_complete_pool or [
+            item
+            for item in candidates
+            if item.start_sec >= hook_window_sec
+        ]
+        fill_sorted = sorted(
+            fill_pool,
+            key=lambda item: (-item.score, item.start_sec),
+        )
+        selected_starts = {
+            (item.start_sec, item.end_sec) for item in selected
+        }
+        for candidate in fill_sorted:
+            if len(selected) >= target_moments:
+                break
+            if (candidate.start_sec, candidate.end_sec) in selected_starts:
+                continue
+            if any(
+                _distance(candidate, item) < effective_min_gap_sec
+                for item in selected
+            ):
+                continue
+            if duration > 60.0:
+                projected = (
+                    sum(
+                        item.end_sec - item.start_sec
+                        for item in selected
+                    )
+                    + candidate.end_sec
+                    - candidate.start_sec
+                ) / duration
+                if projected > effective_coverage_ratio:
+                    continue
+            selected_preset = (
+                rotation[body_index % len(rotation)]
+                if rotation
+                else body_preset
+            )
+            if rotation:
+                body_index += 1
+            selected.append(
+                candidate.model_copy(
+                    update={"preset": selected_preset}
+                )
+            )
+            selected_starts.add(
+                (candidate.start_sec, candidate.end_sec)
+            )
     return sorted(selected, key=lambda item: item.start_sec)

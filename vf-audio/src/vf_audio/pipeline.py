@@ -30,9 +30,7 @@ from vf_core.env import configure_clean_cli
 from vf_core.envelope import (
     BaseTimeline,
     base_timeline_from_video,
-    canonical_final_kdenlive_path,
     compile_envelope_kdenlive,
-    stage_kdenlive_path,
     upsert_stage_manifest,
 )
 from vf_core.ffmpeg import find_ffmpeg, probe_media, run_ffmpeg_safe
@@ -41,7 +39,13 @@ from vf_core.mcp_common import resolve_job_profile
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.review import build_review_html
 from vf_core.transcript import resolve_transcript
-from vf_core.workspace import ensure_project_layout, record_stage_metric
+from vf_core.workspace import (
+    ensure_project_layout,
+    record_stage_metric,
+    resolve_or_copy_job_state,
+    resolve_target_kdenlive_path,
+    uses_dados_layout,
+)
 
 from .cues import suggest_audio_cues
 from .dialogue import build_normalized_dialogue_wav, measure_dialogue_gain_db
@@ -103,25 +107,7 @@ def _segment_id(asset_id: str, index: int, total: int) -> str:
 
 
 def _prepare_job_copy(job_path: Path, output_dir: Path) -> Path:
-    if job_path.parent.resolve() == output_dir.resolve():
-        return job_path
-    job = read_json_model(job_path, JobState)
-    update: dict[str, str] = {}
-    for field in (
-        "source_video",
-        "base_video",
-        "base_timeline_path",
-        "edited_transcript_path",
-    ):
-        value = getattr(job, field)
-        if value:
-            update[field] = str(
-                _resolve_path(job_path.parent, value).resolve()
-            )
-    copied = job.model_copy(update=update)
-    target = output_dir / job_path.name
-    write_json_atomic(target, copied)
-    return target
+    return resolve_or_copy_job_state(job_path, output_dir)
 
 
 def _load_transcript(
@@ -184,15 +170,6 @@ def _standalone_job(
     job_path = output_dir / "job_state.json"
     write_json_atomic(job_path, job)
     return job, job_path, transcript
-
-
-def _project_stem(job: JobState, project_name: str) -> str:
-    if project_name:
-        name = project_name
-        if name.endswith(".kdenlive"):
-            name = name[: -len(".kdenlive")]
-        return name
-    return f"{Path(job.source_video).stem}_audio"
 
 
 def _resolve_local(placement_path: str, output: Path) -> Path:
@@ -945,17 +922,14 @@ def apply_audio_project(
             )
         )
 
-    source_stem = Path(job.source_video).stem
-    stage_path: Path | None = None
+    kdenlive_path, stage_path = resolve_target_kdenlive_path(
+        output,
+        job,
+        project_name=project_name,
+        stage="audio",
+    )
     if project_name:
-        stem = _project_stem(job, project_name)
-        kdenlive_path = output / f"{stem}.kdenlive"
-    else:
-        kdenlive_path = canonical_final_kdenlive_path(
-            output,
-            source_stem,
-        )
-        stage_path = stage_kdenlive_path(output, source_stem, "audio")
+        stage_path = None
     manifest = StageManifest(
         stage="audio",
         base_video=job.base_video or job.source_video,
@@ -1013,7 +987,11 @@ def apply_audio_project(
         review_path = build_review_html(
             output,
             review_items,
-            output_name="review_audio.html",
+            output_name=(
+                "_dados/revisao/review_audio.html"
+                if uses_dados_layout(output, job)
+                else "review_audio.html"
+            ),
             title="vf-audio — Revisão de Áudio",
         )
     approved_count = sum(

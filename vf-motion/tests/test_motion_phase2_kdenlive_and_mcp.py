@@ -603,7 +603,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.13.0"
+    assert health_payload["version"] == "1.14.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -689,7 +689,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.13.0" in wrapper
+        assert "v1.14.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -2341,3 +2341,107 @@ def test_motion_apply_review_refreshes_downstream(
         "audio",
         "captions",
     ]
+
+
+@pytest.mark.integration
+def test_motion_status_live_elapsed_and_items(tmp_path: Path) -> None:
+    import time as _time
+
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    output = tmp_path / "live out"
+    result = apply_motion_project(
+        output_dir=output,
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": f"live{index}",
+                "kind": "graphic",
+                "start_sec": 0.5 + index,
+                "duration_sec": 1.5,
+                "template": "terminal_command",
+                "params": {"command": f"echo {index}"},
+            }
+            for index in range(2)
+        ],
+        background=True,
+    )
+    assert result.status == "running"
+
+    first = mcp_server.motion_status_impl(str(output))
+    assert first["ok"] is True
+    assert first["running"] is True
+    assert first["status"] == "running"
+    assert float(first["elapsed_sec"]) >= 0.0
+    assert isinstance(first.get("items_status"), list)
+
+    _time.sleep(0.5)
+    second = mcp_server.motion_status_impl(str(output))
+    assert float(second["elapsed_sec"]) > float(first["elapsed_sec"])
+    seen_items: list = list(second.get("items_status") or [])
+    deadline = _time.monotonic() + 180.0
+    while not seen_items and _time.monotonic() < deadline:
+        _time.sleep(0.4)
+        current = mcp_server.motion_status_impl(str(output))
+        seen_items = list(current.get("items_status") or [])
+        if not current.get("running"):
+            break
+    assert seen_items
+    mcp_server.motion_cancel_impl(str(output))
+
+
+@pytest.mark.integration
+def test_apply_motion_short_job_naming_and_review_links(
+    tmp_path: Path,
+) -> None:
+    import re as _re
+
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    input_job_path = _job(tmp_path, video)
+    output = tmp_path / "short proj"
+    state_dir = output / "_dados" / "state"
+    state_dir.mkdir(parents=True)
+    short_kdenlive = output / "short_01.kdenlive"
+    short_kdenlive.write_text("<mlt/>", encoding="utf-8")
+    job = read_json_model(input_job_path, JobState).model_copy(
+        update={
+            "project_dir": str(output),
+            "layout_version": 2,
+            "kdenlive_path": str(short_kdenlive.resolve()),
+        }
+    )
+    short_job_path = state_dir / "short_01_job_state.json"
+    write_json_atomic(short_job_path, job)
+
+    result = apply_motion_project(
+        output_dir=output,
+        job_state_path=short_job_path,
+        items=[
+            {
+                "asset_id": "g_short",
+                "kind": "graphic",
+                "start_sec": 0.5,
+                "duration_sec": 1.5,
+                "template": "lower_third",
+                "params": {"name": "Ana"},
+            }
+        ],
+    )
+
+    assert result.kdenlive_path == str(short_kdenlive.resolve())
+    assert not list(output.glob("*_final.kdenlive"))
+    assert not (output / "job_state.json").exists()
+    review_path = output / "_dados" / "revisao" / "review_motion.html"
+    assert result.review_html_path == str(review_path.resolve())
+    assert review_path.is_file()
+    review_text = review_path.read_text(encoding="utf-8")
+    relative_links = _re.findall(
+        r'(?:src|href)="(\.\./[^"]+)"', review_text
+    )
+    assert relative_links
+    for link in relative_links:
+        assert (review_path.parent / link).resolve().is_file()

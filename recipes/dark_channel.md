@@ -50,3 +50,12 @@ Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
 apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
 vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (confirme
 zero frames pretos e B-roll 100% preenchido) antes do relatório.
+ Validação bloqueante: `vf-core validate-project --summary` retorna `ok=false` se `dark_channel_black_gaps > 0` ou a cobertura ficar abaixo de 99% — corrija os gaps antes de entregar. No modo `smart`, `smart_captions_per_min=4.0` do perfil persegue o alvo de ~3 momentos por 45 s (densidade real, não teto).
+
+## Cache compartilhado
+
+`vf-core clone-base-job <video> <out> --channel-profile ...` sem
+`--aggressiveness`/`--cut-mode` auto-seleciona a base verificada mais
+recente do `_vf_cache/` e herda `scene_map.json` e `text_corrections`
+do cache; `vf-core clean-cache <pasta>` funciona direto na raiz com
+`_dados/`; `vf-core melt-path` mostra o melt ativo.

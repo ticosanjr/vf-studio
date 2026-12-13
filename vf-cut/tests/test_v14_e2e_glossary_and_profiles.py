@@ -160,7 +160,7 @@ def test_v14_e2e_glossary_and_aggressive_profiles(
         outputs = tmp_path / f"out_{profile}"
         preview = outputs / "entrada v14_preview.mp4"
         assert preview.is_file()
-        assert (outputs / "entrada v14_kdenlive.kdenlive").is_file()
+        assert (outputs / "entrada v14_final.kdenlive").is_file()
 
         info = media.probe_media(preview)
         assert abs(info.duration_sec - plan["edited_duration_sec"]) <= 0.20

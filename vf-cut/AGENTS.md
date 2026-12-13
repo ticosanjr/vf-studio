@@ -1,4 +1,4 @@
-# vf-cut v5.0.0 — Kdenlive-first, cache compartilhado e gate blindado
+# vf-cut v5.1.0 — Kdenlive-first, cache compartilhado e gate blindado
 Você opera o motor `vf-cut` via MCP. Trabalhe dentro da pasta do vídeo.
 ## Pergunta única no início (NUNCA pergunte depois)
 Padrão do usuário: `aggressiveness="tight"`, `cut_mode="hard"`; Retakes: remover takes repetidos mantendo o último (padrão); patrocínio e `[FILLER]` mantidos; silêncios e B-roll mudo cortados; `targets=["kdenlive"]` (preview/final são opt-in; para tela de código/terminal use `preview_height=720`).

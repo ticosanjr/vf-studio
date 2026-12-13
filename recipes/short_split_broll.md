@@ -32,6 +32,13 @@ B-rolls do vídeo na pasta raiz"*.
    `caption_position="lower_third"`, com vários B-rolls distintos
    em `bottom_media_paths` (sem loop excessivo).
 
+6. **QA pós-legenda**: rode `vf-core qa-sheet
+   <pasta-do-short>/short_XX.kdenlive --output-dir
+   <pasta-do-short> --job-state <job_state_path>` (grid multi-frame
+   9:16 com legendas e enquadramento em
+   `_dados/relatorios/qa_contact_sheet.png`) e inspecione
+   visualmente antes do relatório.
+
 ## Entrega
 
 Mostre o `short_XX.kdenlive`, a contact sheet e o
@@ -42,3 +49,13 @@ Mostre o `short_XX.kdenlive`, a contact sheet e o
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
 apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
 vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (confirme apresentador centralizado sem duplo-crop).
+
+`audio_apply`, `broll_apply`, `motion_apply` e `captions_generate` herdam automaticamente o `short_XX.kdenlive` do `JobState` do Short (sem exigir `project_name`). A rotação de `bottom_media_paths` é proporcional automática (janela de 4–6 s; cada mídia é preparada uma vez e reutilizada nos loops; mídia não exibida gera o warning `short_bottom_media_unused`).
+
+## Cache compartilhado
+
+`vf-core clone-base-job <video> <out> --channel-profile ...` sem
+`--aggressiveness`/`--cut-mode` auto-seleciona a base verificada mais
+recente do `_vf_cache/` e herda `scene_map.json` e `text_corrections`
+do cache; `vf-core clean-cache <pasta>` funciona direto na raiz com
+`_dados/`; `vf-core melt-path` mostra o melt ativo.

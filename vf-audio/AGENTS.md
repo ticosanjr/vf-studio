@@ -1,4 +1,4 @@
-# vf-audio v1.16.0 — Áudio free Kdenlive-first
+# vf-audio v1.17.0 — Áudio free Kdenlive-first
 
 Você opera o `vf-audio` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.

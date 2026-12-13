@@ -2809,6 +2809,74 @@ def _validate_suggested_action(
     return validated
 
 
+def _annotate_destructive_trim(
+    action: dict[str, object],
+    clips_by_id: dict[int, AtomicClip],
+    ordered_clips: Sequence[AtomicClip],
+) -> dict[str, object]:
+    """Flag trim suggestions that would drop unique content words.
+
+    If the words a trim would remove contain >= 2 content tokens
+    absent from the neighboring kept clips, mark the action with
+    ``may_trigger_destructive_drop`` (and, for start trims, the
+    safer ``trim_previous_clip_end`` alternative) up front.
+    """
+    if not isinstance(action, dict):
+        return action
+    clip_id = action.get("clip_id")
+    if not isinstance(clip_id, int):
+        return action
+    clip = clips_by_id.get(clip_id)
+    if clip is None or not clip.words:
+        return action
+    start_index = action.get("trim_start_at_word_index")
+    end_index = action.get("trim_end_before_word_index")
+    if isinstance(start_index, int):
+        removed = [
+            word for word in clip.words if word.index < start_index
+        ]
+        is_start_trim = True
+    elif isinstance(end_index, int):
+        removed = [
+            word for word in clip.words if word.index >= end_index
+        ]
+        is_start_trim = False
+    else:
+        return action
+    if not removed:
+        return action
+    removed_tokens = {
+        token
+        for word in removed
+        for token in _clip_text_tokens(word.text)
+        if token not in _STOPWORDS and len(token) >= 3
+    }
+    if not removed_tokens:
+        return action
+    position = next(
+        (
+            index
+            for index, candidate in enumerate(ordered_clips)
+            if candidate.clip_id == clip_id
+        ),
+        None,
+    )
+    neighbor_tokens: set[str] = set()
+    if position is not None:
+        for neighbor_index in (position - 1, position + 1):
+            if 0 <= neighbor_index < len(ordered_clips):
+                neighbor_tokens.update(
+                    _clip_text_tokens(ordered_clips[neighbor_index].text)
+                )
+    if len(removed_tokens - neighbor_tokens) < 2:
+        return action
+    action = dict(action)
+    action["may_trigger_destructive_drop"] = True
+    if is_start_trim:
+        action["preferred_alternative"] = "trim_previous_clip_end"
+    return action
+
+
 def _clip_gate(
     clips: Sequence[AtomicClip],
     kept_ids: set[int],
@@ -2913,6 +2981,9 @@ def _clip_gate(
             residual.suggested_action,
             clips_by_id,
             original_clips_by_id,
+        )
+        validated_action = _annotate_destructive_trim(
+            validated_action, clips_by_id, kept
         )
         if validated_action != residual.suggested_action:
             residual = residual.model_copy(

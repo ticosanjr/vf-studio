@@ -26,6 +26,10 @@ from vf_core.approved_media import (
 from vf_core.env import load_workspace_env
 from vf_core.ffmpeg import CoreMediaError, probe_media
 from vf_core.transcript import fold_text as _fold
+from vf_core.video_cache import (
+    is_shared_cache_disabled,
+    resolve_shared_media_pool,
+)
 from vf_core.workspace import SearchCache, resolve_shared_cache_dir
 
 from .models import BrollCandidate
@@ -420,6 +424,8 @@ def _pixabay_candidates(
     kind: Literal["video", "image"],
     orientation: Orientation,
     limit: int,
+    *,
+    allow_ai_generated: bool = False,
 ) -> list[BrollCandidate]:
     key = os.environ.get("PIXABAY_API_KEY", "")
     if not key:
@@ -438,6 +444,12 @@ def _pixabay_candidates(
         )
         candidates: list[BrollCandidate] = []
         for item in (payload.get("hits") or [])[:limit]:
+            if not allow_ai_generated and _is_ai_generated_item(
+                item,
+                str(item.get("tags") or ""),
+                item.get("tags"),
+            ):
+                continue
             videos = item.get("videos") or {}
             chosen: dict[str, Any] | None = None
             for name in ("large", "medium", "small", "tiny"):
@@ -482,6 +494,12 @@ def _pixabay_candidates(
     )
     candidates = []
     for item in (payload.get("hits") or [])[:limit]:
+        if not allow_ai_generated and _is_ai_generated_item(
+            item,
+            str(item.get("tags") or ""),
+            item.get("tags"),
+        ):
+            continue
         url = (
             item.get("fullHDURL")
             or item.get("imageURL")
@@ -953,7 +971,9 @@ def _shared_downloads_dir(
     if shared_cache_dir is None and not os.environ.get(
         "VF_STUDIO_CACHE_DIR", ""
     ).strip():
-        return None
+        if is_shared_cache_disabled():
+            return None
+        return resolve_shared_media_pool("broll")
     return (
         resolve_shared_cache_dir(output_dir, shared_cache_dir)
         / "downloads"
@@ -1431,6 +1451,7 @@ def _approved_candidates(
 def _persist_catalog(
     output_dir: Path,
     candidates: Sequence[BrollCandidate],
+    extra_queries: dict[str, list[str]] | None = None,
 ) -> None:
     catalog_path = Path(output_dir) / "broll_catalog.json"
     catalog: dict[str, Any] = {}
@@ -1456,8 +1477,14 @@ def _persist_catalog(
                 _queries = [str(_existing["query"])]
         if candidate.query and candidate.query not in _queries:
             _queries.append(candidate.query)
+        for _extra_q in (extra_queries or {}).get(
+            candidate.candidate_id, []
+        ):
+            if _extra_q and _extra_q not in _queries:
+                _queries.append(_extra_q)
         catalog[candidate.candidate_id] = {
             "queries": _queries,
+            "queries_matched": list(_queries),
             "candidate_id": candidate.candidate_id,
             "local_path": candidate.local_path,
             "kind": candidate.kind,
@@ -1476,6 +1503,16 @@ def _persist_catalog(
             "provider": candidate.provider,
             "query": candidate.query,
             }
+    for _cid, _qs in (extra_queries or {}).items():
+        _entry = catalog.get(_cid)
+        if not isinstance(_entry, dict):
+            continue
+        _merged = [str(q) for q in (_entry.get("queries") or [])]
+        for _q in _qs:
+            if _q and _q not in _merged:
+                _merged.append(_q)
+        _entry["queries"] = _merged
+        _entry["queries_matched"] = list(_merged)
     if not catalog:
         return
     catalog_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1524,6 +1561,51 @@ def is_ai_generated_candidate(candidate: BrollCandidate) -> bool:
     ).casefold()
     haystack = haystack.replace("_", " ").replace("-", " ")
     return any(marker in haystack for marker in _AI_GENERATED_MARKERS)
+
+
+_AI_GENERATED_BOOL_KEYS = (
+    "is_ai",
+    "ai_generated",
+    "isAiGenerated",
+    "aiGenerated",
+)
+_AI_GENERATED_TEXT_RE = re.compile(
+    r"\bai[\s_-]?generated\b|midjourney|stable\s+diffusion|"
+    r"dall-?e|generative\s+ai",
+    re.IGNORECASE,
+)
+
+
+def _is_ai_generated_item(
+    raw_payload: dict[str, Any] | None,
+    title: str,
+    tags: str | list[str] | None = None,
+) -> bool:
+    """Structural AI-generated check on raw provider payloads.
+
+    True when boolean AI flags are set, ``content_type == "ai"``,
+    or title/tags text carries explicit AI-generation markers.
+    """
+    payload = raw_payload if isinstance(raw_payload, dict) else {}
+    for key in _AI_GENERATED_BOOL_KEYS:
+        if payload.get(key) is True:
+            return True
+    if str(payload.get("content_type") or "").casefold() == "ai":
+        return True
+    if isinstance(tags, list):
+        tags_text = " ".join(str(tag) for tag in tags)
+    else:
+        tags_text = str(tags or "")
+    haystack = " ".join(
+        [
+            str(title or ""),
+            tags_text,
+            str(payload.get("tags") or ""),
+            str(payload.get("title") or ""),
+            str(payload.get("alt_description") or ""),
+        ]
+    )
+    return bool(_AI_GENERATED_TEXT_RE.search(haystack))
 
 
 _GENERIC_SCENE_FALLBACKS: dict[str, str] = {
@@ -1599,6 +1681,7 @@ def search_broll(
     _used_lock: threading.Lock | None = None,
     context_text: str = "",
     min_relevance_score: float = 0.18,
+    exclude_candidate_ids: Sequence[str] | None = None,
 ) -> tuple[list[BrollCandidate], list[str]]:
     """Cascade free providers, download valid media and return warnings."""
     load_workspace_env()
@@ -1618,6 +1701,9 @@ def search_broll(
         ["video", "image"] if kind == "any" else [kind]
     )
     output = Path(output_dir)
+    excluded_ids = set(exclude_candidate_ids or [])
+    excluded_queries: dict[str, list[str]] = {}
+    _warned_excluded: set[str] = set()
     results: list[BrollCandidate] = []
     warnings: list[str] = []
     if _generic_expanded:
@@ -1632,6 +1718,8 @@ def search_broll(
         ):
             if len(results) >= limit:
                 break
+            if _cand.candidate_id in excluded_ids:
+                continue
             if not _claim_used(
                 _used_ids,
                 _used_lock,
@@ -1643,11 +1731,11 @@ def search_broll(
         if not results:
             warnings.append("approved_broll_dir_empty")
         if persist_catalog and results:
-            _persist_catalog(output, results)
+            _persist_catalog(output, results, excluded_queries)
         return results[:limit], warnings
     if len(results) >= limit:
         if persist_catalog:
-            _persist_catalog(output, results[:limit])
+            _persist_catalog(output, results[:limit], excluded_queries)
         return results[:limit], warnings
     cache = (
         SearchCache(
@@ -1666,6 +1754,7 @@ def search_broll(
             f"ai={allow_ai_generated}",
             f"min={min_long_side}",
             f"limit={limit}",
+            f"excl={','.join(sorted(excluded_ids))}",
             f"mode={source_mode}",
             query,
         ]
@@ -1688,6 +1777,8 @@ def search_broll(
                 ).is_file():
                     cache_valid = False
                     break
+                if restored_candidate.candidate_id in excluded_ids:
+                    continue
                 restored.append(restored_candidate)
             if cache_valid and restored:
                 return restored[:limit], []
@@ -1735,6 +1826,7 @@ def search_broll(
                         current_kind,
                         orientation,
                         fetch_limit,
+                        allow_ai_generated=allow_ai_generated,
                     )
                 elif provider == "openverse":
                     candidates = _openverse_candidates(
@@ -1876,6 +1968,27 @@ def search_broll(
             for candidate in candidates:
                 if len(results) >= limit:
                     break
+                if candidate.candidate_id in excluded_ids:
+                    excluded_queries.setdefault(
+                        candidate.candidate_id, []
+                    ).append(effective_query)
+                    if candidate.candidate_id not in _warned_excluded:
+                        _warned_excluded.add(candidate.candidate_id)
+                        warnings.append(
+                            "broll_duplicate_candidate_excluded: "
+                            + candidate.candidate_id
+                        )
+                    continue
+                if (
+                    not allow_ai_generated
+                    and provider != "local"
+                    and is_ai_generated_candidate(candidate)
+                ):
+                    warnings.append(
+                        f"{provider}: ai_generated_dropped "
+                        f"{candidate.candidate_id}"
+                    )
+                    continue
                 if provider != "local" and _is_unsafe_content(candidate):
                     warnings.append(
                         f"{provider}: unsafe_content_dropped "
@@ -1889,6 +2002,15 @@ def search_broll(
                 if not _claim_used(
                     _used_ids, _used_lock, _claim_key
                 ):
+                    excluded_queries.setdefault(
+                        candidate.candidate_id, []
+                    ).append(effective_query)
+                    if candidate.candidate_id not in _warned_excluded:
+                        _warned_excluded.add(candidate.candidate_id)
+                        warnings.append(
+                            "broll_duplicate_candidate_excluded: "
+                            + candidate.candidate_id
+                        )
                     continue
                 try:
                     validated = _validated_candidate(
@@ -1963,7 +2085,7 @@ def search_broll(
             ],
         )
     if persist_catalog:
-        _persist_catalog(output, results)
+        _persist_catalog(output, results, excluded_queries)
     return results, warnings
 
 
@@ -2092,6 +2214,7 @@ def search_broll_batch(
     approved_dir: str | Path | None = None,
     context_text: str = "",
     min_relevance_score: float = 0.18,
+    exclude_candidate_ids: Sequence[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Run N searches sharing one HTTP client and one catalog write.
 
@@ -2167,6 +2290,7 @@ def search_broll_batch(
                 _used_lock=used_lock,
                 context_text=str(item.get("context_text") or ""),
                 min_relevance_score=min_relevance_score,
+                exclude_candidate_ids=exclude_candidate_ids,
             )
         except ValueError as exc:
             return [], [str(exc)]

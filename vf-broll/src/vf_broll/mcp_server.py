@@ -476,6 +476,7 @@ def broll_search_impl(
     approved_dir: str = "",
     job_state_path: str = "",
     context_text: str = "",
+    exclude_candidate_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid media."""
     effective_approved = approved_dir
@@ -497,6 +498,7 @@ def broll_search_impl(
         source_mode=source_mode,
         approved_dir=effective_approved or None,
         context_text=context_text,
+        exclude_candidate_ids=exclude_candidate_ids,
     )
     return {
         "ok": True,
@@ -532,6 +534,7 @@ def broll_search(
     approved_dir: str = "",
     job_state_path: str = "",
     context_text: str = "",
+    exclude_candidate_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Search free providers in cascade and download valid media."""
     return broll_search_impl(
@@ -549,6 +552,7 @@ def broll_search(
         approved_dir=approved_dir,
         job_state_path=job_state_path,
         context_text=context_text,
+        exclude_candidate_ids=exclude_candidate_ids,
     )
 
 
@@ -572,6 +576,7 @@ def broll_search_batch_impl(
     approved_dir: str = "",
     job_state_path: str = "",
     context_text: str = "",
+    exclude_candidate_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Search several queries in batch sharing one HTTP client.
 
@@ -599,6 +604,7 @@ def broll_search_batch_impl(
         source_mode=source_mode,
         approved_dir=effective_approved or None,
         context_text=context_text,
+        exclude_candidate_ids=exclude_candidate_ids,
     )
     _warnings_log = Path(output_dir) / "cache" / "broll_warnings.json"
     return {
@@ -657,6 +663,7 @@ def broll_search_batch(
     approved_dir: str = "",
     job_state_path: str = "",
     context_text: str = "",
+    exclude_candidate_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Search several queries in batch sharing one HTTP client."""
     return broll_search_batch_impl(
@@ -674,6 +681,7 @@ def broll_search_batch(
         approved_dir=approved_dir,
         job_state_path=job_state_path,
         context_text=context_text,
+        exclude_candidate_ids=exclude_candidate_ids,
     )
 
 

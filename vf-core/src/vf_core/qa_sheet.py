@@ -509,6 +509,7 @@ def generate_qa_contact_sheet(
     max_frames: int = 8,
     timeout_sec: float = 0.0,
     job_state_path: Path | str | None = None,
+    min_frames: int = 6,
 ) -> dict[str, Any]:
     """Extract real frames via melt and build a contact-sheet grid."""
     project = Path(kdenlive_path).expanduser().resolve()
@@ -567,6 +568,31 @@ def generate_qa_contact_sheet(
                 max(1, int(max_frames)),
             )
         ]
+    if timestamps_sec is None and total_frames > 0:
+        target_frames = min(
+            max(0, int(min_frames)), max(1, int(total_frames))
+        )
+        if len(labelled) < target_frames:
+            total_sec_now = total_frames / fps if fps > 0 else 0.0
+            existing = {frame for frame, _label in labelled}
+            needed = target_frames - len(labelled)
+            span_count = max(needed * 3, needed)
+            for slot in range(span_count):
+                if len(labelled) >= target_frames:
+                    break
+                fraction = (
+                    0.08 + 0.84 * (slot / max(1, span_count - 1))
+                    if span_count > 1
+                    else 0.5
+                )
+                ts = fraction * total_sec_now
+                frame = int(round(ts * fps))
+                frame = max(0, min(frame, total_frames - 1))
+                if frame in existing:
+                    continue
+                existing.add(frame)
+                labelled.append((frame, f"t={ts:.1f}s"))
+            labelled.sort(key=lambda item: item[0])
     frame_indices = [frame for frame, _label in labelled]
     if not frame_indices:
         return {

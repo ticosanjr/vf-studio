@@ -1,6 +1,6 @@
 """vf-core: shared media, transcript and review primitives."""
 
-__version__ = "1.15.0"
+__version__ = "1.16.0"
 
 from .approved_media import (
     ApprovedKind,
@@ -90,7 +90,9 @@ from .video_cache import (
     is_shared_cache_disabled,
     prune_video_cache,
     read_video_cache_index,
+    resolve_shared_media_pool,
     resolve_video_cache_dir,
+    save_scene_map_to_cache,
     update_video_cache_index,
 )
 from .workspace import (
@@ -104,8 +106,10 @@ from .workspace import (
     find_project_file,
     record_stage_metric,
     refresh_downstream_stages,
+    resolve_or_copy_job_state,
     resolve_project_root,
     resolve_shared_cache_dir,
+    resolve_target_kdenlive_path,
     tidy_project_output,
     uses_dados_layout,
     write_text_atomic,
@@ -147,10 +151,14 @@ __all__ = [
     "find_project_file",
     "tidy_project_output",
     "record_stage_metric",
+    "resolve_or_copy_job_state",
+    "resolve_target_kdenlive_path",
     "resolve_project_root",
     "uses_dados_layout",
     "compute_video_fingerprint",
     "is_shared_cache_disabled",
+    "resolve_shared_media_pool",
+    "save_scene_map_to_cache",
     "prune_video_cache",
     "resolve_video_cache_dir",
     "read_video_cache_index",

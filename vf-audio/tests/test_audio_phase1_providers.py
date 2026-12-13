@@ -1912,3 +1912,72 @@ def test_coverr_music_404_breaker_skips_second_search(
     )
     assert hits["count"] == 1
     assert providers_module._COVERR_MUSIC_UNAVAILABLE is True
+
+
+def test_search_audio_reuses_global_pool_without_download(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv(
+        "VF_STUDIO_MEDIA_POOL_DIR", str(tmp_path / "pool")
+    )
+    monkeypatch.delenv("VF_STUDIO_CACHE_DIR", raising=False)
+    monkeypatch.delenv(
+        "VF_STUDIO_DISABLE_SHARED_CACHE", raising=False
+    )
+    short_bytes = _tone_bytes(tmp_path, "pool_short.mp3", seconds=2.0)
+
+    def make_handler(downloads: list[str]):
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "api.openverse.org" in url:
+                return httpx.Response(
+                    200,
+                    json={
+                        "results": [
+                            {
+                                "id": "ov-pool",
+                                "title": "whoosh",
+                                "duration": 2,
+                                "license": "cc0",
+                                "url": "https://cdn.test/pool.mp3",
+                                "foreign_landing_url": (
+                                    "https://ov.test/pool"
+                                ),
+                            }
+                        ]
+                    },
+                )
+            downloads.append(url)
+            return httpx.Response(200, content=short_bytes)
+
+        return handler
+
+    downloads1: list[str] = []
+    first, _w1 = search_audio(
+        "whoosh",
+        tmp_path / "proj1",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(make_handler(downloads1)),
+        use_cache=False,
+    )
+    assert len(first) == 1
+    assert downloads1 == ["https://cdn.test/pool.mp3"]
+    assert (tmp_path / "pool" / "audio").is_dir()
+
+    downloads2: list[str] = []
+    second, _w2 = search_audio(
+        "whoosh",
+        tmp_path / "proj2",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=httpx.MockTransport(make_handler(downloads2)),
+        use_cache=False,
+    )
+    assert len(second) == 1
+    assert downloads2 == []
+    assert Path(second[0].local_path).is_file()

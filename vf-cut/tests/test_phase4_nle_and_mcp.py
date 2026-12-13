@@ -384,7 +384,7 @@ def test_e2e_four_tools_j_cut(tmp_path: Path, ffmpeg: str) -> None:
     for name in (
         f"{stem}_preview.mp4",
         f"{stem}_final.mp4",
-        f"{stem}_kdenlive.kdenlive",
+        f"{stem}_final.kdenlive",
     ):
         assert (exports / name).is_file()
 
@@ -392,7 +392,7 @@ def test_e2e_four_tools_j_cut(tmp_path: Path, ffmpeg: str) -> None:
         media.probe_media(video).height
     )
     assert media.probe_media(exports / f"{stem}_final.mp4").sample_rate == 48000
-    for kind, name in (("kdenlive", f"{stem}_kdenlive.kdenlive"),):
+    for kind, name in (("kdenlive", f"{stem}_final.kdenlive"),):
         validation = nle.validate_nle_file(
             exports / name,
             kind,  # type: ignore[arg-type]

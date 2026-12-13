@@ -863,7 +863,9 @@ def test_pipeline_default_final_and_stage_paths(
         caption_mode="full",
         project_name="custom_name",
     )
-    assert Path(explicit.kdenlive_path).name == "custom_name.kdenlive"
+    assert Path(explicit.kdenlive_path).name == (
+        "custom_name_final.kdenlive"
+    )
     assert Path(explicit.kdenlive_path).is_file()
 
 
@@ -1612,3 +1614,161 @@ def test_pipeline_layout2_writes_dados_legendas(
     assert report["subtitle_file"] == Path(
         result.ass_path
     ).resolve().as_posix()
+
+
+def test_smart_captions_per_minute_reaches_density_target() -> None:
+    transcript = _transcript_from_texts(
+        [
+            f"frase completa numero {index} importante."
+            for index in range(130)
+        ],
+        gap_sec=5.0,
+        sentence_sec=4.5,
+        duration_sec=650.0,
+    )
+
+    moments = select_smart_caption_ranges(
+        transcript,
+        captions_per_minute=4.0,
+    )
+
+    assert len(moments) >= 36
+    assert all(
+        _ends_complete_sentence(moment.text) for moment in moments
+    )
+
+
+def test_suggest_generate_smart_count_parity(tmp_path: Path) -> None:
+    from vf_captions.mcp_server import captions_suggest_smart_impl
+
+    transcript = _transcript_from_texts(
+        [
+            f"frase completa numero {index} importante."
+            for index in range(130)
+        ],
+        gap_sec=5.0,
+        sentence_sec=4.5,
+        duration_sec=650.0,
+    )
+    job_path = _pipeline_case(
+        tmp_path, transcript, name="parity-job"
+    )
+    job = read_json_model(job_path, JobState).model_copy(
+        update={"channel_profile": "dark_channel"}
+    )
+    write_json_atomic(job_path, job)
+
+    suggested = captions_suggest_smart_impl(
+        job_state_path=str(job_path)
+    )
+    generated = generate_captions_project(
+        output_dir=tmp_path / "parity-out",
+        job_state_path=job_path,
+        caption_mode="smart",
+    )
+
+    assert suggested["ok"] is True
+    assert len(suggested["moments"]) == len(
+        generated.selected_moments
+    )
+    assert len(suggested["moments"]) >= 36
+
+
+def test_generate_inherits_job_text_corrections(
+    tmp_path: Path,
+) -> None:
+    transcript = _transcript_from_texts(
+        [
+            "Semaltman apresentou resultados hoje.",
+            "segunda frase continua aqui.",
+        ],
+        duration_sec=20.0,
+    )
+    job_path = _pipeline_case(
+        tmp_path, transcript, name="corrections-job"
+    )
+    job = read_json_model(job_path, JobState).model_copy(
+        update={
+            "text_corrections": {"Semaltman": "Sam Altman"}
+        }
+    )
+    write_json_atomic(job_path, job)
+
+    inherited = generate_captions_project(
+        output_dir=tmp_path / "corr-out",
+        job_state_path=job_path,
+        caption_mode="full",
+    )
+    ass_text = Path(inherited.ass_path).read_text(encoding="utf-8")
+    cleaned = re.sub(r"\{[^}]*\}", "", ass_text)
+    assert "Sam Altman" in cleaned
+    assert "Semaltman" not in cleaned
+
+    overridden = generate_captions_project(
+        output_dir=tmp_path / "corr-out2",
+        job_state_path=job_path,
+        caption_mode="full",
+        text_corrections={"Semaltman": "Samuel Altman"},
+    )
+    ass2 = Path(overridden.ass_path).read_text(encoding="utf-8")
+    cleaned2 = re.sub(r"\{[^}]*\}", "", ass2)
+    assert "Samuel" in cleaned2
+
+
+def test_min_gap_sec_exposed_in_mcp_and_cli() -> None:
+    import inspect
+    import subprocess
+    import sys
+
+    from vf_captions.mcp_server import captions_generate_impl
+
+    assert "min_gap_sec" in inspect.signature(
+        captions_generate_impl
+    ).parameters
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "vf_captions.cli",
+            "generate",
+            "--help",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert "--min-gap-sec" in completed.stdout
+
+
+def test_generate_preserves_short_kdenlive_name(
+    tmp_path: Path,
+) -> None:
+    transcript = _transcript_from_texts(_LONG_TEXTS)
+    input_job_path = _pipeline_case(
+        tmp_path, transcript, name="short-input-job"
+    )
+    output = tmp_path / "short proj"
+    state_dir = output / "_dados" / "state"
+    state_dir.mkdir(parents=True)
+    short_kdenlive = output / "short_01.kdenlive"
+    short_kdenlive.write_text("<mlt/>", encoding="utf-8")
+    job = read_json_model(input_job_path, JobState).model_copy(
+        update={
+            "project_dir": str(output),
+            "layout_version": 2,
+            "kdenlive_path": str(short_kdenlive.resolve()),
+        }
+    )
+    short_job_path = state_dir / "short_01_job_state.json"
+    write_json_atomic(short_job_path, job)
+
+    result = generate_captions_project(
+        output_dir=output,
+        job_state_path=short_job_path,
+        caption_mode="full",
+    )
+
+    assert result.kdenlive_path == str(short_kdenlive.resolve())
+    assert not (output / "job_state.json").exists()
+    assert not (output / "short_01_job_state.json").exists()

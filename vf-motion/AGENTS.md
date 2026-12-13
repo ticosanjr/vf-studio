@@ -1,4 +1,4 @@
-# vf-motion v1.13.0 — Web Animation Kdenlive-first
+# vf-motion v1.14.0 — Web Animation Kdenlive-first
 
 Você opera o `vf-motion` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.

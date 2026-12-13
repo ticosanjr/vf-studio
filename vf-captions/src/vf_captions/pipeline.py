@@ -29,9 +29,7 @@ from vf_core.env import configure_clean_cli
 from vf_core.envelope import (
     BaseTimeline,
     base_timeline_from_video,
-    canonical_final_kdenlive_path,
     compile_envelope_kdenlive,
-    stage_kdenlive_path,
     upsert_stage_manifest,
 )
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
@@ -42,6 +40,8 @@ from vf_core.transcript import resolve_transcript
 from vf_core.workspace import (
     ensure_project_layout,
     record_stage_metric,
+    resolve_or_copy_job_state,
+    resolve_target_kdenlive_path,
 )
 
 from .aligner import (
@@ -138,26 +138,7 @@ def _prepare_job_copy(
     job_path: Path,
     output_dir: Path,
 ) -> Path:
-    if job_path.parent.resolve() == output_dir.resolve():
-        return job_path
-    job = read_json_model(job_path, JobState)
-    update: dict[str, str] = {}
-    for field in (
-        "source_video",
-        "base_video",
-        "base_timeline_path",
-        "edited_transcript_path",
-        "cut_aligned_words_path",
-    ):
-        value = getattr(job, field)
-        if value:
-            update[field] = str(
-                _resolve_path(job_path.parent, value).resolve()
-            )
-    copied = job.model_copy(update=update)
-    target = output_dir / job_path.name
-    write_json_atomic(target, copied)
-    return target
+    return resolve_or_copy_job_state(job_path, output_dir)
 
 
 def _standalone_job(
@@ -533,6 +514,7 @@ def generate_captions_project(
     first_seconds: float = 30.0,
     smart_max_moments: int = 0,
     smart_max_coverage: float = 0.28,
+    min_gap_sec: float = 18.0,
     smart_hook_window_sec: float = 30.0,
     smart_hook_preset: str = "",
     highlight_mode: HighlightMode = "active_word",
@@ -592,6 +574,10 @@ def generate_captions_project(
             resolved_transcript,
         )
 
+    effective_text_corrections: dict[str, str] = {
+        **dict(getattr(job, "text_corrections", {}) or {}),
+        **dict(text_corrections or {}),
+    }
     explicit_ranges = [
         raw_range
         if isinstance(raw_range, CaptionRange)
@@ -662,6 +648,7 @@ def generate_captions_project(
             "hook_window_sec": smart_hook_window_sec,
             "max_moments": smart_max_moments,
             "max_coverage_ratio": smart_max_coverage,
+            "min_gap_sec": float(min_gap_sec),
             "hook_preset": smart_hook_preset,
             "body_preset": preset,
             "style_rotation": style_rotation,
@@ -805,7 +792,7 @@ def generate_captions_project(
         min_last_word_sec=min_last_word_sec,
         timing_offset_ms=timing_offset_ms,
         max_sentence_tail_expand_sec=max_sentence_tail_expand_sec,
-        text_corrections=text_corrections,
+        text_corrections=effective_text_corrections or None,
         alignment_applied=alignment_applied,
         warnings_out=chunk_warnings,
         tail_linger_note_out=tail_linger_notes,
@@ -914,17 +901,18 @@ def generate_captions_project(
     )
     if project_name:
         stem = _project_stem(job, project_name)
-        kdenlive_path = output / f"{stem}.kdenlive"
     elif short_stem:
         stem = f"{short_stem}_captions"
-        kdenlive_path = job_path.parent / f"{short_stem}.kdenlive"
     else:
         stem = f"{source_stem}_captions"
-        kdenlive_path = canonical_final_kdenlive_path(
-            output,
-            source_stem,
-        )
-        stage_path = stage_kdenlive_path(output, source_stem, "captions")
+    kdenlive_path, stage_path = resolve_target_kdenlive_path(
+        output,
+        job,
+        project_name=project_name,
+        stage="captions",
+    )
+    if project_name or short_stem:
+        stage_path = None
     _use_dados = int(getattr(job, "layout_version", 1) or 1) >= 2 or (
         job_path.parent / "_dados"
     ).is_dir()
@@ -1002,8 +990,11 @@ def generate_captions_project(
         "allow_fallback_asr": allow_fallback_asr,
         "project_name": project_name,
         "text_corrections": (
-            dict(text_corrections) if text_corrections else None
+            effective_text_corrections
+            if effective_text_corrections
+            else None
         ),
+        "min_gap_sec": float(min_gap_sec),
         "style_rotation": list(style_rotation),
         "exclude_terms": (
             list(exclude_terms) if exclude_terms is not None else None

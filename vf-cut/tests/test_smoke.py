@@ -5,7 +5,7 @@ import vf_cut
 
 
 def test_version() -> None:
-    assert vf_cut.__version__ == "5.0.0"
+    assert vf_cut.__version__ == "5.1.0"
 
 
 def test_ffmpeg_is_available(ffmpeg: str) -> None:

@@ -29,10 +29,8 @@ from vf_core.env import configure_clean_cli
 from vf_core.envelope import (
     BaseTimeline,
     base_timeline_from_video,
-    canonical_final_kdenlive_path,
     compile_envelope_kdenlive,
     map_edited_window_to_source,
-    stage_kdenlive_path,
     upsert_stage_manifest,
 )
 from vf_core.ffmpeg import (
@@ -54,6 +52,8 @@ from vf_core.workspace import (
     ensure_project_layout,
     record_stage_metric,
     refresh_downstream_stages,
+    resolve_or_copy_job_state,
+    resolve_target_kdenlive_path,
     write_text_atomic,
 )
 
@@ -118,25 +118,7 @@ def _unique_id(raw: str, used: set[str]) -> str:
 
 
 def _prepare_job_copy(job_path: Path, output_dir: Path) -> Path:
-    if job_path.parent.resolve() == output_dir.resolve():
-        return job_path
-    job = read_json_model(job_path, JobState)
-    update: dict[str, str] = {}
-    for field in (
-        "source_video",
-        "base_video",
-        "base_timeline_path",
-        "edited_transcript_path",
-    ):
-        value = getattr(job, field)
-        if value:
-            update[field] = str(
-                _resolve_path(job_path.parent, value).resolve()
-            )
-    copied = job.model_copy(update=update)
-    target = output_dir / job_path.name
-    write_json_atomic(target, copied)
-    return target
+    return resolve_or_copy_job_state(job_path, output_dir)
 
 
 def _load_transcript(
@@ -199,15 +181,6 @@ def _standalone_job(
     job_path = output_dir / "job_state.json"
     write_json_atomic(job_path, job)
     return job, job_path, transcript
-
-
-def _project_stem(job: JobState, project_name: str) -> str:
-    if project_name:
-        name = project_name
-        if name.endswith(".kdenlive"):
-            name = name[: -len(".kdenlive")]
-        return name
-    return f"{Path(job.source_video).stem}_motion"
 
 
 def _resolve_local(raw: str, output: Path) -> Path:
@@ -1136,6 +1109,7 @@ def apply_motion_project(
     _apply_job_id = uuid4().hex
     _apply_started = time.monotonic()
     _batch_progress: dict[str, Any] = {"done": 0, "active": False}
+    _batch_items_status: dict[str, dict[str, Any]] = {}
 
     def _write_result_snapshot(status: str) -> None:
         with snapshot_lock:
@@ -1154,10 +1128,18 @@ def apply_motion_project(
             eta = elapsed / completed * (total - completed)
         elif total > 0 and completed >= total:
             eta = 0.0
+        _known_ids = {
+            str(item.get("asset_id") or "") for item in items_status
+        }
+        _snapshot_items = list(items_status) + [
+            entry
+            for entry in _batch_items_status.values()
+            if str(entry.get("asset_id") or "") not in _known_ids
+        ]
         write_json_atomic(
             result_path,
             {
-                "ok": status == "completed",
+                "ok": status in ("running", "completed"),
                 "job_id": _apply_job_id,
                 "status": status,
                 "output_dir": str(output.resolve()),
@@ -1174,7 +1156,7 @@ def apply_motion_project(
                 "eta_sec": (
                     round(float(eta), 3) if eta is not None else None
                 ),
-                "items_status": list(items_status),
+                "items_status": _snapshot_items,
                 "warnings": list(warnings),
                 "assets": [str(entry.path) for entry in entries],
             },
@@ -1281,10 +1263,23 @@ def apply_motion_project(
                         current_uid = uids[int(event["asset_id"])]
                     except (KeyError, IndexError, TypeError, ValueError):
                         current_uid = str(event.get("asset_id") or "")
-                elif event.get("type") == "item_done":
+                elif event.get("type") in ("item_done", "item_failed"):
                     _batch_progress["done"] = (
                         int(_batch_progress["done"]) + 1
                     )
+                    try:
+                        _uid = uids[int(event["asset_id"])]
+                    except (KeyError, IndexError, TypeError, ValueError):
+                        _uid = str(event.get("asset_id") or "")
+                    _batch_items_status[_uid] = {
+                        "asset_id": _uid,
+                        "kind": current_kind or "graphic",
+                        "status": (
+                            "done"
+                            if event.get("type") == "item_done"
+                            else "failed"
+                        ),
+                    }
                 _write_result_snapshot("running")
 
             _batch_progress["active"] = True
@@ -2002,17 +1997,14 @@ def apply_motion_project(
     finally:
         if browser_session is not None:
             browser_session.__exit__(None, None, None)
-    source_stem = Path(job.source_video).stem
-    stage_path: Path | None = None
+    kdenlive_path, stage_path = resolve_target_kdenlive_path(
+        output,
+        job,
+        project_name=project_name,
+        stage="motion",
+    )
     if project_name:
-        stem = _project_stem(job, project_name)
-        kdenlive_path = output / f"{stem}.kdenlive"
-    else:
-        kdenlive_path = canonical_final_kdenlive_path(
-            output,
-            source_stem,
-        )
-        stage_path = stage_kdenlive_path(output, source_stem, "motion")
+        stage_path = None
     manifest = StageManifest(
         stage="motion",
         base_video=job.base_video or job.source_video,
@@ -2056,11 +2048,13 @@ def apply_motion_project(
     review_path: Path | None = None
     if generate_review_html and review_items:
         review_path = build_review_html(
-            _layout_motion.revisao_dir
-            if _layout_motion is not None
-            else output,
+            output,
             review_items,
-            output_name="review_motion.html",
+            output_name=(
+                "_dados/revisao/review_motion.html"
+                if _layout_motion is not None
+                else "review_motion.html"
+            ),
             title="vf-motion — Revisão de Motion",
         )
     progress.update(len(parsed), "motion_apply_done")
@@ -2172,6 +2166,7 @@ def start_motion_apply_job(
             "cancel_event": cancel_event,
             "thread": thread,
             "items_total": len(parsed),
+            "started_monotonic": time.monotonic(),
         }
         thread.start()
     return job_id
@@ -2199,7 +2194,12 @@ def get_motion_job_status(output_dir: Path) -> dict[str, Any]:
     payload = _read_motion_result(output)
     if entry is not None and entry["thread"].is_alive():
         status: dict[str, Any] = dict(payload or {})
-        status.setdefault("ok", True)
+        status["ok"] = True
+        _started = entry.get("started_monotonic")
+        if isinstance(_started, (int, float)):
+            status["elapsed_sec"] = round(
+                max(0.0, time.monotonic() - float(_started)), 3
+            )
         status["status"] = status.get("status") or "running"
         if status["status"] not in ("running", "cancelled"):
             status["status"] = "running"

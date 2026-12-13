@@ -1363,3 +1363,95 @@ def test_dialogue_broadcast_loudness_via_core_and_cache_disabled(
     lufs2, _tp2 = measure_loudness(dest2)
     assert abs(lufs2 - (-16.0)) <= 0.5
     assert not shared_root.exists()
+
+
+def test_apply_audio_short_job_naming_and_review_dados(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    music_wav = _make_tone_wav(
+        tmp_path / "music.wav", seconds=3.0, freq=220
+    )
+    job_path, _ass = _job(tmp_path, video, with_layers=False)
+    output = tmp_path / "short proj"
+    state_dir = output / "_dados" / "state"
+    state_dir.mkdir(parents=True)
+    short_kdenlive = output / "short_01.kdenlive"
+    short_kdenlive.write_text("<mlt/>", encoding="utf-8")
+    job = read_json_model(job_path, JobState).model_copy(
+        update={
+            "project_dir": str(output),
+            "layout_version": 2,
+            "kdenlive_path": str(short_kdenlive.resolve()),
+        }
+    )
+    short_job_path = state_dir / "short_01_job_state.json"
+    write_json_atomic(short_job_path, job)
+
+    result = apply_audio_project(
+        output_dir=output,
+        job_state_path=short_job_path,
+        music=[
+            {
+                "asset_id": "music_bed",
+                "local_path": str(music_wav),
+                "loop": True,
+                "base_gain_db": -18.0,
+                "duck_gain_db": -30.0,
+                "title": "Cama musical",
+            }
+        ],
+        normalize_dialogue=True,
+    )
+
+    assert result.kdenlive_path == str(short_kdenlive.resolve())
+    assert not list(output.glob("*_final.kdenlive"))
+    assert not (output / "job_state.json").exists()
+    assert not (output / "short_01_job_state.json").exists()
+    review_path = output / "_dados" / "revisao" / "review_audio.html"
+    assert result.review_html_path == str(review_path.resolve())
+    assert review_path.is_file()
+    review_text = review_path.read_text(encoding="utf-8")
+    import re as _re
+
+    relative_links = _re.findall(
+        r'(?:src|href)="(\.\./[^"]+)"', review_text
+    )
+    assert relative_links
+    for link in relative_links:
+        assert (review_path.parent / link).resolve().is_file()
+
+
+def test_cleanup_unused_audio_in_dados_layout(
+    tmp_path: Path,
+) -> None:
+    from vf_audio.providers import cleanup_unused_audio_pool
+
+    output = tmp_path / "proj"
+    manifests_dir = output / "_dados" / "manifests"
+    assets_dir = output / "_dados" / "assets" / "audio"
+    manifests_dir.mkdir(parents=True)
+    assets_dir.mkdir(parents=True)
+    used = assets_dir / "used.wav"
+    used.write_bytes(b"used")
+    unused = assets_dir / "unused.wav"
+    unused.write_bytes(b"unused!")
+    catalog = assets_dir / "audio_catalog.json"
+    catalog.write_text("{}", encoding="utf-8")
+    (manifests_dir / "audio.json").write_text(
+        json.dumps(
+            {
+                "assets": [
+                    {"path": str(used), "asset_id": "used-1"}
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = cleanup_unused_audio_pool(output)
+
+    assert result["ok"] is True
+    assert used.is_file()
+    assert catalog.is_file()
+    assert not unused.exists()

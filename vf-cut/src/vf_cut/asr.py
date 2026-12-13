@@ -2041,6 +2041,20 @@ _GLOSSARY_COMMON_FOLDED = frozenset(
         "ano",
         "anos",
         "tempo",
+        "assim",
+        "sobre",
+        "mais",
+        "menos",
+        "fala",
+        "falava",
+        "usando",
+        "fazendo",
+        "quer",
+        "sabe",
+        "hoje",
+        "depois",
+        "antes",
+        "ainda",
     }
 )
 _GLOSSARY_BLOCKED_FOLDED = frozenset(

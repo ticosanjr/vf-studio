@@ -112,6 +112,139 @@ def uses_dados_layout(
     return (resolve_project_root(root) / "_dados").is_dir()
 
 
+_JOB_PATH_FIELDS = (
+    "source_video",
+    "base_video",
+    "base_timeline_path",
+    "edited_transcript_path",
+    "source_transcript_path",
+    "audio_envelope_path",
+    "scene_map_path",
+    "cut_aligned_words_path",
+    "kdenlive_path",
+)
+
+
+def _absolutize_job_paths(job: JobState, job_path: Path) -> JobState:
+    """Resolve every path field of ``job`` against the project bases."""
+    bases = [resolve_project_root(job_path), job_path.parent]
+
+    def _abs(raw: str) -> str:
+        if not raw:
+            return ""
+        candidate = Path(raw).expanduser()
+        if candidate.is_absolute():
+            return str(candidate.resolve())
+        for base in bases:
+            if (base / candidate).exists():
+                return str((base / candidate).resolve())
+        return str((bases[0] / candidate).resolve())
+
+    updates: dict[str, Any] = {}
+    for field in _JOB_PATH_FIELDS:
+        raw_value = str(getattr(job, field) or "")
+        resolved_value = _abs(raw_value)
+        if resolved_value != raw_value:
+            updates[field] = resolved_value
+    manifests = {
+        key: _abs(value) for key, value in (job.manifests or {}).items()
+    }
+    if manifests != (job.manifests or {}):
+        updates["manifests"] = manifests
+    if not updates:
+        return job
+    return job.model_copy(update=updates)
+
+
+def resolve_or_copy_job_state(
+    job_path: Path,
+    output_dir: Path,
+) -> Path:
+    """Return the job state for ``output_dir`` without root copies.
+
+    When the job already belongs to ``output_dir`` it is returned
+    in place (never copied to a second ``job_state.json`` at the
+    root). Otherwise it is copied into the `_dados/` state dir
+    (layout-v2 projects) or the output root (legacy), with every
+    path field absolutized against the source project.
+    """
+    source_path = Path(job_path).expanduser().resolve()
+    output = Path(output_dir).expanduser().resolve()
+    if resolve_project_root(source_path) == output:
+        return source_path
+    job = read_json_model(source_path, JobState)
+    updated = _absolutize_job_paths(job, source_path)
+    if uses_dados_layout(output, job):
+        dest_dir = ensure_project_layout(output).state_dir
+    else:
+        output.mkdir(parents=True, exist_ok=True)
+        dest_dir = output
+    dest = dest_dir / source_path.name
+    if dest.resolve() == source_path:
+        return source_path
+    write_json_atomic(dest, updated)
+    return dest.resolve()
+
+
+def _strip_final_suffix_local(stem: str) -> str:
+    result = str(stem)
+    while result.endswith("_final"):
+        result = result[: -len("_final")]
+    return result
+
+
+def resolve_target_kdenlive_path(
+    output_dir: Path,
+    job: JobState,
+    *,
+    project_name: str = "",
+    stage: str = "",
+) -> tuple[Path, Path]:
+    """Return ``(final_path, stage_path)`` for a cumulative compile.
+
+    Preserves an existing ``job.kdenlive_path`` basename (e.g.
+    ``short_01.kdenlive``) inside ``output_dir`` when no explicit
+    ``project_name`` is given; otherwise derives the canonical
+    ``<stem>_final.kdenlive`` name. The stage snapshot goes to
+    ``_dados/intermediarios/stages/`` for `_dados/` projects
+    (or ``stages/`` legacy); without ``stage`` it equals final.
+    """
+    output = Path(output_dir).expanduser().resolve()
+    if project_name:
+        stem = _strip_final_suffix_local(project_name)
+        final_path = output / f"{stem}_final.kdenlive"
+    elif job.kdenlive_path:
+        final_path = output / Path(job.kdenlive_path).name
+        stem = _strip_final_suffix_local(final_path.name.removesuffix(".kdenlive"))
+    elif str(job.job_id or "").startswith("short_"):
+        stem = str(job.job_id)
+        final_path = output / f"{stem}.kdenlive"
+    elif Path(job.project_dir).name.startswith("short_"):
+        stem = Path(job.project_dir).name
+        final_path = output / f"{stem}.kdenlive"
+    else:
+        stem_source = (
+            Path(job.source_video).stem
+            or Path(job.project_dir).name
+            or "video"
+        )
+        stem = _strip_final_suffix_local(stem_source)
+        final_path = output / f"{stem}_final.kdenlive"
+    if not stage:
+        return final_path, final_path
+    if (output / "_dados").is_dir():
+        stage_path = (
+            output
+            / "_dados"
+            / "intermediarios"
+            / "stages"
+            / f"{stem}_{stage}.kdenlive"
+        )
+    else:
+        stage_path = output / "stages" / f"{stem}_{stage}.kdenlive"
+    return final_path, stage_path
+
+
 class SearchCache:
     """Tiny JSON cache with per-entry TTL (default 24 h)."""
 
@@ -345,7 +478,14 @@ def build_youtube_upload_md(
     for stamp, title in chapters:
         lines.append(f"- {stamp} {title}")
     lines.append("")
-    credits_path = output / "CREDITS.md"
+    credits_candidates = [
+        output / "CREDITS.md",
+        output / "_dados" / "relatorios" / "CREDITS.md",
+    ]
+    credits_path = next(
+        (c for c in credits_candidates if c.is_file()),
+        credits_candidates[0],
+    )
     if credits_path.is_file():
         credits = credits_path.read_text(
             encoding="utf-8-sig", errors="replace"
@@ -399,12 +539,26 @@ def build_project_dashboard_html(
     ordered_kdenlives = finals + [
         path for path in kdenlives if path not in finals
     ]
-    qa_sheets = links_for(["qa_contact_sheet.png", "*/qa_contact_sheet.png"])
-    thumb_sheets = links_for(["thumbnails/thumbnails_sheet.png"])
+    qa_sheets = links_for(
+        [
+            "qa_contact_sheet.png",
+            "*/qa_contact_sheet.png",
+            "_dados/relatorios/qa_contact_sheet.png",
+            "*/_dados/relatorios/qa_contact_sheet.png",
+        ]
+    )
+    thumb_sheets = links_for(
+        [
+            "thumbnails/thumbnails_sheet.png",
+            "_dados/relatorios/thumbnails/thumbnails_sheet.png",
+        ]
+    )
     qa_sheets = qa_sheets + [
         path for path in thumb_sheets if path not in qa_sheets
     ]
-    reviews = links_for(["review*.html"])
+    reviews = links_for(
+        ["review*.html", "_dados/revisao/review*.html"]
+    )
     shorts_dirs = sorted(
         path
         for path in output.iterdir()
@@ -432,6 +586,9 @@ def build_project_dashboard_html(
         for directory in shorts_dirs:
             clips = sorted(directory.glob("*.kdenlive"))
             sheets = sorted(directory.glob("qa_contact_sheet.png"))
+            sheets += sorted(
+                directory.glob("_dados/relatorios/qa_contact_sheet.png")
+            )
             label = html.escape(directory.name)
             if clips:
                 href = html.escape(
@@ -457,12 +614,33 @@ def build_project_dashboard_html(
             items.append(f"<li>{label}{suffix}</li>")
         return "\n".join(items)
 
+    def _first_existing(candidates: list[Path]) -> Path:
+        return next(
+            (c for c in candidates if c.is_file()), candidates[0]
+        )
+
     optional_files = [
-        ("CREDITS.md", output / "CREDITS.md"),
+        (
+            "CREDITS.md",
+            _first_existing(
+                [
+                    output / "CREDITS.md",
+                    output / "_dados" / "relatorios" / "CREDITS.md",
+                ]
+            ),
+        ),
         ("YOUTUBE_UPLOAD.md", output / "YOUTUBE_UPLOAD.md"),
         (
             "final_validation_report.json",
-            output / "final_validation_report.json",
+            _first_existing(
+                [
+                    output / "final_validation_report.json",
+                    output
+                    / "_dados"
+                    / "relatorios"
+                    / "final_validation_report.json",
+                ]
+            ),
         ),
         (
             "motion_apply_result.json",
@@ -617,12 +795,24 @@ def clean_project_cache(
 ) -> dict[str, Any]:
     """Remove unreferenced pool downloads and loose ``.tmp`` files."""
     output = Path(output_dir).expanduser()
-    manifests_dir = output / "manifests"
-    if not manifests_dir.is_dir():
+    manifests_dirs = [
+        candidate
+        for candidate in (
+            output / "_dados" / "manifests",
+            output / "manifests",
+        )
+        if candidate.is_dir()
+    ]
+    if not manifests_dirs:
         raise FileNotFoundError("manifests_not_found")
     referenced_paths: set[str] = set()
     referenced_names: set[str] = set()
-    for manifest_path in sorted(manifests_dir.glob("*.json")):
+    manifest_paths = [
+        path
+        for manifests_dir in manifests_dirs
+        for path in sorted(manifests_dir.glob("*.json"))
+    ]
+    for manifest_path in manifest_paths:
         try:
             payload = json.loads(
                 manifest_path.read_text(encoding="utf-8-sig")
@@ -632,12 +822,26 @@ def clean_project_cache(
         if not isinstance(payload, dict):
             raise ValueError("invalid_manifest_json")
 
-        def add_reference(raw: object) -> None:
+        def add_reference(
+            raw: object, _manifest_path: Path = manifest_path
+        ) -> None:
             if not isinstance(raw, str) or not raw:
                 return
             resolved = Path(raw).expanduser()
             if not resolved.is_absolute():
-                resolved = output / resolved
+                bases = [
+                    output,
+                    resolve_project_root(_manifest_path),
+                    _manifest_path.parent,
+                ]
+                resolved = next(
+                    (
+                        base / resolved
+                        for base in bases
+                        if (base / resolved).exists()
+                    ),
+                    output / resolved,
+                )
             referenced_paths.add(
                 os.path.normcase(str(resolved.resolve()))
             )
@@ -666,8 +870,12 @@ def clean_project_cache(
         "search_cache.json",
     }
     candidates: list[Path] = []
-    for pool_name in ("broll_pool", "audio_pool"):
-        pool_dir = output / pool_name
+    for pool_dir in (
+        output / "broll_pool",
+        output / "audio_pool",
+        output / "_dados" / "assets" / "broll",
+        output / "_dados" / "assets" / "audio",
+    ):
         if pool_dir.is_dir():
             candidates.extend(
                 path for path in pool_dir.iterdir() if path.is_file()
@@ -675,7 +883,13 @@ def clean_project_cache(
     if output.is_dir():
         candidates.extend(output.glob("*.tmp"))
         candidates.extend(output.glob(".*.tmp*"))
-        for subdir_name in ("assets", "cache"):
+        for subdir_name in (
+            "assets",
+            "cache",
+            "_dados/assets",
+            "_dados/cache",
+            "_dados/intermediarios",
+        ):
             subdir = output / subdir_name
             if subdir.is_dir():
                 candidates.extend(
@@ -1004,6 +1218,79 @@ def _unique_destination(target: Path) -> Path:
     return candidate
 
 
+def _job_state_score(payload: dict[str, Any]) -> int:
+    return len(payload.get("completed_stages") or []) + len(
+        payload.get("manifests") or {}
+    )
+
+
+def _merge_job_state_into(dest: Path, incoming: Path) -> None:
+    """Merge a root job state into the `_dados/state` one (no `_1`).
+
+    The more advanced job (completed stages + manifests, then
+    newest mtime) wins wholesale; completed/manifests are unioned
+    and missing path fields are filled from the loser.
+    """
+    try:
+        dest_payload = json.loads(
+            dest.read_text(encoding="utf-8-sig")
+        )
+        incoming_payload = json.loads(
+            incoming.read_text(encoding="utf-8-sig")
+        )
+    except (OSError, ValueError, json.JSONDecodeError):
+        _shutil_move = shutil.move
+        _shutil_move(
+            str(incoming),
+            str(_unique_destination(dest)),
+        )
+        return
+    if not isinstance(dest_payload, dict) or not isinstance(
+        incoming_payload, dict
+    ):
+        shutil.move(str(incoming), str(_unique_destination(dest)))
+        return
+    dest_score = _job_state_score(dest_payload)
+    incoming_score = _job_state_score(incoming_payload)
+    if incoming_score > dest_score or (
+        incoming_score == dest_score
+        and incoming.stat().st_mtime >= dest.stat().st_mtime
+    ):
+        winner, loser = incoming_payload, dest_payload
+    else:
+        winner, loser = dest_payload, incoming_payload
+    merged = dict(winner)
+    completed = list(
+        dict.fromkeys(
+            [
+                *(winner.get("completed_stages") or []),
+                *(loser.get("completed_stages") or []),
+            ]
+        )
+    )
+    merged["completed_stages"] = completed
+    merged["manifests"] = {
+        **(loser.get("manifests") or {}),
+        **(winner.get("manifests") or {}),
+    }
+    stale = [
+        stage
+        for stage in dict.fromkeys(
+            [
+                *(winner.get("stale_stages") or []),
+                *(loser.get("stale_stages") or []),
+            ]
+        )
+        if stage not in completed
+    ]
+    merged["stale_stages"] = stale
+    for field in _JOB_PATH_FIELDS + ("project_dir", "channel_profile"):
+        if not merged.get(field) and loser.get(field):
+            merged[field] = loser[field]
+    write_json_atomic(dest, merged)
+    incoming.unlink(missing_ok=True)
+
+
 def tidy_project_output(
     output_dir: Path | str,
     *,
@@ -1068,6 +1355,15 @@ def tidy_project_output(
             continue
         if candidate.resolve() in keep:
             continue
+        if candidate.suffix == ".json" and (
+            candidate.name == "job_state.json"
+            or candidate.name.endswith("_job_state.json")
+        ):
+            dest = layout.state_dir / candidate.name
+            if dest.is_file() and dest.resolve() != candidate.resolve():
+                _merge_job_state_into(dest, candidate)
+                moved.append(candidate.name)
+                continue
         target_dir = _tidy_target_dir(layout, candidate)
         target = _unique_destination(target_dir / candidate.name)
         _shutil.move(str(candidate), str(target))

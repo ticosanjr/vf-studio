@@ -172,7 +172,16 @@ def canonical_final_kdenlive_path(output_dir: Path, stem: str) -> Path:
 
 
 def stage_kdenlive_path(output_dir: Path, stem: str, stage: str) -> Path:
-    """Per-stage intermediate path: ``<output_dir>/stages/<stem>_<stage>.kdenlive``."""
+    """Per-stage snapshot path (``_dados/intermediarios/stages/`` when
+    the `_dados/` layout exists, else ``<output_dir>/stages/``)."""
+    if (Path(output_dir) / "_dados").is_dir():
+        return (
+            Path(output_dir)
+            / "_dados"
+            / "intermediarios"
+            / "stages"
+            / f"{stem}_{stage}.kdenlive"
+        )
     return Path(output_dir) / "stages" / f"{stem}_{stage}.kdenlive"
 
 
@@ -393,24 +402,10 @@ def _clip_from_entry(
             ),
         )
     crop_spec = _crop_spec(meta.get("crop"))
+    # Legitimate split-screen / screen-speaker clips combine an
+    # avfilter.crop with an oversized cover transform; never
+    # discard transform keyframes based on width alone.
     transform_keyframes = _transform_keyframes(meta)
-    if crop_spec is not None and any(
-        value > 0
-        for value in (
-            crop_spec.left,
-            crop_spec.right,
-            crop_spec.top,
-            crop_spec.bottom,
-        )
-    ):
-        # Anti-double-crop: a clip already reframed by
-        # avfilter.crop never also gets an oversized qtblend
-        # (camera_fx zooms at canvas size stay allowed).
-        transform_keyframes = [
-            keyframe
-            for keyframe in transform_keyframes
-            if keyframe.width <= 1.5 * profile.width
-        ]
     return KdenliveClipItem(
         asset_id=asset_id,
         timeline_in_frame=timeline_in,
@@ -706,6 +701,92 @@ def _remap_original_keyframes(
     return remapped
 
 
+def _base_rect_at(
+    base_keyframes: list[KdenliveTransformKeyframe],
+    frame_offset: int,
+) -> tuple[float, float, float, float]:
+    """Interpolated base rect ``(x, y, width, height)`` at an offset."""
+    prevailing: KdenliveTransformKeyframe | None = None
+    following: KdenliveTransformKeyframe | None = None
+    for keyframe in base_keyframes:
+        if keyframe.frame_offset <= frame_offset:
+            prevailing = keyframe
+        else:
+            following = keyframe
+            break
+    if prevailing is None:
+        first = base_keyframes[0]
+        return (
+            float(first.x),
+            float(first.y),
+            float(first.width),
+            float(first.height),
+        )
+    if following is None or following.frame_offset <= prevailing.frame_offset:
+        return (
+            float(prevailing.x),
+            float(prevailing.y),
+            float(prevailing.width),
+            float(prevailing.height),
+        )
+    span = float(following.frame_offset - prevailing.frame_offset)
+    fraction = (float(frame_offset) - float(prevailing.frame_offset)) / span
+    fraction = min(1.0, max(0.0, fraction))
+    return (
+        float(prevailing.x)
+        + (float(following.x) - float(prevailing.x)) * fraction,
+        float(prevailing.y)
+        + (float(following.y) - float(prevailing.y)) * fraction,
+        float(prevailing.width)
+        + (float(following.width) - float(prevailing.width)) * fraction,
+        float(prevailing.height)
+        + (float(following.height) - float(prevailing.height)) * fraction,
+    )
+
+
+def _compose_fx_keyframe(
+    fx_keyframe: KdenliveTransformKeyframe,
+    base_rect: tuple[float, float, float, float],
+    profile: KdenliveProfile,
+) -> KdenliveTransformKeyframe:
+    """Compose a camera-fx rect over a clip's base cover transform.
+
+    ``scale = fx.width / W`` expands the base rect around the
+    canvas center, then the fx translation is added -- a 1.14x
+    zoom over a 3413x1920 cover stays 3891x2189 centered on the
+    presenter instead of collapsing to canvas size.
+    """
+    base_x, base_y, base_w, base_h = base_rect
+    canvas_w = float(profile.width)
+    canvas_h = float(profile.height)
+    scale = float(fx_keyframe.width) / canvas_w
+    new_w = max(1, int(round(base_w * scale)))
+    new_h = max(1, int(round(base_h * scale)))
+    new_x = int(
+        round(
+            canvas_w / 2.0
+            + (base_x - canvas_w / 2.0) * scale
+            + (
+                float(fx_keyframe.x)
+                - (canvas_w - float(fx_keyframe.width)) / 2.0
+            )
+        )
+    )
+    new_y = int(
+        round(
+            canvas_h / 2.0
+            + (base_y - canvas_h / 2.0) * scale
+            + (
+                float(fx_keyframe.y)
+                - (canvas_h - float(fx_keyframe.height)) / 2.0
+            )
+        )
+    )
+    return fx_keyframe.model_copy(
+        update={"x": new_x, "y": new_y, "width": new_w, "height": new_h}
+    )
+
+
 def _apply_v1_camera_fx(
     v1_track: KdenliveTrackSpec,
     fx_items: Sequence[Any],
@@ -800,11 +881,26 @@ def _apply_v1_camera_fx(
             if clear_group_key:
                 update["av_group_key"] = ""
             if fx is not None and fx[3]:
-                update["transform_keyframes"] = (
-                    _fx_segment_keyframes(
-                        fx[2], fx[3], seg_start, seg_end
-                    )
+                fx_keyframes = _fx_segment_keyframes(
+                    fx[2], fx[3], seg_start, seg_end
                 )
+                if fx_keyframes and clip.transform_keyframes:
+                    base_keyframes = _remap_original_keyframes(
+                        clip, seg_start, seg_end
+                    )
+                    if base_keyframes:
+                        fx_keyframes = [
+                            _compose_fx_keyframe(
+                                fx_keyframe,
+                                _base_rect_at(
+                                    base_keyframes,
+                                    fx_keyframe.frame_offset,
+                                ),
+                                profile,
+                            )
+                            for fx_keyframe in fx_keyframes
+                        ]
+                update["transform_keyframes"] = fx_keyframes
             elif clip.transform_keyframes:
                 update["transform_keyframes"] = (
                     _remap_original_keyframes(clip, seg_start, seg_end)
@@ -888,6 +984,86 @@ def _envelope_guides(
     ]
     return sorted(guides, key=lambda guide: guide.pos)
 
+def _subtract_v2_windows(
+    camera_fx_items: list[dict[str, Any]],
+    v2_windows_sec: Sequence[tuple[float, float]],
+    profile: KdenliveProfile,
+) -> list[dict[str, Any]]:
+    """Split camera-fx items around V2 (B-roll) windows (frame-exact).
+
+    Keyframe offsets are rebased per surviving sub-window so no
+    `camera_fx` ever lands under B-roll regardless of stage order.
+    """
+    fps = profile.fps_num / max(1, profile.fps_den)
+    windows = [
+        (_frame_at(start, profile), _frame_at(end, profile))
+        for start, end in v2_windows_sec
+    ]
+    result: list[dict[str, Any]] = []
+    for item in camera_fx_items:
+        try:
+            start_frame = _frame_at(float(item["start_sec"]), profile)
+            end_frame = _frame_at(float(item["end_sec"]), profile)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if end_frame <= start_frame:
+            continue
+        segments = [(start_frame, end_frame)]
+        for win_start, win_end in windows:
+            remaining: list[tuple[int, int]] = []
+            for seg_start, seg_end in segments:
+                if win_end <= seg_start or win_start >= seg_end:
+                    remaining.append((seg_start, seg_end))
+                    continue
+                if win_start > seg_start:
+                    remaining.append((seg_start, win_start))
+                if win_end < seg_end:
+                    remaining.append((win_end, seg_end))
+            segments = remaining
+            if not segments:
+                break
+        raw_keyframes = item.get("keyframes")
+        keyframes = (
+            [kf for kf in raw_keyframes if isinstance(kf, dict)]
+            if isinstance(raw_keyframes, list)
+            else []
+        )
+        for seg_start, seg_end in segments:
+            if seg_end <= seg_start:
+                continue
+            rebased: list[dict[str, Any]] = []
+            prevailing: dict[str, Any] | None = None
+            for raw in keyframes:
+                try:
+                    offset = int(raw.get("frame_offset", 0))
+                except (TypeError, ValueError):
+                    continue
+                global_frame = start_frame + offset
+                if global_frame <= seg_start:
+                    prevailing = {
+                        **raw,
+                        "frame_offset": 0,
+                    }
+                elif global_frame < seg_end:
+                    rebased.append(
+                        {
+                            **raw,
+                            "frame_offset": global_frame - seg_start,
+                        }
+                    )
+            if prevailing is not None:
+                rebased.insert(0, prevailing)
+            result.append(
+                {
+                    **item,
+                    "start_sec": seg_start / fps,
+                    "end_sec": seg_end / fps,
+                    "keyframes": rebased,
+                }
+            )
+    return result
+
+
 def _close_hide_v1_gaps(
     video_entries: list[tuple[str, AssetEntry]],
     *,
@@ -967,6 +1143,8 @@ def _close_hide_v1_gaps(
 
 def _strip_glued_v2_fades(
     video_entries: list[tuple[str, AssetEntry]],
+    *,
+    hide_v1: bool = False,
 ) -> list[tuple[str, AssetEntry]]:
     """Drop black fades at glued B-roll seams on ``V2``.
 
@@ -989,7 +1167,8 @@ def _strip_glued_v2_fades(
     for (prev_index, prev), (curr_index, curr) in zip(
         v2_ordered, v2_ordered[1:], strict=False
     ):
-        if abs(curr.start_sec - prev.end_sec) <= 0.10:
+        seam_limit = 0.25 if hide_v1 else 0.10
+        if abs(curr.start_sec - prev.end_sec) <= seam_limit:
             strip_out.add(prev_index)
             strip_in.add(curr_index)
     result: list[tuple[str, AssetEntry]] = []
@@ -1216,7 +1395,9 @@ def compile_envelope_kdenlive(
     video_entries = _close_hide_v1_gaps(
         video_entries, hide_v1=job.hide_v1, profile=base.profile
     )
-    video_entries = _strip_glued_v2_fades(video_entries)
+    video_entries = _strip_glued_v2_fades(
+        video_entries, hide_v1=job.hide_v1
+    )
     # Logical bands: z 1..14 (B-roll) -> V2, 15..25 (graphics /
     # perspective / web_scroll / sign) -> V3, 26+ (presenter matte)
     # -> V4. Bands never share a bucket track; V4 is only allocated
@@ -1251,6 +1432,16 @@ def compile_envelope_kdenlive(
         tracks.extend(band_tracks)
     assets.extend(assets_out)
 
+    if camera_fx_items:
+        v2_windows = [
+            (float(entry.start_sec), float(entry.end_sec))
+            for _stage_name, entry in video_entries
+            if _video_z_band(entry.z_hint) == "V2"
+        ]
+        if v2_windows:
+            camera_fx_items = _subtract_v2_windows(
+                camera_fx_items, v2_windows, base.profile
+            )
     if camera_fx_items:
         v1_index = next(
             (

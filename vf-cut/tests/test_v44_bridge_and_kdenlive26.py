@@ -431,7 +431,7 @@ def test_export_without_mp4_records_kdenlive_path(
     assert job.completed_stages == ["cut"]
     assert (work / "job_state.json").is_file()
     assert base_path.name == (
-        f"{Path(job.kdenlive_path).stem}_base_timeline.json"
+        f"{Path(source).stem}_base_timeline.json"
     )
     base = read_json_model(base_path, BaseTimeline)
     assert base.source_video == str(
@@ -616,15 +616,16 @@ def test_concurrent_exports_bridge_and_check_html(
     assert preview_job.base_timeline_path
     assert kdenlive_job.base_timeline_path
     preview_mp4 = Path(preview_job.base_video)
+    _clean_stem = preview_mp4.stem.removesuffix("_preview")
     assert Path(
         str(preview_payload["edited_transcript_path"])
-    ).name.startswith(preview_mp4.stem)
+    ).name.startswith(_clean_stem)
     assert Path(
         str(preview_payload["job_state_path"])
-    ).name.startswith(preview_mp4.stem)
+    ).name.startswith(_clean_stem)
     assert Path(
         str(preview_payload["base_timeline_path"])
-    ).name.startswith(preview_mp4.stem)
+    ).name.startswith(_clean_stem)
     preview_transcript = read_json_model(
         Path(str(preview_payload["edited_transcript_path"])),
         EditedTranscript,
@@ -1008,3 +1009,82 @@ def test_export_kdenlive_and_preview_share_one_project(
     assert Path(str(by_target["preview"]["project_path"])).resolve() == Path(
         str(by_target["kdenlive"]["path"])
     ).resolve()
+
+
+def test_export_publishes_aligned_words_and_base_meta(
+    tmp_path: Path,
+    make_mp4,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        "VF_STUDIO_VIDEO_CACHE_DIR", str(tmp_path / "shared")
+    )
+    source = make_mp4("publish_meta.mp4", seconds=1.5)
+    work, plan, _clips = _build_real_work(tmp_path, source)
+    (work / "aligned_words.json").write_text(
+        json.dumps({"words": []}), encoding="utf-8"
+    )
+    (work / "scene_map.json").write_text(
+        json.dumps({"segments": []}), encoding="utf-8"
+    )
+    output = tmp_path / "publish_out"
+
+    payload = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["kdenlive"],
+        False,
+        text_corrections={"Semaltman": "Sam Altman"},
+    )
+
+    assert payload["ok"] is True, payload["outputs"]
+    assert payload["shared_cache"]["published"] is True  # type: ignore[index]
+    base_export = Path(
+        str(payload["shared_cache"]["base_export"])  # type: ignore[index]
+    )
+    assert (base_export / "aligned_words.json").is_file()
+    assert (base_export / "scene_map.json").is_file()
+    meta = json.loads(
+        (base_export / "base_meta.json").read_text(encoding="utf-8")
+    )
+    assert meta["text_corrections"] == {"Semaltman": "Sam Altman"}
+
+    job = read_json_model(Path(str(payload["job_state_path"])), JobState)
+    assert job.project_dir == str(output.resolve())
+    assert job.kdenlive_path == str(
+        (output / "publish_meta_final.kdenlive").resolve()
+    )
+    assert Path(str(payload["job_state_path"])).name == (
+        "publish_meta_job_state.json"
+    )
+    root_files = {
+        path.name for path in output.iterdir() if path.is_file()
+    }
+    assert root_files == {"publish_meta_final.kdenlive"}
+
+
+def test_reuse_or_status_autoselects_verified_base(
+    tmp_path: Path,
+    make_mp4,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        "VF_STUDIO_VIDEO_CACHE_DIR", str(tmp_path / "shared")
+    )
+    source = make_mp4("reuse_auto.mp4", seconds=1.5)
+    work, _plan, _clips = _build_real_work(tmp_path, source)
+    monkeypatch.setattr(mcp_server, "_verify_passed", lambda _plan: True)
+    output = tmp_path / "reuse_auto_out"
+    exported = mcp_server._export_impl(
+        str(work), str(output), ["kdenlive"], False
+    )
+    assert exported["shared_cache"]["published"] is True  # type: ignore[index]
+
+    status = mcp_server._reuse_or_status_impl(str(source))
+
+    assert status["hit"] is True
+    assert status["available_bases"]
+    assert all(
+        entry["verify_passed"] is True
+        for entry in status["available_bases"]  # type: ignore[index]
+    )

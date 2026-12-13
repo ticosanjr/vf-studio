@@ -24,11 +24,13 @@ from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from vf_core.mcp_common import load_job_transcript
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
+from vf_core.profiles import load_channel_profile
 from vf_core.transcript import resolve_transcript
 
 from . import __version__
 from .aligner import aligner_status
 from .pipeline import (
+    _occupancy_windows,
     generate_captions_project,
     render_captions_kdenlive,
 )
@@ -276,6 +278,7 @@ def captions_generate_impl(
     first_seconds: float = 30.0,
     smart_max_moments: int = 0,
     smart_max_coverage: float = 0.28,
+    min_gap_sec: float = 18.0,
     smart_hook_window_sec: float = 30.0,
     smart_hook_preset: str = "",
     style_rotation: list[str] | None = None,
@@ -319,6 +322,7 @@ def captions_generate_impl(
         first_seconds=first_seconds,
         smart_max_moments=smart_max_moments,
         smart_max_coverage=smart_max_coverage,
+        min_gap_sec=min_gap_sec,
         smart_hook_window_sec=smart_hook_window_sec,
         smart_hook_preset=smart_hook_preset,
         highlight_mode=highlight_mode,
@@ -365,6 +369,7 @@ def captions_generate(
     first_seconds: float = 30.0,
     smart_max_moments: int = 0,
     smart_max_coverage: float = 0.28,
+    min_gap_sec: float = 18.0,
     smart_hook_window_sec: float = 30.0,
     smart_hook_preset: str = "",
     style_rotation: list[str] | None = None,
@@ -404,6 +409,7 @@ def captions_generate(
         first_seconds=first_seconds,
         smart_max_moments=smart_max_moments,
         smart_max_coverage=smart_max_coverage,
+        min_gap_sec=min_gap_sec,
         smart_hook_window_sec=smart_hook_window_sec,
         smart_hook_preset=smart_hook_preset,
         highlight_mode=highlight_mode,
@@ -450,6 +456,43 @@ def captions_suggest_smart_impl(
         video_path,
         transcript_path,
     )
+    suggest_kwargs: dict[str, Any] = {}
+    if job_state_path:
+        _job_path = Path(job_state_path).expanduser()
+        try:
+            _job = read_json_model(_job_path, JobState)
+        except Exception:  # noqa: BLE001 - windows are best-effort
+            _job = None
+        if _job is not None:
+            _profile = None
+            _profile_name = str(
+                getattr(_job, "channel_profile", "") or ""
+            )
+            if _profile_name:
+                try:
+                    _profile = load_channel_profile(
+                        _profile_name,
+                        search_from=_job_path.resolve().parent,
+                    )
+                except Exception:  # noqa: BLE001 - unknown profile: defaults
+                    _profile = None
+            if _profile is not None:
+                suggest_kwargs["captions_per_minute"] = (
+                    _profile.smart_captions_per_min
+                )
+            suggest_kwargs["blocked_windows"] = _occupancy_windows(
+                _job, _job_path, ("V3", "V4"), "motion"
+            )
+            _allow_over = bool(
+                getattr(_profile, "captions_allow_over_broll", False)
+            )
+            suggest_kwargs["soft_windows"] = (
+                []
+                if _allow_over
+                else _occupancy_windows(
+                    _job, _job_path, ("V2",), "broll"
+                )
+            )
     moments = select_smart_caption_ranges(
         transcript,
         hook_window_sec=hook_window_sec,
@@ -459,6 +502,7 @@ def captions_suggest_smart_impl(
         hook_preset=hook_preset,
         body_preset=body_preset,
         style_rotation=style_rotation or (),
+        **suggest_kwargs,
     )
     total = sum(
         moment.end_sec - moment.start_sec for moment in moments

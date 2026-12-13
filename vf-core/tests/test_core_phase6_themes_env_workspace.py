@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.15.0"
+    assert vf_core.__version__ == "1.16.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -1495,3 +1495,295 @@ def test_resolve_project_root_and_uses_dados_layout(
     (root / "_dados").mkdir(parents=True)
     assert uses_dados_layout(root, {"layout_version": 1}) is True
     assert uses_dados_layout(root) is True
+
+
+def test_resolve_or_copy_job_state_same_project_no_root_copy(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import write_json_atomic as _write
+    from vf_core.workspace import (
+        ensure_project_layout,
+        resolve_or_copy_job_state,
+    )
+
+    root = tmp_path / "proj"
+    layout = ensure_project_layout(root)
+    from vf_core.contracts import JobState as _JobState
+
+    job = _JobState(
+        job_id="same-job",
+        project_dir=str(root),
+        source_video=str(root / "source.mp4"),
+        layout_version=2,
+    )
+    job_path = layout.state_dir / "source_job_state.json"
+    _write(job_path, job)
+
+    resolved = resolve_or_copy_job_state(job_path, root)
+
+    assert resolved == job_path.resolve()
+    assert not (root / "source_job_state.json").exists()
+    assert not (root / "job_state.json").exists()
+
+
+def test_resolve_or_copy_job_state_other_project_absolute(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import JobState as _JobState
+    from vf_core.contracts import write_json_atomic as _write
+    from vf_core.workspace import resolve_or_copy_job_state
+
+    source_root = tmp_path / "source_proj"
+    (source_root / "_dados" / "state").mkdir(parents=True)
+    (source_root / "_dados" / "state" / "base_timeline.json").write_text(
+        "{}", encoding="utf-8"
+    )
+    (source_root / "_dados" / "manifests").mkdir(parents=True)
+    (source_root / "_dados" / "manifests" / "broll.json").write_text(
+        "{}", encoding="utf-8"
+    )
+    job = _JobState(
+        job_id="move-job",
+        project_dir=str(source_root),
+        source_video="source.mp4",
+        base_timeline_path="_dados/state/base_timeline.json",
+        edited_transcript_path="_dados/state/edited_transcript.json",
+        layout_version=2,
+        manifests={"broll": "_dados/manifests/broll.json"},
+    )
+    job_path = source_root / "_dados" / "state" / "source_job_state.json"
+    _write(job_path, job)
+    output = tmp_path / "target_proj"
+
+    resolved = resolve_or_copy_job_state(job_path, output)
+
+    assert resolved == (
+        output / "_dados" / "state" / "source_job_state.json"
+    ).resolve()
+    copied = _JobState.model_validate_json(
+        resolved.read_text(encoding="utf-8")
+    )
+    for value in (
+        copied.base_timeline_path,
+        copied.edited_transcript_path,
+        copied.manifests["broll"],
+    ):
+        assert Path(value).is_absolute()
+    assert copied.base_timeline_path.endswith(
+        "_dados/state/base_timeline.json"
+    )
+
+
+def test_resolve_target_kdenlive_path_preserves_short_name(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import JobState as _JobState
+    from vf_core.workspace import resolve_target_kdenlive_path
+
+    job = _JobState(
+        job_id="short-job",
+        project_dir=str(tmp_path),
+        source_video=str(tmp_path / "source.mp4"),
+        kdenlive_path="/elsewhere/short_01.kdenlive",
+        layout_version=2,
+    )
+    final_path, stage_path = resolve_target_kdenlive_path(
+        tmp_path / "out", job
+    )
+    assert final_path == (tmp_path / "out" / "short_01.kdenlive")
+    assert stage_path == final_path
+
+    (tmp_path / "out" / "_dados").mkdir(parents=True)
+    final2, stage2 = resolve_target_kdenlive_path(
+        tmp_path / "out", job, stage="broll"
+    )
+    assert final2.name == "short_01.kdenlive"
+    assert stage2 == (
+        tmp_path
+        / "out"
+        / "_dados"
+        / "intermediarios"
+        / "stages"
+        / "short_01_broll.kdenlive"
+    )
+
+
+def test_tidy_merges_root_job_state_without_suffix(
+    tmp_path: Path,
+) -> None:
+    from vf_core.workspace import ensure_project_layout, tidy_project_output
+
+    out = tmp_path / "proj"
+    layout = ensure_project_layout(out)
+    (out / "video_final.kdenlive").write_text(
+        "<mlt/>", encoding="utf-8"
+    )
+    state_job = layout.state_dir / "source_job_state.json"
+    state_job.write_text(
+        json.dumps(
+            {
+                "job_id": "source",
+                "project_dir": str(out),
+                "source_video": "/tmp/source.mp4",
+                "completed_stages": ["cut"],
+                "manifests": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (out / "source_job_state.json").write_text(
+        json.dumps(
+            {
+                "job_id": "source",
+                "project_dir": str(out),
+                "source_video": "/tmp/source.mp4",
+                "completed_stages": ["cut", "broll"],
+                "manifests": {"broll": "/tmp/broll.json"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    tidy_project_output(out)
+
+    assert not (layout.state_dir / "source_job_state_1.json").exists()
+    assert not (out / "source_job_state.json").exists()
+    merged = json.loads(state_job.read_text(encoding="utf-8"))
+    assert merged["completed_stages"] == ["cut", "broll"]
+    assert merged["manifests"] == {"broll": "/tmp/broll.json"}
+
+
+def test_clean_project_cache_in_dados_layout(tmp_path: Path) -> None:
+    from vf_core.workspace import clean_project_cache
+
+    out = tmp_path / "proj"
+    manifests_dir = out / "_dados" / "manifests"
+    manifests_dir.mkdir(parents=True)
+    used = out / "_dados" / "assets" / "broll" / "used.mp4"
+    used.parent.mkdir(parents=True)
+    used.write_bytes(b"used")
+    unused = out / "_dados" / "assets" / "broll" / "unused.mp4"
+    unused.write_bytes(b"unused!")
+    (manifests_dir / "broll.json").write_text(
+        json.dumps(
+            {
+                "assets": [
+                    {"path": str(used), "asset_id": "used-1"}
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = clean_project_cache(out)
+
+    assert result["ok"] is True
+    assert used.is_file()
+    assert not unused.exists()
+
+
+def test_dashboard_links_dados_credits_and_qa(tmp_path: Path) -> None:
+    out = tmp_path / "proj"
+    reports = out / "_dados" / "relatorios"
+    reports.mkdir(parents=True)
+    (reports / "CREDITS.md").write_text("# credits", encoding="utf-8")
+    (reports / "qa_contact_sheet.png").write_bytes(b"png")
+    (out / "video_final.kdenlive").write_text(
+        "<mlt/>", encoding="utf-8"
+    )
+
+    dashboard = vf_core.build_project_dashboard_html(out)
+    text = dashboard.read_text(encoding="utf-8")
+
+    assert "_dados/relatorios/qa_contact_sheet.png" in text
+    assert "CREDITS.md" in text
+
+
+def test_clone_autoselect_absolute_and_inherits_meta(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_core.video_cache import (
+        clone_cached_base_job,
+        record_base_export,
+        resolve_video_cache_dir,
+    )
+
+    monkeypatch.setenv(
+        "VF_STUDIO_VIDEO_CACHE_DIR", str(tmp_path / "shared")
+    )
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"x" * 5000)
+    cache_dir = resolve_video_cache_dir(video)
+    base_export = cache_dir / "base_export"
+    base_export.mkdir(parents=True)
+    for name in (
+        "base_timeline.json",
+        "edited_transcript.json",
+        "scene_map.json",
+        "aligned_words.json",
+    ):
+        (base_export / name).write_text("{}", encoding="utf-8")
+    (base_export / "base_meta.json").write_text(
+        json.dumps(
+            {
+                "text_corrections": {"Semaltman": "Sam Altman"},
+                "glossary": ["Sam Altman"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    from vf_core.video_cache import compute_video_fingerprint
+
+    record_base_export(
+        cache_dir,
+        video_fingerprint=compute_video_fingerprint(video),
+        aggressiveness="balanced",
+        cut_mode="hard",
+        verify_passed=True,
+        base_export_dir=base_export,
+    )
+
+    miss = clone_cached_base_job(
+        video,
+        tmp_path / "miss_out",
+        aggressiveness="tight",
+        cut_mode="hard",
+    )
+    assert miss["hit"] is False
+    assert miss["available_bases"] == [
+        {
+            "aggressiveness": "balanced",
+            "cut_mode": "hard",
+            "verify_passed": True,
+        }
+    ]
+
+    hit = clone_cached_base_job(video, tmp_path / "hit_out")
+    assert hit["hit"] is True
+    from vf_core.contracts import JobState as _JobState
+    from vf_core.contracts import read_json_model as _read_model
+
+    job = _read_model(Path(hit["job_state_path"]), _JobState)
+    assert job.text_corrections == {"Semaltman": "Sam Altman"}
+    assert job.glossary == ["Sam Altman"]
+    for value in (
+        job.base_timeline_path,
+        job.edited_transcript_path,
+        job.scene_map_path,
+        job.cut_aligned_words_path,
+    ):
+        assert Path(value).is_absolute()
+        assert Path(value).is_file()
+
+
+def test_cli_melt_path(capsys: pytest.CaptureFixture[str]) -> None:
+    from vf_core.cli import main as cli_main
+    from vf_core.melt import find_melt
+
+    if find_melt() is None:
+        pytest.skip("melt is required for the melt-path test")
+    assert cli_main(["melt-path"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["melt_path"]

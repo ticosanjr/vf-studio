@@ -1202,8 +1202,8 @@ def _reuse_or_status_impl(
     video_path: str,
     output_dir: str = "",
     channel_profile: str = "",
-    aggressiveness: str = "tight",
-    cut_mode: str = "hard",
+    aggressiveness: str = "",
+    cut_mode: str = "",
 ) -> dict[str, object]:
     """Report shared-cache status; optionally clone a verified base."""
     video = Path(video_path).expanduser().resolve()
@@ -1224,19 +1224,34 @@ def _reuse_or_status_impl(
     bases = index.get("bases") if isinstance(index, dict) else []
     if not isinstance(bases, list):
         bases = []
-    hit = any(
-        isinstance(entry, dict)
-        and entry.get("video_fingerprint") == fingerprint
-        and entry.get("aggressiveness") == aggressiveness
-        and entry.get("cut_mode") == cut_mode
-        and entry.get("verify_passed") is True
+    def _entry_matches(entry: object) -> bool:
+        if not isinstance(entry, dict):
+            return False
+        if entry.get("video_fingerprint") != fingerprint:
+            return False
+        if aggressiveness and entry.get("aggressiveness") != aggressiveness:
+            return False
+        if cut_mode and entry.get("cut_mode") != cut_mode:
+            return False
+        return entry.get("verify_passed") is True
+
+    hit = any(_entry_matches(entry) for entry in bases)
+    available_bases = [
+        {
+            "aggressiveness": str(entry.get("aggressiveness") or ""),
+            "cut_mode": str(entry.get("cut_mode") or ""),
+            "verify_passed": entry.get("verify_passed") is True,
+        }
         for entry in bases
-    )
+        if isinstance(entry, dict)
+        and entry.get("video_fingerprint") == fingerprint
+    ]
     payload: dict[str, object] = {
         "ok": True,
         "video_fingerprint": fingerprint,
         "cache_dir": str(cache_dir),
         "bases": bases,
+        "available_bases": available_bases,
         "hit": hit,
     }
     if output_dir:
@@ -1244,8 +1259,8 @@ def _reuse_or_status_impl(
             video,
             Path(output_dir),
             channel_profile=channel_profile or "default",
-            aggressiveness=aggressiveness,
-            cut_mode=cut_mode,
+            aggressiveness=aggressiveness or None,
+            cut_mode=cut_mode or None,
         )
         payload["clone"] = cloned
         payload["hit"] = bool(cloned.get("hit"))
@@ -1978,6 +1993,7 @@ def _bridge_export_artifacts(
     *,
     channel_profile: str = "",
     text_corrections: dict[str, str] | None = None,
+    filename_prefix: str = "",
 ) -> dict[str, str]:
     work_transcript = work / "edited_transcript.json"
     result = {
@@ -2000,11 +2016,13 @@ def _bridge_export_artifacts(
         ),
         None,
     )
-    kdenlive_path = (
-        str(Path(str(kdenlive["path"])).resolve())
-        if kdenlive is not None
-        else ""
-    )
+    if kdenlive is not None:
+        _final_raw = str(kdenlive.get("final_path") or "")
+        kdenlive_path = str(
+            Path(_final_raw or str(kdenlive["path"])).resolve()
+        )
+    else:
+        kdenlive_path = ""
     primary = next(
         (
             item
@@ -2031,10 +2049,13 @@ def _bridge_export_artifacts(
         if primary is not None
         else None
     )
-    if primary_path is not None:
-        artifact_stem = primary_path.stem
-    elif kdenlive_path:
-        artifact_stem = Path(kdenlive_path).stem
+    if filename_prefix:
+        if primary_path is not None:
+            artifact_stem = primary_path.stem
+        elif kdenlive_path:
+            artifact_stem = Path(kdenlive_path).stem
+        else:
+            artifact_stem = Path(plan.source_path).stem
     else:
         artifact_stem = Path(plan.source_path).stem
 
@@ -2080,7 +2101,7 @@ def _bridge_export_artifacts(
     aligned_words_path = work / "aligned_words.json"
     job = JobState(
         job_id=work.name or "job",
-        project_dir=str(work),
+        project_dir=str(output.resolve()),
         source_video=str(Path(plan.source_path).resolve()),
         base_video=str(primary_path) if primary_path is not None else "",
         base_timeline_path=str(out_base.resolve()),
@@ -2331,7 +2352,12 @@ def _locate_phrase_impl(
 
 
 def _publish_shared_base(
-    work: Path, plan: CutPlan, bridge: dict[str, str]
+    work: Path,
+    plan: CutPlan,
+    bridge: dict[str, str],
+    *,
+    output: Path | None = None,
+    text_corrections: dict[str, str] | None = None,
 ) -> dict[str, object]:
     """Publish a verified export as the shared ``base_export/``."""
     if not _shared_cache_enabled():
@@ -2352,14 +2378,53 @@ def _publish_shared_base(
         for name in (
             "source_transcript.json",
             "edited_audio_envelope.json",
-            "scene_map.json",
             "edited_script.txt",
+            "aligned_words.json",
         ):
             copies[name] = str(work / name)
+        scene_map_candidates = [work / "scene_map.json"]
+        if output is not None:
+            scene_map_candidates += [
+                output / "_dados" / "state" / "scene_map.json",
+                output / "scene_map.json",
+            ]
+        copies["scene_map.json"] = next(
+            (
+                str(candidate)
+                for candidate in scene_map_candidates
+                if candidate.is_file()
+            ),
+            str(work / "scene_map.json"),
+        )
         for name, raw in copies.items():
             candidate = Path(str(raw)) if raw else None
             if candidate is not None and candidate.is_file():
                 shutil.copy2(candidate, base_export / name)
+        glossary: list[str] = []
+        manifest_path = work / "manifest.json"
+        if manifest_path.is_file():
+            try:
+                manifest_payload = json.loads(
+                    manifest_path.read_text(encoding="utf-8-sig")
+                )
+                if isinstance(manifest_payload, dict):
+                    raw_glossary = manifest_payload.get("glossary")
+                    if isinstance(raw_glossary, list):
+                        glossary = [str(term) for term in raw_glossary]
+            except (OSError, ValueError, json.JSONDecodeError):
+                glossary = []
+        write_text_atomic(
+            base_export / "base_meta.json",
+            json.dumps(
+                {
+                    "text_corrections": dict(text_corrections or {}),
+                    "glossary": glossary,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+        )
         verify_ok = _verify_passed(plan)
         record_base_export(
             cache_dir,
@@ -2535,14 +2600,28 @@ def _export_impl_locked(
 
     kdenlive_project_path: Path | None = None
 
+    def _kdenlive_default_naming() -> bool:
+        return not filename_prefix and not (
+            output_names and "kdenlive" in output_names
+        )
+
     def ensure_kdenlive_project() -> Path:
         nonlocal kdenlive_project_path
         if kdenlive_project_path is not None:
             return kdenlive_project_path
         if "kdenlive" in selected:
-            project_path = _resolve_output_path(
-                output, "kdenlive", output_names, filename_prefix, stem
-            )
+            if _kdenlive_default_naming():
+                project_path = canonical_final_kdenlive_path(
+                    output, stem
+                )
+            else:
+                project_path = _resolve_output_path(
+                    output,
+                    "kdenlive",
+                    output_names,
+                    filename_prefix,
+                    stem,
+                )
         else:
             project_path = work / "_render" / stem / f"{stem}.kdenlive"
             project_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2643,11 +2722,20 @@ def _export_impl_locked(
 
             path = ensure_kdenlive_project()
             kind = "kdenlive"
-            stage_path = output / "stages" / f"{stem}_cut.kdenlive"
+            if _kdenlive_default_naming():
+                stage_path = (
+                    ensure_project_layout(output).intermediarios_dir
+                    / "stages"
+                    / f"{stem}_cut.kdenlive"
+                )
+            else:
+                stage_path = output / "stages" / f"{stem}_cut.kdenlive"
             final_path = canonical_final_kdenlive_path(output, stem)
             stage_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, stage_path)
-            shutil.copyfile(path, final_path)
+            if stage_path.resolve() != path.resolve():
+                shutil.copyfile(path, stage_path)
+            if final_path.resolve() != path.resolve():
+                shutil.copyfile(path, final_path)
 
             validation = nle.validate_nle_file(
                 path,
@@ -2686,6 +2774,7 @@ def _export_impl_locked(
         outputs,
         channel_profile=channel_profile,
         text_corrections=text_corrections or {},
+        filename_prefix=filename_prefix,
     )
     kdenlive_output = next(
         (
@@ -2703,7 +2792,13 @@ def _export_impl_locked(
             _dest = _layout.intermediarios_dir / _stage_path.name
             shutil.move(str(_stage_path), str(_dest))
             kdenlive_output["stage_path"] = str(_dest)
-    shared_cache = _publish_shared_base(work, plan, bridge)
+    shared_cache = _publish_shared_base(
+        work,
+        plan,
+        bridge,
+        output=output,
+        text_corrections=text_corrections or {},
+    )
     try:
         record_stage_metric(
             output,
@@ -3100,8 +3195,8 @@ def cut_reuse_or_status(
     video_path: str,
     output_dir: str = "",
     channel_profile: str = "",
-    aggressiveness: str = "tight",
-    cut_mode: str = "hard",
+    aggressiveness: str = "",
+    cut_mode: str = "",
 ) -> dict[str, object]:
     """Report the shared video cache; clone a verified base if asked.
 
@@ -3171,7 +3266,7 @@ def cut_transcript(
 def cut_plan(
     work_dir: str,
     discard_ranges: list[dict[str, object]] | None = None,
-    aggressiveness: Aggressiveness = "balanced",
+    aggressiveness: Aggressiveness = "tight",
     cut_mode: CutMode = "hard",
     cut_offset_ms: int = 120,
     handle_check: bool = True,

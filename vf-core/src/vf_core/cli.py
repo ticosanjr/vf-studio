@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import shutil
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
 from . import __version__
 from .browser import find_windows_browser
-from .contracts import JobState, read_json_model
+from .contracts import JobState, read_json_model, write_json_atomic
 from .env import configure_clean_cli
 from .ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from .fonts import prepare_isolated_fonts_dir
@@ -20,7 +21,7 @@ from .nvenc import probe_nvenc
 from .profiles import list_channel_profiles
 from .qa_sheet import extract_thumbnail_candidates, generate_qa_contact_sheet
 from .review import build_transcript_check_html
-from .scene_map import build_scene_map
+from .scene_map import build_scene_map, load_scene_map
 from .themes import list_brand_themes
 from .transcript import locate_phrase, resolve_transcript
 from .validator import validate_final_project
@@ -30,12 +31,14 @@ from .video_cache import (
     prune_video_cache,
     read_video_cache_index,
     resolve_video_cache_dir,
+    save_scene_map_to_cache,
 )
 from .workspace import (
     build_project_dashboard_html,
     build_youtube_upload_md,
     clean_project_cache,
     refresh_downstream_stages,
+    resolve_project_root,
     tidy_project_output,
 )
 
@@ -486,24 +489,89 @@ def _scene_map(args: argparse.Namespace) -> int:
     try:
         from .envelope import _load_base_timeline
 
-        job_path = Path(args.job_state)
+        job_path = Path(args.job_state).expanduser().resolve()
         job = read_json_model(job_path, JobState)
-        base = _load_base_timeline(job, job_path)
-        if args.output:
-            output = Path(args.output)
-        elif job.scene_map_path:
-            raw = Path(job.scene_map_path).expanduser()
-            output = (
-                raw
-                if raw.is_absolute()
-                else job_path.parent / raw
+        project_root = resolve_project_root(job_path)
+
+        def _resolve_raw(raw: str) -> Path:
+            candidate = Path(raw).expanduser()
+            if candidate.is_absolute():
+                return candidate.resolve()
+            for base in (project_root, job_path.parent):
+                if (base / candidate).exists():
+                    return (base / candidate).resolve()
+            return (project_root / candidate).resolve()
+
+        if job.base_timeline_path and not Path(
+            job.base_timeline_path
+        ).is_absolute():
+            job = job.model_copy(
+                update={
+                    "base_timeline_path": str(
+                        _resolve_raw(job.base_timeline_path)
+                    )
+                }
             )
+        base = _load_base_timeline(job, job_path)
+        video_for_cache: Path | None = None
+        raw_video = job.source_video or base.source_video
+        if raw_video:
+            resolved_video = _resolve_raw(str(raw_video))
+            if resolved_video.is_file():
+                video_for_cache = resolved_video
+        if args.output:
+            output = Path(args.output).expanduser()
+        elif job.layout_version >= 2 or (
+            project_root / "_dados"
+        ).is_dir():
+            output = project_root / "_dados" / "state" / "scene_map.json"
+        elif job.scene_map_path:
+            output = _resolve_raw(job.scene_map_path)
         else:
             output = job_path.parent / "scene_map.json"
-        scene_map = build_scene_map(base, output)
+        output = output.resolve()
+        cache_map: Path | None = None
+        if video_for_cache is not None:
+            cache_map = (
+                resolve_video_cache_dir(video_for_cache)
+                / "base_export"
+                / "scene_map.json"
+            )
+        force = bool(getattr(args, "force", False))
+        reused = False
+        if (
+            not force
+            and cache_map is not None
+            and cache_map.is_file()
+            and cache_map.resolve() != output
+        ):
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(cache_map, output)
+            scene_map = load_scene_map(output)
+            reused = True
+        else:
+            if cache_map is not None and cache_map.resolve() == output:
+                scene_map = load_scene_map(output)
+                reused = True
+            else:
+                scene_map = build_scene_map(base, output)
+        if video_for_cache is not None and not reused:
+            try:
+                save_scene_map_to_cache(video_for_cache, output)
+            except Exception:  # noqa: BLE001 - cache mirror is best-effort
+                pass
+        absolute_output = str(output.resolve())
+        if job.scene_map_path != absolute_output:
+            write_json_atomic(
+                job_path,
+                job.model_copy(
+                    update={"scene_map_path": absolute_output}
+                ),
+            )
         payload = {
             "ok": True,
-            "scene_map_path": str(output.resolve()),
+            "scene_map_path": absolute_output,
+            "reused_from_cache": reused,
             "segment_count": len(scene_map.segments),
             "screen_recording_count": sum(
                 1 for seg in scene_map.segments if seg.is_screen_recording
@@ -527,6 +595,13 @@ def _scene_map(args: argparse.Namespace) -> int:
         return 1
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
+
+
+def _melt_path(args: argparse.Namespace) -> int:
+    melt = find_melt()
+    payload = {"ok": bool(melt), "melt_path": str(melt or "")}
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if melt else 1
 
 
 def _extract_thumbnails(args: argparse.Namespace) -> int:
@@ -628,8 +703,8 @@ def main(argv: list[str] | None = None) -> int:
     clone_parser.add_argument("output_dir")
     clone_parser.add_argument("--channel-profile", default="default")
     clone_parser.add_argument("--hide-v1", action="store_true", default=None)
-    clone_parser.add_argument("--aggressiveness", default="tight")
-    clone_parser.add_argument("--cut-mode", default="hard")
+    clone_parser.add_argument("--aggressiveness", default=None)
+    clone_parser.add_argument("--cut-mode", default=None)
 
     cache_prune_parser = subparsers.add_parser("cache-prune")
     cache_prune_parser.add_argument("cache_root")
@@ -663,12 +738,15 @@ def main(argv: list[str] | None = None) -> int:
     scene_map_parser = subparsers.add_parser("scene-map")
     scene_map_parser.add_argument("job_state")
     scene_map_parser.add_argument("--output", default=None)
+    scene_map_parser.add_argument("--force", action="store_true")
 
     thumbs_parser = subparsers.add_parser("extract-thumbnails")
     thumbs_parser.add_argument("source")
     thumbs_parser.add_argument("output_dir")
     thumbs_parser.add_argument("--job-state", default=None)
     thumbs_parser.add_argument("--count", type=int, default=5)
+
+    subparsers.add_parser("melt-path")
 
     qa_parser = subparsers.add_parser("qa-sheet")
     qa_parser.add_argument("kdenlive")
@@ -710,6 +788,8 @@ def main(argv: list[str] | None = None) -> int:
         return _organize_output(args)
     if args.command == "refresh-downstream":
         return _refresh_downstream(args)
+    if args.command == "melt-path":
+        return _melt_path(args)
     if args.command == "qa-sheet":
         return _qa_sheet(args)
     if args.command == "extract-thumbnails":

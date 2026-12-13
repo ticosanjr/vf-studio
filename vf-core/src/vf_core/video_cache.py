@@ -15,7 +15,7 @@ import re
 import shutil
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .contracts import JobState, write_json_atomic
 
@@ -240,21 +240,81 @@ def audio_cache_path(video_path: Path, cache_key: str) -> Path:
     )
 
 
-def _find_verified_base(
-    cache_dir: Path,
-    fingerprint: str,
-    aggressiveness: str,
-    cut_mode: str,
-) -> Path | None:
+def resolve_shared_media_pool(
+    kind: Literal["broll", "audio"],
+) -> Path:
+    """Global shared media pool dir (``$VF_STUDIO_MEDIA_POOL_DIR/<kind>``
+    or ``~/.vf-studio/pool/<kind>``), created on demand."""
+    if kind not in {"broll", "audio"}:
+        raise ValueError("invalid_media_pool_kind")
+    env_value = os.environ.get(
+        "VF_STUDIO_MEDIA_POOL_DIR", ""
+    ).strip()
+    root = (
+        Path(env_value).expanduser()
+        if env_value
+        else Path.home() / ".vf-studio" / "pool"
+    )
+    pool = root / kind
+    pool.mkdir(parents=True, exist_ok=True)
+    return pool
+
+
+def save_scene_map_to_cache(
+    video_path: Path, scene_map_path: Path
+) -> Path:
+    """Mirror ``scene_map_path`` into ``<cache>/base_export/``."""
+    cache_dir = resolve_video_cache_dir(Path(video_path).expanduser())
+    dest = cache_dir / "base_export" / "scene_map.json"
+    source = Path(scene_map_path).expanduser()
+    if source.is_file():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+    return dest
+
+
+def _available_bases(
+    cache_dir: Path, fingerprint: str
+) -> list[dict[str, Any]]:
     index = read_video_cache_index(cache_dir)
+    available: list[dict[str, Any]] = []
     for entry in index.get("bases", []):
         if not isinstance(entry, dict):
             continue
         if entry.get("video_fingerprint") != fingerprint:
             continue
-        if entry.get("aggressiveness") != aggressiveness:
+        available.append(
+            {
+                "aggressiveness": str(entry.get("aggressiveness") or ""),
+                "cut_mode": str(entry.get("cut_mode") or ""),
+                "verify_passed": entry.get("verify_passed") is True,
+            }
+        )
+    return available
+
+
+def _find_verified_base(
+    cache_dir: Path,
+    fingerprint: str,
+    aggressiveness: str | None,
+    cut_mode: str | None,
+) -> Path | None:
+    index = read_video_cache_index(cache_dir)
+    bases = index.get("bases", [])
+    if not isinstance(bases, list):
+        return None
+    for entry in reversed(bases):
+        if not isinstance(entry, dict):
             continue
-        if entry.get("cut_mode") != cut_mode:
+        if entry.get("video_fingerprint") != fingerprint:
+            continue
+        if aggressiveness is not None and (
+            entry.get("aggressiveness") != aggressiveness
+        ):
+            continue
+        if cut_mode is not None and (
+            entry.get("cut_mode") != cut_mode
+        ):
             continue
         if entry.get("verify_passed") is not True:
             continue
@@ -275,8 +335,8 @@ def clone_cached_base_job(
     *,
     channel_profile: str = "default",
     hide_v1: bool | None = None,
-    aggressiveness: str = "tight",
-    cut_mode: str = "hard",
+    aggressiveness: str | None = None,
+    cut_mode: str | None = None,
 ) -> dict[str, Any]:
     """Clone a verified cached decupagem into ``output_dir/_dados/``.
 
@@ -298,6 +358,7 @@ def clone_cached_base_job(
             "reason": "shared_cache_disabled",
             "cache_dir": str(cache_dir),
             "video_fingerprint": fingerprint,
+            "available_bases": [],
         }
     base_export = _find_verified_base(
         cache_dir, fingerprint, aggressiveness, cut_mode
@@ -309,6 +370,9 @@ def clone_cached_base_job(
             "reason": "cache_miss",
             "cache_dir": str(cache_dir),
             "video_fingerprint": fingerprint,
+            "available_bases": _available_bases(
+                cache_dir, fingerprint
+            ),
         }
     output = Path(output_dir).expanduser().resolve()
     layout = ensure_project_layout(output)
@@ -319,6 +383,7 @@ def clone_cached_base_job(
         "source_transcript.json",
         "edited_audio_envelope.json",
         "scene_map.json",
+        "aligned_words.json",
     ):
         source = base_export / name
         if source.is_file():
@@ -339,31 +404,54 @@ def clone_cached_base_job(
     except ValueError:
         profile_name = "default"
         resolved_hide_v1 = False if hide_v1 is None else bool(hide_v1)
+    base_meta: dict[str, Any] = {}
+    meta_source = base_export / "base_meta.json"
+    if meta_source.is_file():
+        try:
+            parsed_meta = json.loads(
+                meta_source.read_text(encoding="utf-8-sig")
+            )
+            if isinstance(parsed_meta, dict):
+                base_meta = parsed_meta
+        except (OSError, ValueError, json.JSONDecodeError):
+            base_meta = {}
+    raw_corrections = base_meta.get("text_corrections")
+    text_corrections = (
+        {str(k): str(v) for k, v in raw_corrections.items()}
+        if isinstance(raw_corrections, dict)
+        else {}
+    )
+    raw_glossary = base_meta.get("glossary")
+    glossary = (
+        [str(term) for term in raw_glossary]
+        if isinstance(raw_glossary, list)
+        else []
+    )
+
+    def _copied_path(name: str) -> str:
+        target = copied.get(name)
+        return str(target.resolve()) if target is not None else ""
+
     stem = video.stem or "video"
     job = JobState(
         job_id=f"{stem}_clone",
         project_dir=str(output),
         source_video=str(video),
         base_video=str(video),
-        base_timeline_path="_dados/state/base_timeline.json",
-        edited_transcript_path=(
-            "_dados/state/edited_transcript.json"
+        base_timeline_path=_copied_path("base_timeline.json"),
+        edited_transcript_path=_copied_path(
+            "edited_transcript.json"
         ),
-        source_transcript_path=(
-            "_dados/state/source_transcript.json"
-            if "source_transcript.json" in copied
-            else ""
+        source_transcript_path=_copied_path(
+            "source_transcript.json"
         ),
-        audio_envelope_path=(
-            "_dados/state/edited_audio_envelope.json"
-            if "edited_audio_envelope.json" in copied
-            else ""
+        audio_envelope_path=_copied_path(
+            "edited_audio_envelope.json"
         ),
-        scene_map_path=(
-            "_dados/state/scene_map.json"
-            if "scene_map.json" in copied
-            else ""
-        ),
+        scene_map_path=_copied_path("scene_map.json"),
+        cut_aligned_words_path=_copied_path("aligned_words.json"),
+        text_corrections=text_corrections,
+        glossary=glossary,
         channel_profile=profile_name,
         hide_v1=resolved_hide_v1,
         layout_version=2,

@@ -32,6 +32,10 @@ from vf_core.ffmpeg import (
     run_ffmpeg_safe,
 )
 from vf_core.progress import compute_task_timeout
+from vf_core.video_cache import (
+    is_shared_cache_disabled,
+    resolve_shared_media_pool,
+)
 from vf_core.workspace import SearchCache, resolve_shared_cache_dir
 
 from .cues import SFX_TAXONOMY
@@ -981,7 +985,9 @@ def _shared_downloads_dir(
     if shared_cache_dir is None and not os.environ.get(
         "VF_STUDIO_CACHE_DIR", ""
     ).strip():
-        return None
+        if is_shared_cache_disabled():
+            return None
+        return resolve_shared_media_pool("audio")
     return (
         resolve_shared_cache_dir(output_dir, shared_cache_dir)
         / "downloads"
@@ -1325,7 +1331,17 @@ def cleanup_unused_audio_pool(output_dir: Path) -> dict[str, Any]:
     catalog JSON is never removed.
     """
     output = Path(output_dir)
-    manifest_path = output / "manifests" / "audio.json"
+    manifest_path = next(
+        (
+            candidate
+            for candidate in (
+                output / "_dados" / "manifests" / "audio.json",
+                output / "manifests" / "audio.json",
+            )
+            if candidate.is_file()
+        ),
+        output / "manifests" / "audio.json",
+    )
     if not manifest_path.is_file():
         raise FileNotFoundError("audio_manifest_missing")
     payload = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
@@ -1358,18 +1374,21 @@ def cleanup_unused_audio_pool(output_dir: Path) -> dict[str, Any]:
         _add_reference(meta.get("dialogue_wav_path"))
     pool_dir = output / "audio_pool"
     removed: list[str] = []
-    if pool_dir.is_dir():
-        for candidate in sorted(pool_dir.iterdir()):
-            if not candidate.is_file():
-                continue
-            if candidate.name == "audio_catalog.json":
-                continue
-            if _norm(str(candidate.resolve())) in referenced_paths:
-                continue
-            if _norm(candidate.name) in referenced_names:
-                continue
-            candidate.unlink()
-            removed.append(candidate.name)
+    _pool_dirs = [pool_dir, output / "_dados" / "assets" / "audio"]
+    for _pool in _pool_dirs:
+          if not _pool.is_dir():
+            continue
+          for candidate in sorted(_pool.iterdir()):
+                if not candidate.is_file():
+                    continue
+                if candidate.name == "audio_catalog.json":
+                    continue
+                if _norm(str(candidate.resolve())) in referenced_paths:
+                    continue
+                if _norm(candidate.name) in referenced_names:
+                    continue
+                candidate.unlink()
+                removed.append(candidate.name)
     return {
         "ok": True,
         "pool_dir": str(pool_dir.resolve()),

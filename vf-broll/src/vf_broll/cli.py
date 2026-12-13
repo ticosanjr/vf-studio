@@ -121,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     search_parser.add_argument("--approved-dir", default="")
     search_parser.add_argument("--job-state", default="")
     search_parser.add_argument("--context-text", default="")
+    search_parser.add_argument("--exclude-candidate-id", action="append", default=[])
 
     batch_parser = subparsers.add_parser("search-batch")
     batch_parser.add_argument("--queries-file", required=True)
@@ -151,6 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     batch_parser.add_argument("--approved-dir", default="")
     batch_parser.add_argument("--job-state", default="")
     batch_parser.add_argument("--context-text", default="")
+    batch_parser.add_argument("--exclude-candidate-id", action="append", default=[])
 
     apply_parser = subparsers.add_parser("apply")
     apply_parser.add_argument("--output-dir", required=True)
@@ -285,6 +287,7 @@ def main(argv: list[str] | None = None) -> int:
                 approved_dir=args.approved_dir,
                 job_state_path=args.job_state,
                 context_text=args.context_text,
+                exclude_candidate_ids=args.exclude_candidate_id or None,
             )
         )
     if args.command == "locate-phrase":
@@ -340,6 +343,7 @@ def main(argv: list[str] | None = None) -> int:
                 approved_dir=args.approved_dir,
                 job_state_path=args.job_state,
                 context_text=args.context_text,
+                exclude_candidate_ids=args.exclude_candidate_id or None,
             )
         )
     if args.command == "apply":

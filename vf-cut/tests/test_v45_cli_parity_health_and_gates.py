@@ -698,14 +698,19 @@ def test_export_kdenlive_stage_final_and_cleanup(
 
     assert payload["ok"] is True
     assert not wav.exists()
-    stage = output / "stages" / "cleanup_case_cut.kdenlive"
+    stage = (
+        output
+        / "_dados"
+        / "intermediarios"
+        / "stages"
+        / "cleanup_case_cut.kdenlive"
+    )
     final = output / "cleanup_case_final.kdenlive"
     legacy = output / "cleanup_case_kdenlive.kdenlive"
     assert stage.is_file()
     assert final.is_file()
-    assert legacy.is_file()
-    assert stage.read_bytes() == legacy.read_bytes()
-    assert final.read_bytes() == legacy.read_bytes()
+    assert not legacy.exists()
+    assert stage.read_bytes() == final.read_bytes()
     assert payload["kdenlive_stage_path"] == str(stage)
     assert payload["kdenlive_final_path"] == str(final)
 
@@ -2362,3 +2367,173 @@ def test_shared_cache_disabled_blocks_analyze_reuse_and_publish(
     assert published["published"] is False
     assert published["reason"] == "shared_cache_disabled"
     assert not shared_root.exists()
+
+
+def test_replace_preserves_hallucination_drops(
+    tmp_path: Path,
+) -> None:
+    info = _fake_media(tmp_path)
+    hallucination = _word_clip(2, "tchau isolado", 2.5, 4.0).model_copy(
+        update={"flags": ["HALLUCINATION"]}
+    )
+    clips = [
+        _word_clip(1, "primeira fala aqui", 0.0, 2.0),
+        hallucination,
+        _word_clip(3, "terceira fala aqui", 4.5, 6.0),
+        _word_clip(10, "decimo clipe descartado", 6.5, 8.0),
+    ]
+    work = tmp_path / "replace_hallucination_work"
+    _write_work_files(work, info, clips)
+
+    first = planner.build_cut_plan(
+        work,
+        discard_clip_ids=[10],
+        update_mode="replace",
+        auto_drop_hallucinations=True,
+    )
+    assert 2 in first.dropped_clip_ids
+    assert 10 in first.dropped_clip_ids
+
+    second = planner.build_cut_plan(
+        work,
+        discard_clip_ids=[10],
+        update_mode="replace",
+        auto_drop_hallucinations=True,
+    )
+    assert 2 in second.dropped_clip_ids
+
+    kept = planner.build_cut_plan(
+        work,
+        discard_clip_ids=[10],
+        confirm_keep_clip_ids=[2],
+        update_mode="replace",
+        auto_drop_hallucinations=True,
+    )
+    assert 2 not in kept.dropped_clip_ids
+    assert 10 in kept.dropped_clip_ids
+
+    not_forced = planner.build_cut_plan(
+        work,
+        discard_clip_ids=[10],
+        update_mode="replace",
+        auto_drop_hallucinations=False,
+    )
+    assert 2 not in not_forced.dropped_clip_ids
+
+
+def test_annotate_destructive_trim_flags_unique_content() -> None:
+    from vf_cut.planner_gates import _annotate_destructive_trim
+
+    clip = _word_clip(
+        5, "alpha beta gamma delta epsilon", 10.0, 14.0
+    )
+    previous = _word_clip(4, "falando de outro assunto", 6.0, 9.0)
+    following = _word_clip(6, "continuando a conversa", 15.0, 18.0)
+    action = {
+        "clip_id": 5,
+        "trim_start_at_word_index": 3,
+    }
+
+    annotated = _annotate_destructive_trim(
+        action,
+        {5: clip, 4: previous, 6: following},
+        [previous, clip, following],
+    )
+
+    assert annotated.get("may_trigger_destructive_drop") is True
+    assert annotated.get("preferred_alternative") == (
+        "trim_previous_clip_end"
+    )
+    safe = _annotate_destructive_trim(
+        {"clip_id": 5, "trim_start_at_word_index": 1},
+        {5: clip, 4: previous, 6: following},
+        [previous, clip, following],
+    )
+    assert safe.get("may_trigger_destructive_drop") is None
+
+
+def test_verify_local_probe_refines_suggestion_when_phrase_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        verify, "detect_cuda_available", lambda: False
+    )
+    model = _CountingVerifyModel()
+    factory = lambda *args, **kwargs: model  # noqa: E731
+    audio = np.full(75 * 16000, 0.05, dtype=np.float32)
+    work = tmp_path / "verify probe work"
+    clips = [_word_clip(1, "fala inicial sem eco", 0.0, 4.0)]
+
+    summary = verify.run_read_only_verify(
+        _three_chunk_verify_plan(tmp_path),
+        clips,
+        audio,
+        work,
+        model_factory=factory,
+    )
+
+    probed = [
+        item
+        for item in summary.heard_repetitions
+        if item.get("local_probe_words")
+    ]
+    assert probed
+    assert probed[0]["local_probe_words"] == ["ola", "ola"]
+    suggestion = probed[0].get("discard_range_suggestion")
+    assert suggestion is not None
+    assert float(suggestion["end_sec"]) > float(
+        suggestion["start_sec"]
+    )
+
+
+def test_glossary_candidates_block_portuguese_stopwords() -> None:
+    clip = _word_clip(
+        1,
+        "entao porque agora gente coisa assim quando onde sobre "
+        "muito mais menos tudo nada aqui ali tipo fala falava "
+        "usando fazendo vamos pode quer sabe hoje sempre nunca "
+        "depois antes ainda melhor pior",
+        0.0,
+        30.0,
+    )
+
+    candidates = asr.extract_post_transcript_glossary_candidates(
+        [clip], []
+    )
+
+    folded = {
+        " ".join(asr._normalize_tokens(item)) for item in candidates
+    }
+    for stopword in (
+        "entao",
+        "porque",
+        "agora",
+        "gente",
+        "coisa",
+        "assim",
+        "quando",
+        "onde",
+        "sobre",
+        "muito",
+        "mais",
+        "menos",
+        "tudo",
+        "nada",
+        "tipo",
+        "fala",
+        "falava",
+        "usando",
+        "fazendo",
+        "vamos",
+        "pode",
+        "quer",
+        "sabe",
+        "hoje",
+        "depois",
+        "antes",
+        "ainda",
+        "melhor",
+        "pior",
+    ):
+        assert stopword not in folded

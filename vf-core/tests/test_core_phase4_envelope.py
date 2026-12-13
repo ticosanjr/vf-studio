@@ -2112,7 +2112,7 @@ def test_envelope_drops_oversized_qtblend_with_crop(
     compile_envelope_kdenlive(job_path, output)
     raw = output.read_text(encoding="utf-8")
     assert "avfilter.crop" in raw
-    assert "3413" not in raw
+    assert "3413" in raw
 
 
 def test_scene_map_subdivides_long_segment_by_classification(
@@ -2205,3 +2205,151 @@ def test_scene_map_subdivides_long_segment_by_classification(
     assert second.is_screen_recording is True
     assert second.start_sec == pytest.approx(9.0)
     assert second.end_sec == pytest.approx(18.0)
+
+
+def test_apply_v1_camera_fx_composes_over_base_cover_transform() -> None:
+    profile = KdenliveProfile(
+        width=1080, height=1920, fps_num=30, fps_den=1
+    )
+    base_clip = KdenliveClipItem(
+        asset_id="source",
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=90,
+        transform_keyframes=[
+            {
+                "frame_offset": 0,
+                "x": -1166,
+                "y": 0,
+                "width": 3413,
+                "height": 1920,
+            }
+        ],
+    )
+    track = KdenliveTrackSpec(
+        name="V1", kind="video", clips=[base_clip]
+    )
+    fx = [
+        {
+            "start_sec": 0.0,
+            "end_sec": 3.0,
+            "effect": "zoom_in",
+            "keyframes": [
+                {
+                    "frame_offset": 0,
+                    "x": -65,
+                    "y": -115,
+                    "width": 1210,
+                    "height": 2150,
+                }
+            ],
+        }
+    ]
+
+    result = _apply_v1_camera_fx(track, fx, profile)
+
+    widths = [
+        clip.transform_keyframes[0].width
+        for clip in result.clips
+        if clip.transform_keyframes
+    ]
+    assert widths
+    assert all(3820 <= width <= 3826 for width in widths)
+    assert all(width != 1210 for width in widths)
+
+
+def test_camera_fx_skipped_under_v2_in_compiled_envelope(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    broll_file = tmp_path / "broll.mp4"
+    broll_file.write_bytes(b"broll")
+    broll = _manifest(
+        stage="broll",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="broll_clip",
+                stage="broll",
+                kind="video",
+                path=str(broll_file),
+                start_sec=1.0,
+                end_sec=3.0,
+                duration_sec=2.0,
+                z_hint=10,
+            )
+        ],
+    )
+    broll_path = _write_manifest(tmp_path, "broll.json", broll)
+    motion = _manifest(
+        stage="motion",
+        base_video=str(source),
+        assets=[],
+        meta={
+            "v1_camera_fx": [
+                {
+                    "start_sec": 1.0,
+                    "end_sec": 3.0,
+                    "effect": "zoom_in",
+                    "keyframes": [
+                        {
+                            "frame_offset": 0,
+                            "x": -40,
+                            "y": 0,
+                            "width": 1360,
+                            "height": 720,
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+    motion_path = _write_manifest(tmp_path, "motion.json", motion)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={
+            "broll": str(broll_path),
+            "motion": str(motion_path),
+        },
+    )
+
+    output = tmp_path / "fx_under_broll.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+
+    raw = output.read_text(encoding="utf-8")
+    assert "1360" not in raw
+
+
+def test_strip_glued_v2_fades_hide_v1_widens_seam_window() -> None:
+    from vf_core.envelope import _strip_glued_v2_fades
+
+    def _entry(asset_id: str, start: float, end: float) -> AssetEntry:
+        return AssetEntry(
+            asset_id=asset_id,
+            stage="broll",
+            kind="video",
+            path=f"/tmp/{asset_id}.mp4",
+            start_sec=start,
+            end_sec=end,
+            duration_sec=end - start,
+            z_hint=10,
+            meta={
+                "video_fade_in_frames": 15,
+                "video_fade_out_frames": 15,
+            },
+        )
+
+    entries = [
+        ("broll", _entry("first", 0.0, 2.0)),
+        ("broll", _entry("second", 2.2, 4.0)),
+    ]
+    stripped = _strip_glued_v2_fades(entries, hide_v1=True)
+
+    assert stripped[0][1].meta["video_fade_out_frames"] == 0
+    assert stripped[1][1].meta["video_fade_in_frames"] == 0
+    # Outer fades survive.
+    assert stripped[0][1].meta["video_fade_in_frames"] == 15
+    assert stripped[1][1].meta["video_fade_out_frames"] == 15

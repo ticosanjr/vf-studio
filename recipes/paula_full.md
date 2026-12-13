@@ -51,3 +51,11 @@ Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
 apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
 vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (confirme
 enquadramento, B-roll, gráficos e legibilidade das legendas) antes do relatório.
+
+## Cache compartilhado
+
+`vf-core clone-base-job <video> <out> --channel-profile ...` sem
+`--aggressiveness`/`--cut-mode` auto-seleciona a base verificada mais
+recente do `_vf_cache/` e herda `scene_map.json` e `text_corrections`
+do cache; `vf-core clean-cache <pasta>` funciona direto na raiz com
+`_dados/`; `vf-core melt-path` mostra o melt ativo.

@@ -1,4 +1,4 @@
-# vf-cut v5.0.0
+# vf-cut v5.1.0
 
 Motor standalone de decupagem **Clipe-Primeiro / Silêncio-Primeiro** para
 vídeos falados. Detecta fala com gate dual-band, transcreve apenas os clipes,
@@ -36,7 +36,7 @@ No Windows, o instalador encerra `vf-cut-mcp.exe`, seta `PYTHONUTF8=1` e
 `PYTHONIOENCODING=utf-8` e grava essas variáveis no `opencode.json`; o
 `setup_local.py` preserva outras configurações existentes.
 
-## Arquitetura real v5.0.0
+## Arquitetura real v5.1.0
 
 1. **Gate dual-band** (`clips.py`): RMS + fricativas `2,5–7,5 kHz`,
    snap acústico, proteção de `/s/` final, offset A/V OBS clampado em
@@ -143,7 +143,7 @@ Ajustes editoriais/acústicos da v4.3.0:
 6. `planner_gates` blinda `C56`, `C88`, `C90`, `C98`, `C61`, `C89`, `C34`,
    `C69`, `C10`, `C58` e `C120→C124`.
 
-### Instaladores separados v5.0.0
+### Instaladores separados v5.1.0
 
 O core e o cut têm instaladores e pastas independentes:
 
@@ -156,7 +156,7 @@ O core e o cut têm instaladores e pastas independentes:
 A ponte entre os dois é feita pelos arquivos `edited_transcript.json` e
 `job_state.json` gerados no `cut_plan`/`cut_export`.
 
-**Aplicando o preset v5.0.0:** rode `instalar_vf_cut.bat` e
+**Aplicando o preset v5.1.0:** rode `instalar_vf_cut.bat` e
 `preparar_pasta_vf_cut.bat` uma vez; depois rode
 `cut_health(work_dir, probe_aligner=True)` e confirme `aligner.probe.ok: true`.
 O `opencode.json` deve conter `PYTHONUTF8=1` e `PYTHONIOENCODING=utf-8`.

@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from .contracts import write_json_atomic
-from .ffmpeg import probe_webm_has_alpha
+from .ffmpeg import probe_media, probe_webm_has_alpha
 from .kdenlive import validate_kdenlive_file
 from .workspace import resolve_project_root, uses_dados_layout, write_text_atomic
 
@@ -219,33 +219,41 @@ def _load_catalogs(
 ) -> dict[str, dict[str, Any]]:
     """Index broll/audio catalogs by resolved path and by basename."""
     catalogs: dict[str, dict[str, Any]] = {}
-    seen_bases: set[str] = set()
+    seen_dirs: set[str] = set()
     for base in bases:
-        base_key = str(Path(base).expanduser())
-        if base_key in seen_bases:
-            continue
-        seen_bases.add(base_key)
-        for name in ("broll_catalog.json", "audio_catalog.json"):
-            path = Path(base) / name
-            if not path.is_file():
+        catalog_dirs = [
+            Path(base),
+            Path(base) / "_dados" / "manifests",
+            Path(base) / "_dados" / "assets" / "broll",
+            Path(base) / "_dados" / "assets" / "audio",
+        ]
+        for catalog_dir in catalog_dirs:
+            dir_key = str(Path(catalog_dir).expanduser())
+            if dir_key in seen_dirs:
                 continue
-            try:
-                payload = _load_json_object(path.resolve())
-            except (OSError, ValueError, json.JSONDecodeError):
-                continue
-            for entry in payload.values():
-                if not isinstance(entry, dict):
+            seen_dirs.add(dir_key)
+            for name in ("broll_catalog.json", "audio_catalog.json"):
+                path = catalog_dir / name
+                if not path.is_file():
                     continue
-                local = str(entry.get("local_path") or "")
-                if not local:
+                try:
+                    payload = _load_json_object(path.resolve())
+                except (OSError, ValueError, json.JSONDecodeError):
                     continue
-                resolved = os.path.normcase(
-                    str(_resolve(local, [Path(base)]).resolve())
-                )
-                catalogs.setdefault(resolved, entry)
-                catalogs.setdefault(
-                    f"name:{os.path.normcase(Path(local).name)}", entry
-                )
+                for entry in payload.values():
+                    if not isinstance(entry, dict):
+                        continue
+                    local = str(entry.get("local_path") or "")
+                    if not local:
+                        continue
+                    resolved = os.path.normcase(
+                        str(_resolve(local, [Path(base)]).resolve())
+                    )
+                    catalogs.setdefault(resolved, entry)
+                    catalogs.setdefault(
+                        f"name:{os.path.normcase(Path(local).name)}",
+                        entry,
+                    )
     return catalogs
 
 
@@ -426,22 +434,24 @@ def _xml_filter_property(element: ET.Element, name: str) -> str:
     return ""
 
 
-def _short_double_crop_detected(root: ET.Element | None) -> bool:
-    """True when a portrait V1 clip stacks crop + oversized qtblend."""
-    if root is None:
-        return False
-    profile = root.find("profile")
-    if profile is None:
-        return False
+def _rect_values(rect_text: str) -> tuple[float, float, float, float] | None:
+    first = rect_text.split(";")[0]
+    values = first.split("=", 1)[-1].split()
+    if len(values) < 4:
+        return None
     try:
-        canvas_w = int(profile.get("width") or 0)
-        canvas_h = int(profile.get("height") or 0)
-    except (TypeError, ValueError):
-        return False
-    if canvas_w <= 0 or canvas_h <= canvas_w:
-        return False
-    # Restrict to the first video tractor (V1): bottom-cover clips
-    # on V2 legitimately combine crop + oversized qtblend.
+        return (
+            float(values[0]),
+            float(values[1]),
+            float(values[2]),
+            float(values[3]),
+        )
+    except ValueError:
+        return None
+
+
+def _v1_entries(root: ET.Element) -> list[ET.Element]:
+    """Entries of the first (V1) video tractor, as before."""
     playlists_by_id = {
         playlist.get("id"): playlist
         for playlist in root.findall("playlist")
@@ -465,27 +475,155 @@ def _short_double_crop_detected(root: ET.Element | None) -> bool:
             entries.extend(playlist.findall("entry"))
     else:
         entries = root.findall(".//playlist/entry")
-    for entry in entries:
+    return entries
+
+
+def _producer_resources(root: ET.Element) -> dict[str, str]:
+    resources: dict[str, str] = {}
+    for tag in ("chain", "producer"):
+        for element in root.findall(f".//{tag}"):
+            element_id = element.get("id") or ""
+            if not element_id or element_id in resources:
+                continue
+            for prop in element.findall("property"):
+                if prop.get("name") == "resource" and prop.text:
+                    resources[element_id] = prop.text.strip()
+                    break
+    return resources
+
+
+def _short_framing_checks(
+    root: ET.Element | None,
+    *,
+    kdenlive_dir: Path | None = None,
+    asset_dims: dict[str, tuple[int, int]] | None = None,
+) -> tuple[bool, bool]:
+    """Return ``(letterbox_detected, double_crop_detected)``.
+
+    Portrait projects only, V1 clips only. Letterbox: a
+    landscape V1 clip with ``avfilter.crop`` but no full-height
+    cover qtblend wide enough (``rect_w >= canvas_h * src_w /
+    src_h * 0.90``) -- partial-height cover rects (legitimate
+    split-screen presenter) never trigger it. Double crop:
+    ``>= 2`` simultaneous qtblends or ``rect_w > 4 * canvas_w``.
+    """
+    if root is None:
+        return False, False
+    profile = root.find("profile")
+    if profile is None:
+        return False, False
+    try:
+        canvas_w = int(profile.get("width") or 0)
+        canvas_h = int(profile.get("height") or 0)
+    except (TypeError, ValueError):
+        return False, False
+    if canvas_w <= 0 or canvas_h <= canvas_w:
+        return False, False
+    dims_by_key = dict(asset_dims or {})
+    resources = _producer_resources(root)
+    probed: dict[str, tuple[int, int] | None] = {}
+
+    def _dims_for(entry: ET.Element) -> tuple[int, int] | None:
+        producer_id = entry.get("producer") or ""
+        raw = resources.get(producer_id, "")
+        if not raw:
+            return None
+        local = _resource_local_path(
+            raw, kdenlive_dir or Path(".")
+        )
+        if local is None:
+            return None
+        key = os.path.normcase(str(local.resolve()))
+        if key in dims_by_key:
+            return dims_by_key[key]
+        name_key = f"name:{os.path.normcase(local.name)}"
+        if name_key in dims_by_key:
+            return dims_by_key[name_key]
+        if key not in probed:
+            probed[key] = None
+            if kdenlive_dir is not None and local.is_file():
+                try:
+                    probe = probe_media(local)
+                    probed[key] = (int(probe.width), int(probe.height))
+                except Exception:  # noqa: BLE001 - dims are best-effort
+                    probed[key] = None
+        return probed[key]
+
+    letterbox = False
+    double_crop = False
+    for entry in _v1_entries(root):
         has_crop = False
-        oversized = False
+        rects: list[tuple[float, float, float, float]] = []
         for item in entry.findall("filter"):
             service = _xml_filter_property(item, "mlt_service")
             if service == "avfilter.crop":
                 has_crop = True
             elif service == "qtblend":
-                rect = _xml_filter_property(item, "rect")
-                first = rect.split(";")[0]
-                values = first.split("=", 1)[-1].split()
-                if len(values) >= 3:
-                    try:
-                        rect_w = float(values[2])
-                    except ValueError:
-                        continue
-                    if rect_w > 1.5 * canvas_w:
-                        oversized = True
-        if has_crop and oversized:
-            return True
-    return False
+                parsed = _rect_values(
+                    _xml_filter_property(item, "rect")
+                )
+                if parsed is not None:
+                    rects.append(parsed)
+        if len(rects) >= 2 or any(
+            rect_w > 4.0 * canvas_w for _x, _y, rect_w, _h in rects
+        ):
+            double_crop = True
+        if not has_crop:
+            continue
+        dims = _dims_for(entry)
+        if dims is None or dims[0] <= dims[1]:
+            continue
+        required_w = canvas_h * dims[0] / dims[1] * 0.90
+        full_height_rects = [
+            rect for rect in rects if rect[3] >= 0.9 * canvas_h
+        ]
+        if not rects:
+            letterbox = True
+        elif full_height_rects and all(
+            rect[2] < required_w for rect in full_height_rects
+        ):
+            letterbox = True
+    return letterbox, double_crop
+
+
+def _short_double_crop_detected(root: ET.Element | None) -> bool:
+    """True when a portrait V1 clip stacks multiple cover transforms."""
+    return _short_framing_checks(root)[1]
+
+
+def _base_asset_dims(
+    job: dict[str, Any],
+    bases: list[Path],
+) -> dict[str, tuple[int, int]]:
+    raw = str(job.get("base_timeline_path") or "")
+    if not raw:
+        return {}
+    base_path = _resolve(raw, bases)
+    if not base_path.is_file():
+        return {}
+    try:
+        payload = _load_json_object(base_path)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return {}
+    dims: dict[str, tuple[int, int]] = {}
+    for asset in payload.get("assets") or []:
+        if not isinstance(asset, dict):
+            continue
+        asset_path = str(asset.get("path") or "")
+        try:
+            width = int(asset.get("width") or 0)
+            height = int(asset.get("height") or 0)
+        except (TypeError, ValueError):
+            continue
+        if width <= 0 or height <= 0:
+            continue
+        resolved = _resolve(asset_path, [base_path.parent, *bases])
+        dims[os.path.normcase(str(resolved.resolve()))] = (width, height)
+        dims[f"name:{os.path.normcase(Path(asset_path).name)}"] = (
+            width,
+            height,
+        )
+    return dims
 
 
 def _dark_channel_stats(
@@ -754,6 +892,7 @@ def validate_final_project(
     )
     audio_manifest_declared = "audio" in manifest_map
     referenced_mp4: set[Path] = set()
+    motion_mp4_names: set[str] = set()
     for stage, raw_path in manifest_map.items():
         manifest_path = _resolve(
             raw_path, [project_root, job_path.parent]
@@ -769,6 +908,14 @@ def validate_final_project(
             errors.append(f"manifest_unreadable: {stage}: {exc}")
             continue
         manifests.append((stage, manifest_path, payload))
+        if stage == "motion":
+            for _asset in payload.get("assets") or []:
+                if isinstance(_asset, dict):
+                    _raw = str(_asset.get("path") or "")
+                    if _raw.casefold().endswith(".mp4"):
+                        motion_mp4_names.add(
+                            os.path.normcase(Path(_raw).name)
+                        )
         for raw_ref, candidates in _manifest_asset_paths(
             stage,
             payload,
@@ -809,6 +956,8 @@ def validate_final_project(
             ):
                 continue
             if candidate.resolve() in referenced_mp4:
+                continue
+            if os.path.normcase(candidate.name) in motion_mp4_names:
                 continue
             try:
                 rel_parts = candidate.relative_to(out_dir).parts
@@ -895,9 +1044,16 @@ def validate_final_project(
         warnings.append("motion_webm_missing_alpha")
     if editorial_checks.get("cross_stage_duplicate_sources"):
         warnings.append("cross_stage_duplicate_source")
-    editorial_checks["short_double_crop_detected"] = (
-        _short_double_crop_detected(root)
+    _letterbox, _double_crop = _short_framing_checks(
+        root,
+        kdenlive_dir=kdenlive.parent,
+        asset_dims=_base_asset_dims(
+            job,
+            [project_root, job_path.parent, kdenlive.parent, out_dir],
+        ),
     )
+    editorial_checks["short_letterbox_crop_detected"] = _letterbox
+    editorial_checks["short_double_crop_detected"] = _double_crop
     _hide_v1_job = bool(job.get("hide_v1")) if isinstance(job, dict) else False
     _coverage_pct, _black_gaps = (
         _dark_channel_stats(manifests, job, job_path)
@@ -908,10 +1064,16 @@ def validate_final_project(
         _coverage_pct, 2
     )
     editorial_checks["dark_channel_black_gaps"] = _black_gaps
-    if _hide_v1_job and (_coverage_pct < 99.0 or _black_gaps > 0):
+    _dark_blocked = bool(
+        _hide_v1_job and (_coverage_pct < 99.0 or _black_gaps > 0)
+    )
+    if _dark_blocked:
         warnings.append("dark_channel_black_gaps")
+        errors.append("dark_channel_incomplete_coverage")
     if editorial_checks["short_double_crop_detected"]:
         errors.append("short_double_crop_detected")
+    if editorial_checks["short_letterbox_crop_detected"]:
+        errors.append("short_letterbox_crop_detected")
 
     ok = bool(
         job_ok
@@ -920,6 +1082,8 @@ def validate_final_project(
         and files_ok
         and mp4_ok
         and not editorial_checks["short_double_crop_detected"]
+        and not editorial_checks["short_letterbox_crop_detected"]
+        and not _dark_blocked
         and not (
             strict_editorial
             and editorial_checks["motion_missing_alpha"]

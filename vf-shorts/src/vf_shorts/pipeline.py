@@ -340,6 +340,45 @@ def _cover_area_rect(
     return _static_rect(int(x), int(y), rect_w, rect_h)
 
 
+def _zoom_cover_rect(
+    rect: dict[str, Any],
+    *,
+    zoom: float,
+    center_x_frac: float,
+    center_y_frac: float,
+    area_width: int,
+    area_height: int,
+) -> dict[str, Any]:
+    """Scale a cover rect by ``zoom`` keeping the face point fixed."""
+    base_w = int(rect["width"])
+    base_h = int(rect["height"])
+    new_w = max(1, int(round(base_w * float(zoom))))
+    new_h = max(1, int(round(base_h * float(zoom))))
+    face_x = float(rect["x"]) + float(center_x_frac) * base_w
+    face_y = float(rect["y"]) + float(center_y_frac) * base_h
+    new_x = int(round(face_x - float(center_x_frac) * new_w))
+    new_y = int(round(face_y - float(center_y_frac) * new_h))
+    new_x = max(int(area_width) - new_w, min(0, new_x))
+    new_y = max(int(area_height) - new_h, min(0, new_y))
+    return {
+        **rect,
+        "x": new_x,
+        "y": new_y,
+        "width": new_w,
+        "height": new_h,
+    }
+
+
+def _is_corner_face(
+    segment_points: list[Any],
+    cx: float,
+    bw: float,
+) -> bool:
+    if any(bool(getattr(point, "in_corner", False)) for point in segment_points):
+        return True
+    return bw < 0.16 and (cx < 0.20 or cx > 0.80)
+
+
 def _keyframes_for_clip(
     global_keyframes: list[dict[str, Any]],
     clip: KdenliveClipItem,
@@ -969,12 +1008,24 @@ def _rotating_bottom_clips(
     bottom_h: int,
     target_width: int,
     short_frames: int,
-    window_sec: float,
+    window_sec: float | None,
     fit_mode: str,
     bottom_media_start_sec: float,
-) -> tuple[list[Any], list[KdenliveClipItem]]:
-    """Rotate bottom media items every ``window_sec`` (cover/blur)."""
+) -> tuple[list[Any], list[KdenliveClipItem], list[Path]]:
+    """Rotate bottom media items every ``window_sec`` (cover/blur).
+
+    ``window_sec=None`` picks a proportional window
+    (``min(6, max(4, duration / len(paths)))``). Each path is
+    prepared at most once and reused across loops; paths never
+    shown are returned as ``unused_paths``.
+    """
     fps = profile.fps_num / max(1, profile.fps_den)
+    if window_sec is None:
+        duration_sec = short_frames / max(1.0, fps)
+        window_sec = min(
+            6.0,
+            max(4.0, duration_sec / max(1, len(paths))),
+        )
     window_frames = max(1, int(round(float(window_sec) * fps)))
     assets: list[Any] = []
     prepared: dict[int, Any] = {}
@@ -991,11 +1042,12 @@ def _rotating_bottom_clips(
     window_index = 0
     while cursor < short_frames:
         take_window = min(window_frames, short_frames - cursor)
-        path = paths[window_index % len(paths)]
-        if window_index not in prepared:
-            prepared[window_index] = _prepare_rotating_asset(
+        path_idx = window_index % len(paths)
+        path = paths[path_idx]
+        if path_idx not in prepared:
+            prepared[path_idx] = _prepare_rotating_asset(
                 path,
-                index=window_index,
+                index=path_idx,
                 clean_name=clean_name,
                 output=output,
                 profile=profile,
@@ -1004,8 +1056,8 @@ def _rotating_bottom_clips(
                 fit_mode=fit_mode,
                 short_frames=short_frames,
             )
-            assets.append(prepared[window_index])
-        entry = prepared[window_index]
+            assets.append(prepared[path_idx])
+        entry = prepared[path_idx]
         asset_id = entry["asset_id"]
         if entry["kind"] == "image":
             clips.append(
@@ -1050,7 +1102,12 @@ def _rotating_bottom_clips(
         cursor += take_window
         window_index += 1
     final_assets = [item["asset"] for item in prepared.values()]
-    return final_assets, clips
+    unused_paths = [
+        path
+        for index_path, path in enumerate(paths)
+        if index_path not in prepared
+    ]
+    return final_assets, clips, unused_paths
 
 
 def _prepare_rotating_asset(
@@ -1424,7 +1481,7 @@ def create_short_project(
         track for track in sliced_base.tracks if track.kind == "video"
     ]
     if layout == "faceless_broll":
-        _assets, _clips = _rotating_bottom_clips(
+        _assets, _clips, _unused_bottoms = _rotating_bottom_clips(
             bottom_paths,
             clean_name=clean_name_early,
             output=output,
@@ -1433,7 +1490,7 @@ def create_short_project(
             bottom_h=int(target_height),
             target_width=int(target_width),
             short_frames=short_frames,
-            window_sec=4.0,
+            window_sec=None,
             fit_mode=bottom_fit_mode,
             bottom_media_start_sec=float(bottom_media_start_sec),
         )
@@ -1450,6 +1507,11 @@ def create_short_project(
                 name="V2", kind="video", clips=_clips
             )
         )
+        if _unused_bottoms:
+            short_warnings.append(
+                "short_bottom_media_unused:"
+                + ",".join(path.name for path in _unused_bottoms)
+            )
         sliced_base = sliced_base.model_copy(
             update={
                 "tracks": _tracks,
@@ -1457,12 +1519,15 @@ def create_short_project(
             }
         )
     elif layout == "full_face":
-        # Single exact avfilter.crop per clip (no qtblend at all):
-        # camera_fx zoom rects added later by the envelope compose
-        # on the cropped frame without any jump.
+        # Cover-fill qtblend per clip (no avfilter.crop): the
+        # uncropped producer is scaled to cover the whole
+        # 1080x1920 canvas (never letterboxed by MLT's crop
+        # normalizer) and camera_fx composes cleanly on top via
+        # the envelope's base-transform composition.
         _fps_ff = sliced_base.profile.fps_num / max(
             1, sliced_base.profile.fps_den
         )
+        _corner_warned = False
         new_tracks: list[KdenliveTrackSpec] = []
         for track in sliced_base.tracks:
             if track.kind != "video":
@@ -1488,17 +1553,58 @@ def create_short_project(
                     if _seg_points
                     else speaker_cx_median
                 )
+                _cy = (
+                    float(
+                        statistics.median(
+                            pt.cy for pt in _seg_points
+                        )
+                    )
+                    if _seg_points
+                    else 0.5
+                )
+                _bw = (
+                    float(
+                        statistics.median(
+                            pt.bw for pt in _seg_points
+                        )
+                    )
+                    if _seg_points
+                    else 0.0
+                )
+                _rect = _cover_area_rect(
+                    source_width=source_width,
+                    source_height=source_height,
+                    area_width=int(target_width),
+                    area_height=int(target_height),
+                    origin_x=0,
+                    origin_y=0,
+                    center_x_frac=_cx,
+                    center_y_frac=_cy,
+                )
+                if _is_corner_face(_seg_points, _cx, _bw):
+                    if not _corner_warned:
+                        short_warnings.append(
+                            "pip_corner_face_detected_"
+                            "consider_screen_speaker_split"
+                        )
+                        _corner_warned = True
+                    _rect = _zoom_cover_rect(
+                        _rect,
+                        zoom=1.45,
+                        center_x_frac=_cx,
+                        center_y_frac=_cy,
+                        area_width=int(target_width),
+                        area_height=int(target_height),
+                    )
                 clips.append(
                     clip.model_copy(
                         update={
-                            "crop": _exact_aspect_crop_spec(
-                                source_width=source_width,
-                                source_height=source_height,
-                                cx_frac=_cx,
-                                aspect_w=int(target_width),
-                                aspect_h=int(target_height),
-                            ),
-                            "transform_keyframes": [],
+                            "crop": None,
+                            "transform_keyframes": [
+                                KdenliveTransformKeyframe.model_validate(
+                                    dict(_rect)
+                                )
+                            ],
                         }
                     )
                 )
@@ -1563,6 +1669,23 @@ def create_short_project(
             center_x_frac=center_x,
             center_y_frac=center_y,
         )
+        if layout == "split_screen" and points:
+            _median_bw = float(
+                statistics.median(point.bw for point in points)
+            )
+            if _is_corner_face(points, center_x, _median_bw):
+                short_warnings.append(
+                    "pip_corner_face_detected_"
+                    "consider_screen_speaker_split"
+                )
+                top_rect = _zoom_cover_rect(
+                    top_rect,
+                    zoom=1.45,
+                    center_x_frac=center_x,
+                    center_y_frac=center_y,
+                    area_width=int(target_width),
+                    area_height=top_h,
+                )
         bottom_rect = _static_rect(
             0, top_h, int(target_width), bottom_h
         )
@@ -1643,7 +1766,7 @@ def create_short_project(
 
         clean_name = _sanitize_name(short_name)
         if layout == "split_screen" and len(bottom_paths) >= 2:
-            _assets2, _clips2 = _rotating_bottom_clips(
+            _assets2, _clips2, _unused2 = _rotating_bottom_clips(
                 bottom_paths,
                 clean_name=clean_name,
                 output=output,
@@ -1652,12 +1775,17 @@ def create_short_project(
                 bottom_h=bottom_h,
                 target_width=int(target_width),
                 short_frames=short_frames,
-                window_sec=5.0,
+                window_sec=None,
                 fit_mode=bottom_fit_mode,
                 bottom_media_start_sec=float(
                     bottom_media_start_sec
                 ),
             )
+            if _unused2:
+                short_warnings.append(
+                    "short_bottom_media_unused:"
+                    + ",".join(path.name for path in _unused2)
+                )
             sliced_base = sliced_base.model_copy(
                 update={
                     "assets": [*sliced_base.assets, *_assets2],
@@ -2024,6 +2152,7 @@ def create_short_project(
         base_timeline_path=str(base_path.resolve()),
         edited_transcript_path=str(transcript_out.resolve()),
         cut_aligned_words_path=aligned_words_path,
+        kdenlive_path=str(kdenlive_path.resolve()),
         channel_profile=(
             str(original_job.channel_profile or "")
             if original_job is not None
@@ -2052,16 +2181,17 @@ def create_short_project(
     compile_envelope_kdenlive(job_path_out, kdenlive_path)
     qa_sheet_path_str = ""
     if generate_qa_sheet:
+        qa_timestamps: list[float] | None = [
+            fraction * short_duration
+            for fraction in (0.08, 0.24, 0.42, 0.58, 0.76, 0.92)
+        ]
         qa_payload = generate_qa_contact_sheet(
             kdenlive_path,
             short_dir,
-            timestamps_sec=[
-                0.2 * short_duration,
-                0.5 * short_duration,
-                0.8 * short_duration,
-            ],
+            timestamps_sec=qa_timestamps,
             timeout_sec=float(qa_timeout_sec),
             job_state_path=job_path_out,
+            min_frames=6,
         )
         if qa_payload.get("ok"):
             qa_sheet_path_str = str(qa_payload.get("qa_sheet_path") or "")

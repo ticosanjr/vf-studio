@@ -1469,7 +1469,9 @@ def test_video_clip_exact_duration_no_crop_and_duplicate_warning(
     assert first.path.endswith(".mkv")
     assert "crop" not in first.meta
     prepared = probe_media(first.path)
-    assert abs(float(prepared.duration_sec) - 4.0) < 0.1
+    # Prepared .mkv carries the +0.12 s safety margin over the
+    # exact 4.0 s slot (manifest end stays exact).
+    assert abs(float(prepared.duration_sec) - 4.0) < 0.25
     assert (prepared.width, prepared.height) == (WIDTH, HEIGHT)
     assert any(
         warning.startswith("broll_duplicate_source:")
@@ -2543,3 +2545,147 @@ def test_paired_slots_diversify_anchors(tmp_path: Path) -> None:
     assert len(slots) >= 2
     first_pair = slots[:2]
     assert first_pair[0].anchor_word != first_pair[1].anchor_word
+
+
+def test_full_cover_dark_channel_zero_gaps(tmp_path: Path) -> None:
+    from vf_core.validator import validate_final_project
+
+    base_video = _make_video(
+        tmp_path / "dark_base.mp4", seconds=20.0, color="blue"
+    )
+    job_path = _job_fixture(
+        tmp_path, base_video, duration_sec=20.0
+    )
+    job = read_json_model(job_path, JobState).model_copy(
+        update={"hide_v1": True, "channel_profile": "dark_channel"}
+    )
+    write_json_atomic(job_path, job)
+    placements: list[dict[str, object]] = []
+    for index in range(10):
+        start = index * 2.0 + (0.05 if index else 0.0)
+        end = (index + 1) * 2.0
+        if index % 2 == 0:
+            media = _make_video(
+                tmp_path / f"dark_clip{index}.mp4",
+                seconds=2.0,
+                color="green",
+            )
+            kind = "video"
+        else:
+            media = _make_small_png(
+                tmp_path / f"dark_img{index}.png", (255, 0, 0)
+            )
+            kind = "image"
+        placements.append(
+            {
+                "candidate_id": f"dark-{index}",
+                "kind": kind,
+                "local_path": str(media),
+                "start_sec": start,
+                "end_sec": end,
+            }
+        )
+    output = tmp_path / "dark_out"
+
+    result = apply_broll_project(
+        output_dir=output,
+        placements=placements,
+        job_state_path=job_path,
+        full_cover=True,
+    )
+
+    report = validate_final_project(
+        Path(result.kdenlive_path),
+        Path(result.job_state_path),
+        write_reports=False,
+    )
+    assert report["ok"] is True, report["errors"]
+    assert report["editorial_checks"]["dark_channel_black_gaps"] == 0
+    assert (
+        report["editorial_checks"]["dark_channel_coverage_pct"]
+        >= 99.9
+    )
+    raw = Path(result.kdenlive_path).read_text(encoding="utf-8")
+    assert "<blank" not in raw
+
+
+def test_apply_broll_preserves_short_kdenlive_name(
+    tmp_path: Path,
+) -> None:
+    base_video = _make_video(
+        tmp_path / "short_base.mp4", seconds=6.5, color="blue"
+    )
+    input_job_path = _job_fixture(
+        tmp_path, base_video, duration_sec=6.0
+    )
+    output = tmp_path / "short_proj"
+    state_dir = output / "_dados" / "state"
+    state_dir.mkdir(parents=True)
+    source_job = read_json_model(input_job_path, JobState)
+    short_kdenlive = output / "short_01.kdenlive"
+    short_kdenlive.write_text("<mlt/>", encoding="utf-8")
+    job = source_job.model_copy(
+        update={
+            "project_dir": str(output),
+            "layout_version": 2,
+            "kdenlive_path": str(short_kdenlive.resolve()),
+        }
+    )
+    job_path = state_dir / "short_01_job_state.json"
+    write_json_atomic(job_path, job)
+    clip = _make_video(
+        tmp_path / "short_clip.mp4", seconds=2.0, color="green"
+    )
+
+    result = apply_broll_project(
+        output_dir=output,
+        placements=[
+            {
+                "candidate_id": "short-clip",
+                "kind": "video",
+                "local_path": str(clip),
+                "start_sec": 0.5,
+                "end_sec": 2.0,
+            }
+        ],
+        job_state_path=job_path,
+    )
+
+    assert Path(result.kdenlive_path) == short_kdenlive.resolve()
+    assert not list(output.glob("*_final.kdenlive"))
+    assert not (output / "short_01_job_state.json").exists()
+    assert not (output / "job_state.json").exists()
+    assert Path(result.job_state_path) == job_path.resolve()
+
+
+def test_cleanup_unused_broll_in_dados_layout(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "proj"
+    manifests_dir = output / "_dados" / "manifests"
+    assets_dir = output / "_dados" / "assets" / "broll"
+    manifests_dir.mkdir(parents=True)
+    assets_dir.mkdir(parents=True)
+    used = assets_dir / "used.mp4"
+    used.write_bytes(b"used")
+    unused = assets_dir / "unused.mp4"
+    unused.write_bytes(b"unused!")
+    catalog = assets_dir / "broll_catalog.json"
+    catalog.write_text("{}", encoding="utf-8")
+    (manifests_dir / "broll.json").write_text(
+        json.dumps(
+            {
+                "assets": [
+                    {"path": str(used), "asset_id": "used-1"}
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = cleanup_unused_broll_pool(output)
+
+    assert result["ok"] is True
+    assert used.is_file()
+    assert catalog.is_file()
+    assert not unused.exists()

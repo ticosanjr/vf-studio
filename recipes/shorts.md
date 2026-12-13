@@ -56,6 +56,13 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
    `vf-shorts` — confira `reused_cut_alignments >= 1`), atualizando
    cada `short_0X.kdenlive` **no lugar** (in-place) com legendas 9:16.
 
+5. **QA pós-legenda**: rode `vf-core qa-sheet
+   <pasta-do-short>/short_XX.kdenlive --output-dir
+   <pasta-do-short> --job-state <job_state_path>` (grid multi-frame
+   9:16 com legendas e enquadramento em
+   `_dados/relatorios/qa_contact_sheet.png`) e inspecione
+   visualmente antes do relatório.
+
 ## Entrega
 
 Mostre os 3 caminhos `.kdenlive` (`short_01`, `short_02`, `short_03`),
@@ -74,3 +81,13 @@ centralizado nos Shorts) antes do relatório. Para o cache compartilhado,
 `vf-cut reuse-or-status <video>` e `vf-core cache-status <video>` mostram o
 reuso sem rodar Whisper de novo; rode `vf-core cache-prune <dir-do-cache>`
 para expirar entradas antigas/excedentes do `_vf_cache/`.
+
+`audio_apply`, `broll_apply`, `motion_apply` e `captions_generate` herdam automaticamente o `short_XX.kdenlive` do `JobState` do Short (sem exigir `project_name`). A rotação de `bottom_media_paths` é proporcional automática (janela de 4–6 s; cada mídia é preparada uma vez e reutilizada nos loops; mídia não exibida gera o warning `short_bottom_media_unused`).
+
+## Cache compartilhado
+
+`vf-core clone-base-job <video> <out> --channel-profile ...` sem
+`--aggressiveness`/`--cut-mode` auto-seleciona a base verificada mais
+recente do `_vf_cache/` e herda `scene_map.json` e `text_corrections`
+do cache; `vf-core clean-cache <pasta>` funciona direto na raiz com
+`_dados/`; `vf-core melt-path` mostra o melt ativo.

@@ -39,13 +39,26 @@ def discover_transcript_path(
             return path.resolve()
         raise FileNotFoundError("transcript_not_found")
     video = Path(video_path)
+    _stems = [video.stem]
+    _stripped = video.stem
+    for _suffix in ("_preview", "_final", "_kdenlive"):
+        if _stripped.endswith(_suffix):
+            _stripped = _stripped[: -len(_suffix)]
+    if _stripped != video.stem:
+        _stems.append(_stripped)
     candidates = (
-        video.with_name(f"{video.stem}_edited_transcript.json"),
+        *(
+            video.with_name(f"{stem}_edited_transcript.json")
+            for stem in _stems
+        ),
         video.with_name("edited_transcript.json"),
-        video.parent
-        / "_dados"
-        / "state"
-        / f"{video.stem}_edited_transcript.json",
+        *(
+            video.parent
+            / "_dados"
+            / "state"
+            / f"{stem}_edited_transcript.json"
+            for stem in _stems
+        ),
         video.parent / "_dados" / "state" / "edited_transcript.json",
         video.parent / "work" / "edited_transcript.json",
     )

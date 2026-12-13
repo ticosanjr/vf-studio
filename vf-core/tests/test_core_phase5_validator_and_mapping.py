@@ -594,7 +594,7 @@ def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
 
 
 def test_public_phase5_api() -> None:
-    assert vf_core.__version__ == "1.15.0"
+    assert vf_core.__version__ == "1.16.0"
     assert callable(vf_core.configure_clean_cli)
     assert callable(vf_core.map_edited_window_to_source)
     assert callable(vf_core.canonical_final_kdenlive_path)
@@ -1746,12 +1746,14 @@ def test_validator_detects_short_double_crop(tmp_path: Path) -> None:
                 '<playlist id="playlist0">',
                 '<entry producer="chain0">',
                 '<filter id="filter0">'
-                '<property name="mlt_service">avfilter.crop</property>'
-                "</filter>",
-                '<filter id="filter1">'
                 '<property name="mlt_service">qtblend</property>'
                 '<property name="rect">'
                 "00:00:00.000=-1571 0 3413 1920 1.000000"
+                "</property></filter>",
+                '<filter id="filter1">'
+                '<property name="mlt_service">qtblend</property>'
+                '<property name="rect">'
+                "00:00:00.000=0 0 1080 1920 1.000000"
                 "</property></filter>",
                 "</entry></playlist></mlt>",
             ]
@@ -1938,3 +1940,140 @@ def test_timeline_occupancy_layout2_relative_paths(
         5.5, 6.5, tracks=["screen_recording"]
     )
     assert not occupancy.is_blocked(3.5, 4.5, tracks=["V2"])
+
+
+def _framing_job(tmp_path: Path) -> Path:
+    job_path = tmp_path / "job_state.json"
+    job_path.write_text(
+        json.dumps(
+            {
+                "job_id": "framing-job",
+                "project_dir": str(tmp_path),
+                "source_video": "/tmp/source.mp4",
+                "base_timeline_path": str(tmp_path / "base.json"),
+                "manifests": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "base.json").write_text(
+        json.dumps(
+            {
+                "assets": [
+                    {
+                        "path": "/tmp/source.mp4",
+                        "width": 1920,
+                        "height": 1080,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    return job_path
+
+
+def test_validator_detects_short_letterbox_crop(tmp_path: Path) -> None:
+    kdenlive = tmp_path / "letterbox.kdenlive"
+    kdenlive.write_text(
+        "\n".join(
+            [
+                '<mlt><profile width="1080" height="1920"/>',
+                '<chain id="chain0">'
+                '<property name="resource">/tmp/source.mp4</property>'
+                "</chain>",
+                '<playlist id="playlist0">',
+                '<entry producer="chain0">',
+                '<filter id="filter0">'
+                '<property name="mlt_service">avfilter.crop</property>'
+                "</filter>",
+                "</entry></playlist></mlt>",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    result = validate_final_project(
+        kdenlive, _framing_job(tmp_path), write_reports=False
+    )
+    assert (
+        result["editorial_checks"]["short_letterbox_crop_detected"]
+        is True
+    )
+    assert "short_letterbox_crop_detected" in result["errors"]
+
+
+def test_validator_split_screen_presenter_not_flagged(
+    tmp_path: Path,
+) -> None:
+    kdenlive = tmp_path / "split.kdenlive"
+    kdenlive.write_text(
+        "\n".join(
+            [
+                '<mlt><profile width="1080" height="1920"/>',
+                '<chain id="chain0">'
+                '<property name="resource">/tmp/source.mp4</property>'
+                "</chain>",
+                '<playlist id="playlist0">',
+                '<entry producer="chain0">',
+                '<filter id="filter0">'
+                '<property name="mlt_service">avfilter.crop</property>'
+                "</filter>",
+                '<filter id="filter1">'
+                '<property name="mlt_service">qtblend</property>'
+                '<property name="rect">'
+                "00:00:00.000=0 0 1080 960 1.000000"
+                "</property></filter>",
+                "</entry></playlist></mlt>",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    result = validate_final_project(
+        kdenlive, _framing_job(tmp_path), write_reports=False
+    )
+    assert (
+        result["editorial_checks"]["short_letterbox_crop_detected"]
+        is False
+    )
+    assert (
+        result["editorial_checks"]["short_double_crop_detected"]
+        is False
+    )
+
+
+def test_validate_dark_channel_gate_is_blocking(tmp_path: Path) -> None:
+    _kdenlive, job_path, _out_dir = _project(tmp_path)
+    payload = json.loads(job_path.read_text(encoding="utf-8"))
+    payload["hide_v1"] = True
+    job_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = validate_final_project(
+        _kdenlive, job_path, write_reports=False
+    )
+
+    assert result["editorial_checks"]["dark_channel_black_gaps"] > 0
+    assert "dark_channel_incomplete_coverage" in result["errors"]
+    assert result["ok"] is False
+
+
+def test_qa_sheet_min_frames_complements_directed_samples(
+    tmp_path: Path,
+) -> None:
+    if find_melt() is None:
+        pytest.skip("melt is required for the QA sheet test")
+    kdenlive, job_path, out_dir = _project(tmp_path)
+    payload = json.loads(job_path.read_text(encoding="utf-8"))
+    payload["manifests"] = {
+        "captions": payload["manifests"]["captions"]
+    }
+    job_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    result = generate_qa_contact_sheet(
+        kdenlive,
+        out_dir / "qa-min",
+        max_frames=8,
+        job_state_path=job_path,
+    )
+
+    assert result["ok"] is True, result
+    assert result["frame_count"] >= 6

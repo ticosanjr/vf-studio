@@ -29,9 +29,7 @@ from vf_core.env import configure_clean_cli
 from vf_core.envelope import (
     BaseTimeline,
     base_timeline_from_video,
-    canonical_final_kdenlive_path,
     compile_envelope_kdenlive,
-    stage_kdenlive_path,
     upsert_stage_manifest,
 )
 from vf_core.ffmpeg import (
@@ -54,6 +52,8 @@ from vf_core.workspace import (
     ensure_project_layout,
     record_stage_metric,
     refresh_downstream_stages,
+    resolve_or_copy_job_state,
+    resolve_target_kdenlive_path,
 )
 
 from .models import BrollApplyResult, BrollCandidate, BrollPlacement
@@ -104,25 +104,7 @@ def _prepare_job_copy(
     job_path: Path,
     output_dir: Path,
 ) -> Path:
-    if job_path.parent.resolve() == output_dir.resolve():
-        return job_path
-    job = read_json_model(job_path, JobState)
-    update: dict[str, str] = {}
-    for field in (
-        "source_video",
-        "base_video",
-        "base_timeline_path",
-        "edited_transcript_path",
-    ):
-        value = getattr(job, field)
-        if value:
-            update[field] = str(
-                _resolve_path(job_path.parent, value).resolve()
-            )
-    copied = job.model_copy(update=update)
-    target = output_dir / job_path.name
-    write_json_atomic(target, copied)
-    return target
+    return resolve_or_copy_job_state(job_path, output_dir)
 
 
 def _standalone_job(
@@ -151,18 +133,6 @@ def _standalone_job(
     job_path = output_dir / "job_state.json"
     write_json_atomic(job_path, job)
     return job, job_path, transcript
-
-
-def _project_stem(
-    job: JobState,
-    project_name: str,
-) -> str:
-    if project_name:
-        name = project_name
-        if name.endswith(".kdenlive"):
-            name = name[: -len(".kdenlive")]
-        return name
-    return f"{Path(job.source_video).stem}_broll"
 
 
 def _unique_id(raw: str, used: set[str]) -> str:
@@ -325,8 +295,9 @@ def _prepare_video_clip(
         f"crop={width}:{height},fps={fps_value},format=yuv420p"
     )
     available_sec = float(probe.duration_sec) - float(source_in_sec)
+    prepare_sec = float(duration_sec) + 0.12
     args: list[str] = [find_ffmpeg(), "-y"]
-    if available_sec < float(duration_sec) + 0.05:
+    if available_sec < float(duration_sec) + 0.15:
         args += ["-stream_loop", "-1"]
     args += [
         "-ss",
@@ -337,7 +308,7 @@ def _prepare_video_clip(
         graph,
         "-an",
         "-t",
-        f"{float(duration_sec):.6f}",
+        f"{prepare_sec:.6f}",
         "-c:v",
         "libx264",
         "-preset",
@@ -1081,7 +1052,17 @@ def cleanup_unused_broll_pool(output_dir: Path) -> dict[str, Any]:
     catalog JSON is never removed.
     """
     output = Path(output_dir)
-    manifest_path = output / "manifests" / "broll.json"
+    manifest_path = next(
+        (
+            candidate
+            for candidate in (
+                output / "_dados" / "manifests" / "broll.json",
+                output / "manifests" / "broll.json",
+            )
+            if candidate.is_file()
+        ),
+        output / "manifests" / "broll.json",
+    )
     if not manifest_path.is_file():
         raise FileNotFoundError("broll_manifest_missing")
     payload = json.loads(
@@ -1111,21 +1092,24 @@ def cleanup_unused_broll_pool(output_dir: Path) -> dict[str, Any]:
     }
     pool_dir = output / "broll_pool"
     removed: list[str] = []
-    if pool_dir.is_dir():
-        for candidate in sorted(pool_dir.iterdir()):
-            if not candidate.is_file():
-                continue
-            if candidate.name == "broll_catalog.json":
-                continue
-            if (
-                str(candidate.resolve()).casefold()
-                in referenced_paths
-            ):
-                continue
-            if candidate.name.casefold() in referenced_names:
-                continue
-            candidate.unlink()
-            removed.append(candidate.name)
+    pool_dirs = [pool_dir, output / "_dados" / "assets" / "broll"]
+    for _pool in pool_dirs:
+          if not _pool.is_dir():
+            continue
+          for candidate in sorted(_pool.iterdir()):
+                if not candidate.is_file():
+                    continue
+                if candidate.name == "broll_catalog.json":
+                    continue
+                if (
+                    str(candidate.resolve()).casefold()
+                    in referenced_paths
+                ):
+                    continue
+                if candidate.name.casefold() in referenced_names:
+                    continue
+                candidate.unlink()
+                removed.append(candidate.name)
     return {
         "ok": True,
         "pool_dir": str(pool_dir.resolve()),
@@ -1139,6 +1123,8 @@ def cleanup_unused_broll_pool(output_dir: Path) -> dict[str, Any]:
 
 def _resolve_v2_overlaps(
     placements: list[BrollPlacement],
+    *,
+    min_gap_sec: float = 0.10,
 ) -> tuple[list[BrollPlacement], list[str]]:
     """Guarantee strict non-overlap of approved placements in V2.
 
@@ -1160,17 +1146,20 @@ def _resolve_v2_overlaps(
             kept_approved.append(placement)
             continue
         previous = kept_approved[-1]
-        if float(placement.start_sec) >= float(previous.end_sec) + 0.10 - 1e-9:
+        if (
+            float(placement.start_sec)
+            >= float(previous.end_sec) + min_gap_sec - 1e-9
+        ):
             kept_approved.append(placement)
             continue
-        trimmed_end = float(placement.start_sec) - 0.10
+        trimmed_end = float(placement.start_sec) - min_gap_sec
         if trimmed_end - float(previous.start_sec) >= 1.8:
             kept_approved[-1] = previous.model_copy(
                 update={"end_sec": round(trimmed_end, 6)}
             )
             kept_approved.append(placement)
             continue
-        pushed_start = float(previous.end_sec) + 0.10
+        pushed_start = float(previous.end_sec) + min_gap_sec
         if float(placement.end_sec) - pushed_start >= 1.5:
             kept_approved.append(
                 placement.model_copy(
@@ -1271,6 +1260,7 @@ def _close_full_cover_gaps(
                     update={
                         "start_sec": round(start, 6),
                         "end_sec": round(end, 6),
+                        "transition": "cut",
                     }
                 )
             )
@@ -1338,16 +1328,23 @@ def apply_broll_project(
     channel_profile = resolve_job_profile(job)
     if transcript is not None:
         parsed = _resolve_anchor_phrases(parsed, transcript)
-    if full_cover or job.hide_v1:
+    is_full_cover = bool(
+        full_cover
+        or job.hide_v1
+        or channel_profile.broll_coverage_mode == "full_cover"
+    )
+    if overrides_path is not None:
+        parsed = _apply_review_overrides(parsed, Path(overrides_path))
+    parsed, _overlap_warnings = _resolve_v2_overlaps(
+        parsed, min_gap_sec=0.0 if is_full_cover else 0.10
+    )
+    if is_full_cover:
         parsed = _close_full_cover_gaps(
             parsed,
             float(transcript.edited_duration_sec)
             if transcript is not None
             else 0.0,
         )
-    if overrides_path is not None:
-        parsed = _apply_review_overrides(parsed, Path(overrides_path))
-    parsed, _overlap_warnings = _resolve_v2_overlaps(parsed)
     if avoid_screen_recording:
         scene_map = load_scene_map(job)
         if scene_map is not None:
@@ -1583,17 +1580,14 @@ def apply_broll_project(
                 alternatives=alternatives,
             )
         )
-    source_stem = Path(job.source_video).stem
-    stage_path: Path | None = None
+    kdenlive_path, stage_path = resolve_target_kdenlive_path(
+        output,
+        job,
+        project_name=project_name,
+        stage="broll",
+    )
     if project_name:
-        stem = _project_stem(job, project_name)
-        kdenlive_path = output / f"{stem}.kdenlive"
-    else:
-        kdenlive_path = canonical_final_kdenlive_path(
-            output,
-            source_stem,
-        )
-        stage_path = stage_kdenlive_path(output, source_stem, "broll")
+        stage_path = None
     manifest = StageManifest(
         stage="broll",
         base_video=job.base_video or job.source_video,
@@ -1628,8 +1622,13 @@ def apply_broll_project(
     review_path: Path | None = None
     if generate_review_html:
         review_path = build_review_html(
-            _layout.revisao_dir if _layout is not None else output,
+            output,
             review_items,
+            output_name=(
+                "_dados/revisao/review_broll.html"
+                if _layout is not None
+                else "review_broll.html"
+            ),
             title="vf-broll — Revisão de B-roll",
         )
     return BrollApplyResult(

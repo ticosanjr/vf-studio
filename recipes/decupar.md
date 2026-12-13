@@ -52,3 +52,11 @@ antes do relatório. Para o cache compartilhado, `vf-cut reuse-or-status <video>
 e `vf-core cache-status <video>` mostram o reuso sem rodar Whisper de novo;
 rode `vf-core cache-prune <dir-do-cache>` para expirar entradas
 antigas/excedentes do `_vf_cache/`.
+
+## Cache compartilhado
+
+`vf-core clone-base-job <video> <out> --channel-profile ...` sem
+`--aggressiveness`/`--cut-mode` auto-seleciona a base verificada mais
+recente do `_vf_cache/` e herda `scene_map.json` e `text_corrections`
+do cache; `vf-core clean-cache <pasta>` funciona direto na raiz com
+`_dados/`; `vf-core melt-path` mostra o melt ativo.

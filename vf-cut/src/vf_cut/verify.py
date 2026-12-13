@@ -1353,6 +1353,165 @@ def _continuous_script(texts: Sequence[str]) -> str:
     return "\n\n".join(paragraph for paragraph in paragraphs if paragraph)
 
 
+def _local_probe_refine_repetitions(
+    repetitions: list[dict[str, object]],
+    *,
+    clips: Sequence[AtomicClip],
+    mapping: Sequence[dict[str, object]],
+    audio_16k: np.ndarray,
+    language: str | None,
+    model_size: str,
+    asr_backend: AsrBackend,
+    model_factory: Callable[..., Any] | None,
+) -> None:
+    """Refine discard suggestions via a local word-level probe.
+
+    When a heard repetition's phrase is absent from the clip's own
+    words (restart inaudible to the main ASR pass), re-transcribe
+    the source window around the edit point with word timestamps
+    and pin ``discard_range_suggestion`` to the exact word edges.
+    Any failure (no match, unsupported factory, empty audio)
+    leaves the original suggestion untouched.
+    """
+    audio = np.asarray(audio_16k, dtype=np.float32)
+    if audio.size == 0:
+        return
+    clips_by_id = {clip.clip_id: clip for clip in clips}
+    model: Any = None
+    probe_failed = False
+    for item in repetitions:
+        if probe_failed:
+            break
+        clip_ids_raw = item.get("clip_ids")
+        clip_ids = (
+            [
+                value
+                for value in clip_ids_raw
+                if isinstance(value, int)
+            ]
+            if isinstance(clip_ids_raw, list)
+            else []
+        )
+        if not clip_ids:
+            continue
+        phrase_raw = str(item.get("words") or item.get("snippet") or "")
+        phrase_tokens = [
+            token
+            for token in (
+                _accent_token(part) for part in phrase_raw.split()
+            )
+            if token
+        ]
+        if not phrase_tokens:
+            continue
+
+        def _clip_contains(
+            clip: AtomicClip,
+            _phrase_tokens: list[str] = phrase_tokens,
+        ) -> bool:
+            clip_tokens = [
+                _accent_token(word.text) for word in clip.words
+            ]
+            span = len(_phrase_tokens)
+            return any(
+                clip_tokens[index : index + span] == _phrase_tokens
+                for index in range(
+                    len(clip_tokens) - span + 1
+                )
+            )
+
+        if any(
+            clip_id in clips_by_id
+            and _clip_contains(clips_by_id[clip_id])
+            for clip_id in clip_ids
+        ):
+            continue
+        try:
+            edit_sec = float(item.get("edit_sec") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        located = _edit_sec_to_source(mapping, edit_sec)
+        if located is None:
+            continue
+        source_sec = located[0]
+        window_start_sec = max(0.0, source_sec - 4.0)
+        window_end_sec = source_sec + 4.0
+        start_sample = int(round(window_start_sec * VERIFY_SAMPLE_RATE))
+        end_sample = min(
+            audio.size,
+            int(round(window_end_sec * VERIFY_SAMPLE_RATE)),
+        )
+        if end_sample - start_sample < int(
+            0.2 * VERIFY_SAMPLE_RATE
+        ):
+            continue
+        try:
+            if model is None:
+                device = (
+                    "cuda" if detect_cuda_available() else "cpu"
+                )
+                model = asr._build_clip_model(
+                    model_size=model_size,
+                    asr_backend=asr_backend,
+                    device=device,
+                    compute_type=(
+                        "float16" if device == "cuda" else "int8"
+                    ),
+                    model_factory=model_factory,
+                )
+            window_audio = audio[start_sample:end_sample]
+            segments, _info = model.transcribe(
+                window_audio,
+                word_timestamps=True,
+                vad_filter=False,
+                condition_on_previous_text=False,
+                beam_size=5,
+            )
+            probe_words: list[tuple[str, float, float]] = []
+            for segment in segments:
+                for raw_word in getattr(segment, "words", None) or []:
+                    text = str(
+                        getattr(raw_word, "word", None)
+                        or getattr(raw_word, "text", "")
+                    ).strip()
+                    if not text:
+                        continue
+                    probe_words.append(
+                        (
+                            text,
+                            float(getattr(raw_word, "start", 0.0) or 0.0),
+                            float(getattr(raw_word, "end", 0.0) or 0.0),
+                        )
+                    )
+        except Exception:  # noqa: BLE001 - probe is best-effort refinement
+            probe_failed = True
+            break
+        probe_tokens = [
+            _accent_token(text) for text, _start, _end in probe_words
+        ]
+        span = len(phrase_tokens)
+        match_at = next(
+            (
+                index
+                for index in range(len(probe_tokens) - span + 1)
+                if probe_tokens[index : index + span] == phrase_tokens
+            ),
+            None,
+        )
+        if match_at is None:
+            continue
+        first_word = probe_words[match_at]
+        last_word = probe_words[match_at + span - 1]
+        item["discard_range_suggestion"] = {
+            "start_sec": round(window_start_sec + first_word[1], 3),
+            "end_sec": round(window_start_sec + last_word[2], 3),
+            "reason": "verify_heard_repetition",
+        }
+        item["local_probe_words"] = [
+            text for text, _start, _end in probe_words
+        ]
+
+
 def run_read_only_verify(
     plan: CutPlan,
     clips: Sequence[AtomicClip],
@@ -1417,6 +1576,16 @@ def run_read_only_verify(
         repetitions.append(item)
         if pair:
             existing_pairs.add(pair)
+    _local_probe_refine_repetitions(
+        repetitions,
+        clips=kept_clips + list(clips),
+        mapping=mapping,
+        audio_16k=audio,
+        language=language,
+        model_size=model_size,
+        asr_backend=asr_backend,
+        model_factory=model_factory,
+    )
     confirmed_ids = set(plan.confirm_verify_clip_ids)
     for item in repetitions:
         clip_ids = item.get("clip_ids")

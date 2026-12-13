@@ -138,7 +138,7 @@ def test_cli_health_returns_json_with_code_mtime() -> None:
     assert result.returncode == 0
     payload = json.loads(result.stdout)
     assert payload["ok"] is True
-    assert payload["package_version"] == "5.0.0"
+    assert payload["package_version"] == "5.1.0"
     assert payload["code_mtime"]
 
 
@@ -179,4 +179,4 @@ def test_no_dead_recut_or_render_references() -> None:
 def test_version_is_5_0_0() -> None:
     import vf_cut
 
-    assert vf_cut.__version__ == "5.0.0"
+    assert vf_cut.__version__ == "5.1.0"
