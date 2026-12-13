@@ -412,7 +412,7 @@ def test_cli_health_and_check_transcript(
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.14.0"
+    assert health_payload["version"] == "1.15.0"
     assert health_payload["ffmpeg"]
     assert "melt_path" in health_payload
     assert "melt_ok" in health_payload
@@ -848,3 +848,37 @@ def test_cli_script_subcommand(
     ) == 0
     out2 = capsys.readouterr().out
     assert "[" not in out2
+
+
+def test_review_html_in_dados_revisao_relative_uris(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    asset_dir = project / "_dados" / "assets" / "broll"
+    asset_dir.mkdir(parents=True)
+    clip = asset_dir / "clip.mp4"
+    clip.write_bytes(b"video")
+    item = ReviewItem(
+        asset_id="broll_1",
+        kind="video",
+        local_path="_dados/assets/broll/clip.mp4",
+        start_sec=0.0,
+        end_sec=2.0,
+        title="B-roll",
+    )
+
+    output = build_review_html(
+        project,
+        [item],
+        output_name="_dados/revisao/review_broll.html",
+    )
+
+    assert output == (
+        project / "_dados" / "revisao" / "review_broll.html"
+    )
+    text = output.read_text(encoding="utf-8")
+    assert "../assets/broll/clip.mp4" in text
+    assert clip.resolve().as_uri() not in text
+    assert (
+        output.parent / "../assets/broll/clip.mp4"
+    ).resolve() == clip.resolve()

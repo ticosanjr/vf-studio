@@ -594,7 +594,7 @@ def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
 
 
 def test_public_phase5_api() -> None:
-    assert vf_core.__version__ == "1.14.0"
+    assert vf_core.__version__ == "1.15.0"
     assert callable(vf_core.configure_clean_cli)
     assert callable(vf_core.map_edited_window_to_source)
     assert callable(vf_core.canonical_final_kdenlive_path)
@@ -1821,3 +1821,120 @@ def test_timeline_occupancy_loads_v1_camera_fx(
     assert occupancy.intervals(tracks=["v1_camera_fx"]) == [
         (5.0, 9.0)
     ]
+
+
+def test_validate_final_project_writes_reports_in_dados(
+    tmp_path: Path,
+) -> None:
+    kdenlive, job_path, out_dir = _project(tmp_path)
+    payload = json.loads(job_path.read_text(encoding="utf-8"))
+    payload["layout_version"] = 2
+    job_path.write_text(
+        json.dumps(payload), encoding="utf-8"
+    )
+    (out_dir / "_dados").mkdir(exist_ok=True)
+
+    result = validate_final_project(kdenlive, job_path)
+
+    assert result["ok"] is True, result["errors"]
+    reports_dir = out_dir / "_dados" / "relatorios"
+    assert (reports_dir / "CREDITS.md").is_file()
+    assert (reports_dir / "final_validation_report.json").is_file()
+    assert result["credits_path"] == str(reports_dir / "CREDITS.md")
+    assert result["report_path"] == str(
+        reports_dir / "final_validation_report.json"
+    )
+    assert not (out_dir / "CREDITS.md").exists()
+    assert not (out_dir / "final_validation_report.json").exists()
+
+
+def test_qa_contact_sheet_writes_in_dados_relatórios(
+    tmp_path: Path,
+) -> None:
+    project_dir = tmp_path / "proj"
+    project_dir.mkdir()
+    kdenlive, job_path, out_dir = _project(project_dir)
+    (out_dir / "_dados").mkdir(exist_ok=True)
+
+    result = generate_qa_contact_sheet(
+        kdenlive,
+        out_dir,
+        max_frames=2,
+        job_state_path=job_path,
+    )
+
+    assert result["ok"] is True, result
+    reports_dir = (out_dir / "_dados" / "relatorios").resolve()
+    assert Path(result["qa_sheet_path"]) == (
+        reports_dir / "qa_contact_sheet.png"
+    )
+    assert Path(result["qa_report_path"]) == (
+        reports_dir / "qa_report.html"
+    )
+    assert (reports_dir / "qa_contact_sheet.png").is_file()
+    assert (reports_dir / "qa_report.html").is_file()
+    assert not (out_dir / "qa_contact_sheet.png").exists()
+
+
+def test_timeline_occupancy_layout2_relative_paths(
+    tmp_path: Path,
+) -> None:
+    from vf_core.timeline_occupancy import load_timeline_occupancy
+
+    root = tmp_path / "proj"
+    state_dir = root / "_dados" / "state"
+    manifests_dir = root / "_dados" / "manifests"
+    state_dir.mkdir(parents=True)
+    manifests_dir.mkdir(parents=True)
+    clip = root / "_dados" / "assets" / "broll" / "clip.mp4"
+    clip.parent.mkdir(parents=True)
+    clip.write_bytes(b"clip")
+    manifest = StageManifest(
+        stage="broll",
+        base_video=str(root / "source.mp4"),
+        assets=[
+            AssetEntry(
+                asset_id="broll_clip",
+                stage="broll",
+                kind="video",
+                path=str(clip),
+                start_sec=1.0,
+                end_sec=3.0,
+                duration_sec=2.0,
+                z_hint=10,
+            )
+        ],
+        created_at_utc="2026-12-13T00:00:00Z",
+    )
+    write_json_atomic(manifests_dir / "broll.json", manifest)
+    (state_dir / "scene_map.json").write_text(
+        json.dumps(
+            {
+                "segments": [
+                    {
+                        "start_sec": 5.0,
+                        "end_sec": 7.0,
+                        "is_screen_recording": True,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    job = JobState(
+        job_id="layout2-job",
+        project_dir=str(root),
+        source_video=str(root / "source.mp4"),
+        layout_version=2,
+        manifests={"broll": "_dados/manifests/broll.json"},
+        scene_map_path="_dados/state/scene_map.json",
+    )
+    write_json_atomic(state_dir / "layout2_job_state.json", job)
+
+    occupancy = load_timeline_occupancy(job)
+
+    assert occupancy.is_blocked(1.5, 2.5, tracks=["V2"])
+    assert occupancy.is_blocked(
+        5.5, 6.5, tracks=["screen_recording"]
+    )
+    assert not occupancy.is_blocked(3.5, 4.5, tracks=["V2"])

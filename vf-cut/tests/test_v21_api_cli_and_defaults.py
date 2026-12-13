@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from vf_cut import mcp_server, media, models, planner, render
+from vf_cut import mcp_server, media, models, planner
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,17 +69,8 @@ def test_default_output_names_use_video_stem_and_do_not_collide() -> None:
         "final", None, "", "ep01"
     ) == "ep01_final.mp4"
     assert mcp_server._resolve_output_name(
-        "resolve", None, "", "ep01"
-    ) == "ep01_resolve.fcpxml"
-    assert mcp_server._resolve_output_name(
-        "premiere", None, "", "ep01"
-    ) == "ep01_premiere.xml"
-    assert mcp_server._resolve_output_name(
         "kdenlive", None, "", "ep01"
     ) == "ep01_kdenlive.kdenlive"
-    assert mcp_server._resolve_output_name(
-        "recut", None, "", "ep01"
-    ) == "ep01.recutproj"
 
 
 def test_output_names_and_prefix_keep_priority() -> None:
@@ -95,13 +86,11 @@ def test_output_names_and_prefix_keep_priority() -> None:
 
 
 def test_defaults_disable_preview_normalization_and_cap_true_peak() -> None:
-    render_params = inspect.signature(render.render_mp4).parameters
     export_params = inspect.signature(mcp_server._export_impl).parameters
     loudness_params = inspect.signature(
         media.normalize_loudness_2pass
     ).parameters
 
-    assert render_params["normalize_preview_audio"].default is False
     assert export_params["normalize_preview_audio"].default is False
     assert loudness_params["true_peak"].default == -2.0
 
@@ -149,5 +138,45 @@ def test_cli_health_returns_json_with_code_mtime() -> None:
     assert result.returncode == 0
     payload = json.loads(result.stdout)
     assert payload["ok"] is True
-    assert payload["package_version"] == "4.5.0"
+    assert payload["package_version"] == "5.0.0"
     assert payload["code_mtime"]
+
+
+def test_unsupported_export_targets_are_rejected(tmp_path: Path) -> None:
+    for target in ("recut", "resolve", "premiere", "bogus"):
+        payload = mcp_server._export_impl(
+            str(tmp_path / "work"),
+            str(tmp_path / "out"),
+            [target],  # type: ignore[list-item]
+        )
+        assert payload["ok"] is False
+        assert payload["error_code"] == "unsupported_export_target"
+        assert payload["unsupported_targets"] == [target]
+        assert payload["supported_targets"] == [
+            "kdenlive",
+            "preview",
+            "final",
+        ]
+
+
+def test_no_dead_recut_or_render_references() -> None:
+    import importlib.util
+
+    assert importlib.util.find_spec("vf_cut.recut") is None
+    assert importlib.util.find_spec("vf_cut.render") is None
+    for path in sorted((ROOT / "src").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for token in (
+            "vf_cut.recut",
+            "vf_cut.render",
+            "render_mp4",
+            "write_resolve",
+            "write_premiere",
+        ):
+            assert token not in text, (path, token)
+
+
+def test_version_is_5_0_0() -> None:
+    import vf_cut
+
+    assert vf_cut.__version__ == "5.0.0"

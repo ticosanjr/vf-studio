@@ -48,5 +48,5 @@ principal aparece; pergunte pelo render opt-in só no fim.
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
 apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (apresentador
-centralizado nos Shorts) antes do relatório.
+vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (confirme
+zero frames pretos e B-roll 100% preenchido) antes do relatório.

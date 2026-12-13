@@ -623,3 +623,24 @@ def test_job_state_hide_v1_default(tmp_path: Path) -> None:
         source_video="/tmp/source.mp4",
     )
     assert job.hide_v1 is False
+
+
+def test_normalize_loudness_2pass_with_pre_filter(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "prefilter_source.wav"
+    normalized = tmp_path / "prefilter_normalized.wav"
+    _write_wav(source, amplitude=0.077)
+
+    result = normalize_loudness_2pass(
+        source,
+        normalized,
+        target_lufs=-16.0,
+        true_peak_dbtp=-1.5,
+        pre_filter="highpass=f=80",
+    )
+    assert normalized.is_file()
+    output_lufs, output_tp = measure_loudness(normalized)
+    assert abs(output_lufs - (-16.0)) <= 0.5
+    assert output_tp <= -1.5
+    assert abs(result["output_lufs"] - output_lufs) <= 0.05

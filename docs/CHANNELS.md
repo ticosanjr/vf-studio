@@ -27,7 +27,9 @@ uv run vf-core profiles   # lista os perfis embutidos
 1. `profile_path` explícito;
 2. `<search_from>/channel_profile.json` (perfil do projeto);
 3. `<raiz>/channels/<name>.json` (desta pasta);
-4. preset embutido (`default`, `bernardes_ai`, `canal_principal`).
+4. preset embutido (`default`, `bernardes_ai`, `canal_principal`,
+   `paula_simples`, `paula_full`, `dark_channel`, `tech_demo`,
+   `news_rapido`, `aula_limpa`).
 
 Nome desconhecido levanta `ValueError("unknown_channel_profile")`.
 `broll_min_duration_sec > broll_max_duration_sec` levanta

@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.14.0"
+    assert vf_core.__version__ == "1.15.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -1331,3 +1331,167 @@ def test_tidy_project_output_and_record_stage_metric(
         )
     )
     assert on_disk["stages"]["cut"]["count"] == 2
+
+
+def test_video_fingerprint_full_file_streaming(tmp_path: Path) -> None:
+    import hashlib
+
+    from vf_core.video_cache import compute_video_fingerprint
+
+    payload = bytes(range(256)) * 1200
+    video = tmp_path / "source.mp4"
+    video.write_bytes(payload)
+    first = compute_video_fingerprint(video)
+    assert first == hashlib.sha256(payload).hexdigest()
+    assert len(first) == 64
+
+    copied = tmp_path / "elsewhere" / "renamed.mp4"
+    copied.parent.mkdir()
+    copied.write_bytes(payload)
+    os.utime(copied, ns=(123_000_000, 456_000_000))
+    assert compute_video_fingerprint(copied) == first
+
+    mutated = bytearray(payload)
+    mutated[len(mutated) // 2] ^= 1
+    video.write_bytes(bytes(mutated))
+    assert compute_video_fingerprint(video) != first
+
+
+def test_shared_cache_disabled_blocks_clone_and_index(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_core.video_cache import (
+        clone_cached_base_job,
+        is_shared_cache_disabled,
+        resolve_video_cache_dir,
+        update_video_cache_index,
+    )
+
+    monkeypatch.setenv(
+        "VF_STUDIO_VIDEO_CACHE_DIR", str(tmp_path / "shared")
+    )
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"x" * 4096)
+    cache_dir = resolve_video_cache_dir(video)
+
+    for value in ("1", "true", "yes", "on", "TRUE"):
+        monkeypatch.setenv("VF_STUDIO_DISABLE_SHARED_CACHE", value)
+        assert is_shared_cache_disabled() is True
+        result = clone_cached_base_job(video, tmp_path / "out")
+        assert result["hit"] is False
+        assert result["reason"] == "shared_cache_disabled"
+        assert not cache_dir.exists()
+        assert not (tmp_path / "out").exists()
+        index = update_video_cache_index(cache_dir, {"bases": []})
+        assert index["reason"] == "shared_cache_disabled"
+        assert not cache_dir.exists()
+
+    monkeypatch.setenv("VF_STUDIO_DISABLE_SHARED_CACHE", "0")
+    assert is_shared_cache_disabled() is False
+
+
+def test_prune_video_cache_dry_run_and_eviction(tmp_path: Path) -> None:
+    import time as _time
+
+    from vf_core.video_cache import prune_video_cache
+
+    root = tmp_path / "_vf_cache"
+    root.mkdir()
+    old_entry = root / "old_aaa"
+    (old_entry / "base_export").mkdir(parents=True)
+    (old_entry / "base_export" / "x.bin").write_bytes(b"x" * 10)
+    new_entry = root / "new_bbb"
+    new_entry.mkdir()
+    (new_entry / "cache_index.json").write_text("{}", encoding="utf-8")
+    (new_entry / "a.bin").write_bytes(b"y" * 12)
+    keep_dir = root / "keepme"
+    keep_dir.mkdir()
+    (keep_dir / "z.txt").write_text("z", encoding="utf-8")
+    (root / "loose.txt").write_text("l", encoding="utf-8")
+    old_mtime = _time.time() - 40 * 86400
+    os.utime(old_entry, (old_mtime, old_mtime))
+
+    dry = prune_video_cache(root, dry_run=True)
+    assert dry == {
+        "ok": True,
+        "removed": ["old_aaa"],
+        "kept": ["new_bbb"],
+        "freed_bytes": 10,
+        "remaining_bytes": 14,
+    }
+    assert old_entry.exists()
+
+    real = prune_video_cache(root, dry_run=False)
+    assert real["removed"] == ["old_aaa"]
+    assert not old_entry.exists()
+    assert new_entry.exists()
+    assert keep_dir.exists()
+    assert (root / "loose.txt").exists()
+
+    missing = prune_video_cache(tmp_path / "does-not-exist")
+    assert missing == {
+        "ok": True,
+        "removed": [],
+        "kept": [],
+        "freed_bytes": 0,
+        "remaining_bytes": 0,
+    }
+
+    oversized = prune_video_cache(root, max_total_gb=1e-9)
+    assert oversized["removed"] == ["new_bbb"]
+    assert not new_entry.exists()
+    assert keep_dir.exists()
+
+
+def test_legacy_profiles_glossary_parity() -> None:
+    from vf_core.profiles import (
+        _AI_TECH_GLOSSARY,
+        list_channel_profiles,
+        load_channel_profile,
+    )
+
+    expected = {
+        "bernardes_ai": list(_AI_TECH_GLOSSARY),
+        "canal_principal": ["Bernardes AI", *_AI_TECH_GLOSSARY],
+    }
+    builtins = {p.name: p for p in list_channel_profiles()}
+    repo_root = Path(__file__).resolve().parents[2]
+    for name, glossary in expected.items():
+        assert builtins[name].default_glossary == glossary
+        from_file = load_channel_profile(
+            name, profile_path=repo_root / "channels" / f"{name}.json"
+        )
+        assert from_file.default_glossary == glossary
+        raw = json.loads(
+            (repo_root / "channels" / f"{name}.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert raw["default_glossary"] == glossary
+        assert load_channel_profile(name).default_glossary == glossary
+
+
+def test_resolve_project_root_and_uses_dados_layout(
+    tmp_path: Path,
+) -> None:
+    from vf_core.workspace import (
+        resolve_project_root,
+        uses_dados_layout,
+    )
+
+    root = tmp_path / "proj"
+    state_job = root / "_dados" / "state" / "job_state.json"
+    legacy_job = root / "job_state.json"
+    assert resolve_project_root(state_job) == root.resolve()
+    assert resolve_project_root(legacy_job) == root.resolve()
+    assert resolve_project_root(
+        root / "_dados" / "legendas" / "x.ass"
+    ) == root.resolve()
+    assert resolve_project_root(root) == root.resolve()
+
+    assert uses_dados_layout(root, {"layout_version": 2}) is True
+    assert uses_dados_layout(root, {"layout_version": 1}) is False
+    (root / "_dados").mkdir(parents=True)
+    assert uses_dados_layout(root, {"layout_version": 1}) is True
+    assert uses_dados_layout(root) is True

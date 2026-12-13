@@ -66,33 +66,11 @@ def _plan(cut_mode: models.CutMode = "j_cut") -> models.CutPlan:
 
 def test_nle_writers_emit_expected_clips_and_offsets(tmp_path: Path) -> None:
     plan = _plan("j_cut")
-    resolve = nle.write_resolve(plan, tmp_path / "resolve.fcpxml")
-    premiere = nle.write_premiere(plan, tmp_path / "premiere.xml")
     kdenlive = nle.write_kdenlive(plan, tmp_path / "kdenlive.kdenlive")
 
-    for path in (resolve, premiere, kdenlive):
-        ET.parse(path)
-
-    resolve_validation = nle.validate_nle_file(
-        resolve,
-        "resolve",
-        expected_clips=3,
-        expect_audio_offset=True,
-    )
-    assert resolve_validation.video_clips == 3
-    assert resolve_validation.audio_clips == 3
-    assert resolve_validation.quarantine_clips == len(plan.removed_segments)
-    assert resolve_validation.audio_offset_detected is True
-
-    premiere_validation = nle.validate_nle_file(
-        premiere,
-        "premiere",
-        expected_clips=3,
-        expect_audio_offset=True,
-    )
-    assert premiere_validation.video_clips == 3
-    assert premiere_validation.audio_clips == 3
-    assert premiere_validation.audio_offset_detected is True
+    ET.parse(kdenlive)
+    assert not hasattr(nle, "write_resolve")
+    assert not hasattr(nle, "write_premiere")
 
     kdenlive_validation = nle.validate_nle_file(
         kdenlive,
@@ -103,20 +81,6 @@ def test_nle_writers_emit_expected_clips_and_offsets(tmp_path: Path) -> None:
     assert kdenlive_validation.video_clips == 3
     assert kdenlive_validation.audio_clips == 3
     assert kdenlive_validation.audio_offset_detected is True
-
-    resolve_root = ET.parse(resolve).getroot()
-    assert resolve_root.get("version") == "1.10"
-    assert resolve_root.find(".//spine/asset-clip") is not None
-    assert resolve_root.find(".//asset-clip[@lane='1']") is not None
-
-    premiere_root = ET.parse(premiere).getroot()
-    assert premiere_root.get("version") == "4"
-    video_items = premiere_root.findall(".//video/track/clipitem")
-    audio_items = premiere_root.findall(".//audio/track/clipitem")
-    assert len(video_items) == 3
-    assert len(audio_items) == 3
-    assert len(premiere_root.findall(".//audio/track/transitionitem")) == 2
-    assert all(item.find("file/pathurl") is not None for item in video_items)
 
     kdenlive_root = ET.parse(kdenlive).getroot()
     main_bin = kdenlive_root.find(".//playlist[@id='main_bin']")
@@ -182,15 +146,9 @@ def test_nle_writers_emit_expected_clips_and_offsets(tmp_path: Path) -> None:
 
 def test_nle_hard_cut_has_no_audio_offset(tmp_path: Path) -> None:
     plan = _plan("hard")
-    resolve = nle.write_resolve(plan, tmp_path / "resolve.fcpxml")
-    premiere = nle.write_premiere(plan, tmp_path / "premiere.xml")
     kdenlive = nle.write_kdenlive(plan, tmp_path / "kdenlive.kdenlive")
 
-    for kind, path in (
-        ("resolve", resolve),
-        ("premiere", premiere),
-        ("kdenlive", kdenlive),
-    ):
+    for kind, path in (("kdenlive", kdenlive),):
         validation = nle.validate_nle_file(
             path,  # type: ignore[arg-type]
             kind,  # type: ignore[arg-type]
@@ -202,16 +160,9 @@ def test_nle_hard_cut_has_no_audio_offset(tmp_path: Path) -> None:
 
 def test_nle_validator_rejects_wrong_clip_count(tmp_path: Path) -> None:
     plan = _plan("j_cut")
-    resolve = nle.write_resolve(plan, tmp_path / "resolve.fcpxml")
+    kdenlive = nle.write_kdenlive(plan, tmp_path / "kdenlive.kdenlive")
     with pytest.raises(nle.NleError):
-        nle.validate_nle_file(resolve, "resolve", expected_clips=4)
-
-
-def test_pathurl_encodes_windows_drive_and_spaces() -> None:
-    assert (
-        nle.pathurl(r"C:\Videos\Projeto\a b.mp4")
-        == "file://localhost/C%3a/Videos/Projeto/a%20b.mp4"
-    )
+        nle.validate_nle_file(kdenlive, "kdenlive", expected_clips=4)
 
 
 def test_tools_are_registered() -> None:
@@ -394,8 +345,6 @@ def test_e2e_four_tools_j_cut(tmp_path: Path, ffmpeg: str) -> None:
                     "targets": [
                         "preview",
                         "final",
-                        "resolve",
-                        "premiere",
                         "kdenlive",
                     ],
                 },
@@ -423,8 +372,8 @@ def test_e2e_four_tools_j_cut(tmp_path: Path, ffmpeg: str) -> None:
     assert plan["ok"] is True, plan
     assert plan["segment_count"] >= 2
     assert plan["stats"]["applied_offsets_count"] >= 1
-    assert export["ok"] is True
-    assert len(export["outputs"]) == 5
+    assert export["ok"] is True, export
+    assert len(export["outputs"]) == 3
     assert all(output["valid"] is True for output in export["outputs"])
 
     progress = json.loads((work / "progress.json").read_text(encoding="utf-8"))
@@ -435,19 +384,15 @@ def test_e2e_four_tools_j_cut(tmp_path: Path, ffmpeg: str) -> None:
     for name in (
         f"{stem}_preview.mp4",
         f"{stem}_final.mp4",
-        f"{stem}_resolve.fcpxml",
-        f"{stem}_premiere.xml",
         f"{stem}_kdenlive.kdenlive",
     ):
         assert (exports / name).is_file()
 
-    assert media.probe_media(exports / f"{stem}_preview.mp4").height == 480
+    assert media.probe_media(exports / f"{stem}_preview.mp4").height == (
+        media.probe_media(video).height
+    )
     assert media.probe_media(exports / f"{stem}_final.mp4").sample_rate == 48000
-    for kind, name in (
-        ("resolve", f"{stem}_resolve.fcpxml"),
-        ("premiere", f"{stem}_premiere.xml"),
-        ("kdenlive", f"{stem}_kdenlive.kdenlive"),
-    ):
+    for kind, name in (("kdenlive", f"{stem}_kdenlive.kdenlive"),):
         validation = nle.validate_nle_file(
             exports / name,
             kind,  # type: ignore[arg-type]

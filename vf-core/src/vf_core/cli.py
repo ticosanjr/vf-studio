@@ -27,6 +27,7 @@ from .validator import validate_final_project
 from .video_cache import (
     clone_cached_base_job,
     compute_video_fingerprint,
+    prune_video_cache,
     read_video_cache_index,
     resolve_video_cache_dir,
 )
@@ -365,6 +366,26 @@ def _clone_base_job(args: argparse.Namespace) -> int:
     return 0 if payload.get("ok") else 1
 
 
+def _cache_prune(args: argparse.Namespace) -> int:
+    try:
+        payload = prune_video_cache(
+            Path(args.cache_root),
+            max_age_days=float(args.max_age_days),
+            max_total_gb=float(args.max_total_gb),
+            dry_run=bool(args.dry_run),
+        )
+    except Exception as exc:  # noqa: BLE001 - CLI reports, never raises
+        payload = {
+            "ok": False,
+            "error_code": _error_code(exc),
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if payload.get("ok") else 1
+
+
 def _organize_output(args: argparse.Namespace) -> int:
     payload = tidy_project_output(Path(args.output_dir))
     print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -610,6 +631,16 @@ def main(argv: list[str] | None = None) -> int:
     clone_parser.add_argument("--aggressiveness", default="tight")
     clone_parser.add_argument("--cut-mode", default="hard")
 
+    cache_prune_parser = subparsers.add_parser("cache-prune")
+    cache_prune_parser.add_argument("cache_root")
+    cache_prune_parser.add_argument(
+        "--max-age-days", type=float, default=30.0
+    )
+    cache_prune_parser.add_argument(
+        "--max-total-gb", type=float, default=10.0
+    )
+    cache_prune_parser.add_argument("--dry-run", action="store_true")
+
     organize_parser = subparsers.add_parser("organize-output")
     organize_parser.add_argument("output_dir")
 
@@ -673,6 +704,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cache_status(args)
     if args.command == "clone-base-job":
         return _clone_base_job(args)
+    if args.command == "cache-prune":
+        return _cache_prune(args)
     if args.command == "organize-output":
         return _organize_output(args)
     if args.command == "refresh-downstream":

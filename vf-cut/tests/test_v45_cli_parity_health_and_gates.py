@@ -1989,10 +1989,12 @@ def test_verify_incremental_reuses_after_first_chunk_trim(
         trimmed, [], audio, work, model_factory=factory
     )
     # Trimming 1s at the first source cut shifts every edited
-    # boundary, but source-indexed chunks 2 and 3 keep their PCM.
-    assert second.incremental_chunks_reused == 2
-    assert second.incremental_chunks_transcribed == 1
-    assert model.calls == 4
+    # boundary. The changed first segment marks its whole edited
+    # span ±3.0 s dirty in current coordinates, which also overlaps
+    # the start of chunk 2; only the distant chunk 3 is reused.
+    assert second.incremental_chunks_reused == 1
+    assert second.incremental_chunks_transcribed == 2
+    assert model.calls == 5
 
 
 def test_analyze_impl_reuses_shared_video_cache(
@@ -2082,3 +2084,281 @@ def test_analyze_impl_reuses_shared_video_cache(
     assert second["cached"] is True
     assert second["reused_from_shared_cache"] is True
     assert calls["count"] == 1
+
+
+def _four_segment_verify_plan(
+    tmp_path: Path,
+    *,
+    combined: bool = False,
+) -> models.CutPlan:
+    def _segment(
+        start_sec: float, end_sec: float, timeline_sec: float
+    ) -> models.CutSegment:
+        duration = end_sec - start_sec
+        return models.CutSegment(
+            clip_id="1",
+            source_in_frame=int(round(start_sec * 30)),
+            source_out_frame=int(round(end_sec * 30)),
+            timeline_in_frame=int(round(timeline_sec * 30)),
+            timeline_out_frame=int(
+                round((timeline_sec + duration) * 30)
+            ),
+            audio_source_in_sample=models.seconds_to_samples(start_sec),
+            audio_source_out_sample=models.seconds_to_samples(end_sec),
+            audio_timeline_in_sample=models.seconds_to_samples(
+                timeline_sec
+            ),
+            audio_timeline_out_sample=models.seconds_to_samples(
+                timeline_sec + duration
+            ),
+            fade_in_samples=0,
+            fade_out_samples=0,
+            first_word_start_sample=models.seconds_to_samples(start_sec),
+            last_word_end_sample=(
+                models.seconds_to_samples(end_sec) - 1
+            ),
+        )
+
+    base_plan = planner.build_plan(
+        media=_fake_media(tmp_path),
+        clips=[_word_clip(1, "fala inicial aqui", 0.0, 4.0)],
+        rms_db_10ms=np.full(400, -20.0, dtype=np.float64),
+    )
+    if combined:
+        # Trim 1.0 s off the first clip AND drop the middle clip:
+        # the new junction is (25.0 -> 50.0) at edited 24.0 s.
+        segments = [
+            _segment(1.0, 25.0, 0.0),
+            _segment(50.0, 75.0, 24.0),
+            _segment(75.0, 100.0, 49.0),
+        ]
+    else:
+        segments = [
+            _segment(0.0, 25.0, 0.0),
+            _segment(25.0, 50.0, 25.0),
+            _segment(50.0, 75.0, 50.0),
+            _segment(75.0, 100.0, 75.0),
+        ]
+    return base_plan.model_copy(update={"segments": segments})
+
+
+def test_changed_edit_windows_new_junction_after_middle_drop() -> None:
+    rate = 16000
+    prev = [
+        (0, 25 * rate, 0, 25 * rate),
+        (25 * rate, 50 * rate, 25 * rate, 50 * rate),
+        (50 * rate, 75 * rate, 50 * rate, 75 * rate),
+        (75 * rate, 100 * rate, 75 * rate, 100 * rate),
+    ]
+    curr = [
+        (0, 25 * rate, 0, 25 * rate),
+        (25 * rate, 50 * rate, 50 * rate, 75 * rate),
+        (50 * rate, 75 * rate, 75 * rate, 100 * rate),
+    ]
+
+    windows = verify._changed_edit_windows(prev, curr)
+
+    # Only the new (25 -> 50) junction at edited 25.0 s is dirty.
+    assert windows == [(22.0, 28.0)]
+
+
+def test_changed_edit_windows_first_segment_dropped() -> None:
+    rate = 16000
+    prev = [
+        (0, 25 * rate, 0, 25 * rate),
+        (25 * rate, 50 * rate, 25 * rate, 50 * rate),
+    ]
+    curr = [(0, 25 * rate, 25 * rate, 50 * rate)]
+
+    windows = verify._changed_edit_windows(prev, curr)
+
+    assert (0.0, 3.0) in windows
+
+
+def test_verify_incremental_combined_trim_and_middle_drop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        verify, "detect_cuda_available", lambda: False
+    )
+    model = _CountingVerifyModel()
+    factory = lambda *args, **kwargs: model  # noqa: E731
+    audio = np.full(100 * 16000, 0.05, dtype=np.float32)
+    work = tmp_path / "verify combined work"
+
+    first = verify.run_read_only_verify(
+        _four_segment_verify_plan(tmp_path),
+        [],
+        audio,
+        work,
+        model_factory=factory,
+    )
+    assert first.incremental_chunks_transcribed == 4
+    assert model.calls == 4
+
+    second = verify.run_read_only_verify(
+        _four_segment_verify_plan(tmp_path, combined=True),
+        [],
+        audio,
+        work,
+        model_factory=factory,
+    )
+
+    # Trimmed first chunk and the chunk holding the new junction
+    # are re-transcribed; the untouched last chunk is reused with
+    # timestamps rebased to its new edited position (49.0 s).
+    assert second.incremental_chunks_reused >= 1
+    assert second.incremental_chunks_transcribed == 2
+    assert model.calls == 6
+    assert any(
+        float(item.get("edit_sec", -1.0)) == 49.11
+        for item in second.heard_repetitions
+    )
+    # Echo exactly at the new junction (edited 24.0 s) is heard.
+    assert any(
+        float(item.get("edit_sec", -1.0)) == 24.0
+        for item in second.heard_repetitions
+    )
+
+
+def test_cli_reuse_or_status_returns_json(
+    tmp_path: Path,
+    make_mp4,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        "VF_STUDIO_VIDEO_CACHE_DIR", str(tmp_path / "shared")
+    )
+    video = make_mp4(name="reuse_status.mp4", seconds=1.0)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "vf_cut.cli",
+            "reuse-or-status",
+            str(video),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    assert payload["hit"] is False
+    assert len(str(payload["video_fingerprint"])) == 64
+    assert str(payload["cache_dir"]).startswith(
+        str(tmp_path / "shared")
+    )
+
+
+def test_cli_reuse_or_status_missing_video(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "vf_cut.cli",
+            "reuse-or-status",
+            str(tmp_path / "missing.mp4"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["error_code"] == "source_missing"
+
+
+def test_shared_cache_disabled_blocks_analyze_reuse_and_publish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wave as _wav
+
+    shared_root = tmp_path / "shared"
+    monkeypatch.setenv("VF_STUDIO_VIDEO_CACHE_DIR", str(shared_root))
+    monkeypatch.setenv("VF_STUDIO_DISABLE_SHARED_CACHE", "1")
+    info = _fake_media(tmp_path)
+    clips = [_word_clip(1, "frase qualquer", 0.0, 1.0)]
+    calls = {"count": 0}
+
+    def counting_transcribe(*_args, **_kwargs):
+        calls["count"] += 1
+        return SimpleNamespace(
+            clips=clips,
+            language="pt",
+            language_probability=1.0,
+            duration_sec=4.0,
+            model_size="large-v3",
+            model_used="large-v3",
+            device_used="cpu",
+            device_requested="auto",
+            cuda_fallback_reason="",
+            compute_type="int8",
+            editorial_counts={},
+        )
+
+    def make_assets(work: Path):
+        def _ensure(*_args, **_kwargs):
+            return SimpleNamespace(
+                media=info,
+                wav_path=work / "analysis_16k.wav",
+                rms_path=work / "rms_10ms.npy",
+                analysis_json=work / "analysis.json",
+                input_lufs=-16.0,
+                applied_gain_db=0.0,
+                output_lufs=-16.0,
+            )
+
+        return _ensure
+
+    def _prepare(work: Path) -> None:
+        _write_work_files(work, info, clips)
+        (work / "analysis.json").write_text("{}", encoding="utf-8")
+        with _wav.open(str(work / "analysis_16k.wav"), "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(16000)
+            handle.writeframes(bytes([0, 0]) * 16000)
+
+    monkeypatch.setattr(mcp_server, "transcribe_clips", counting_transcribe)
+    for index in (1, 2):
+        work = tmp_path / f"disabled_work_{index}"
+        _prepare(work)
+        monkeypatch.setattr(
+            mcp_server, "ensure_analysis_assets", make_assets(work)
+        )
+        result = mcp_server._analyze_impl(
+            str(Path(info.path)), str(work), "pt", "large-v3", False
+        )
+        assert result["ok"] is True
+        assert result["reused_from_shared_cache"] is False
+    # Whisper ran for both works: nothing was read from or written
+    # to the shared cache while disabled.
+    assert calls["count"] == 2
+    assert not shared_root.exists()
+
+    reuse = mcp_server._reuse_or_status_impl(
+        str(Path(info.path)),
+        str(tmp_path / "clone_out"),
+    )
+    assert reuse["ok"] is False
+    assert reuse["reason"] == "shared_cache_disabled"
+    assert not shared_root.exists()
+    assert not (tmp_path / "clone_out").exists()
+
+    plan = _four_segment_verify_plan(tmp_path)
+    published = mcp_server._publish_shared_base(
+        tmp_path / "disabled_work_1", plan, {}
+    )
+    assert published["published"] is False
+    assert published["reason"] == "shared_cache_disabled"
+    assert not shared_root.exists()

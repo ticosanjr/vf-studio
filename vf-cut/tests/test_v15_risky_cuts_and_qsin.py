@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from vf_cut import mcp_server, media, models, planner, render
+from vf_cut import mcp_server, media, models, planner
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -210,49 +210,3 @@ def _tight_plan(video: Path) -> models.CutPlan:
         aggressiveness="tight",
         cut_mode="hard",
     )
-
-
-def test_audio_chain_uses_qsin_for_both_edges(
-    make_mp4: Callable[..., Path],
-) -> None:
-    video = make_mp4(name="qsin_chain.mp4", seconds=3.0)
-    plan = _tight_plan(video)
-    segment = next(
-        item
-        for item in plan.segments
-        if item.fade_in_samples > 0 and item.fade_out_samples > 0
-    )
-
-    chain = render._audio_chain(segment)
-
-    assert "afade=t=in" in chain
-    assert "afade=t=out" in chain
-    assert chain.count("curve=qsin") == 2
-
-
-def test_real_render_accepts_qsin(
-    make_mp4: Callable[..., Path],
-    tmp_path: Path,
-) -> None:
-    video = make_mp4(name="qsin_render.mp4", seconds=3.0)
-    plan = _tight_plan(video)
-    output = tmp_path / "qsin_render.mp4"
-    work = tmp_path / "qsin_work"
-
-    result = render.render_mp4(
-        plan,
-        output,
-        mode="final",
-        work_dir=work,
-        cleanup_temp=False,
-    )
-
-    assert result == output.resolve()
-    video_duration, audio_duration = render.probe_stream_durations(output)
-    assert abs(audio_duration - video_duration) <= 0.08
-    fps = plan.media.fps_num / plan.media.fps_den
-    assert abs(video_duration - plan.edited_duration_sec) <= max(
-        2.0 / fps, 0.08
-    )
-    assert (work / "audio_raw.wav").is_file()
-    assert (work / "audio_final.wav").is_file()

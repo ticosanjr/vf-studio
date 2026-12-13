@@ -5,11 +5,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from vf_core.ffmpeg import MediaProbe
 
 from vf_cut import media, models
 
 
-def test_probe_media_extracts_recut_metadata(
+def test_probe_media_extracts_stream_metadata(
     make_mp4, tmp_path: Path
 ) -> None:
     video = make_mp4(name="metadata.mp4", seconds=2.0)
@@ -64,6 +65,26 @@ def test_probe_media_preserves_nonstandard_stream_indexes(
     monkeypatch.setattr(media, "find_ffprobe", lambda: "ffprobe")
     monkeypatch.setattr(
         media,
+        "_core_probe_media",
+        lambda source: MediaProbe(
+            path=str(source),
+            duration_sec=10.0,
+            width=640,
+            height=360,
+            fps_num=30,
+            fps_den=1,
+            total_frames=300,
+            has_video=True,
+            has_audio=True,
+            sample_rate=48000,
+            channels=2,
+            bit_rate=100000,
+            video_stream_index=1,
+            audio_stream_index=2,
+        ),
+    )
+    monkeypatch.setattr(
+        media,
         "_run",
         lambda *args, **kwargs: SimpleNamespace(
             stdout=json.dumps(payload)
@@ -109,6 +130,26 @@ def test_probe_media_uses_fallbacks_for_legacy_ffprobe(
         "format": {"duration": "10.0"},
     }
     monkeypatch.setattr(media, "find_ffprobe", lambda: "ffprobe")
+    monkeypatch.setattr(
+        media,
+        "_core_probe_media",
+        lambda source: MediaProbe(
+            path=str(source),
+            duration_sec=10.0,
+            width=640,
+            height=360,
+            fps_num=30,
+            fps_den=1,
+            total_frames=300,
+            has_video=True,
+            has_audio=True,
+            sample_rate=48000,
+            channels=2,
+            bit_rate=800,
+            video_stream_index=0,
+            audio_stream_index=1,
+        ),
+    )
     monkeypatch.setattr(
         media,
         "_run",

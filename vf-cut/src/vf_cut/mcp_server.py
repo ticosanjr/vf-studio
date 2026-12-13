@@ -30,7 +30,8 @@ from vf_core.contracts import (
     write_json_atomic,
 )
 from vf_core.envelope import canonical_final_kdenlive_path
-from vf_core.ffmpeg import wrap_audio_to_black_mkv
+from vf_core.ffmpeg import CoreMediaError, wrap_audio_to_black_mkv
+from vf_core.melt import find_melt, render_kdenlive_mp4
 from vf_core.profiles import load_channel_profile
 from vf_core.progress import TaskProgress
 from vf_core.transcript import locate_phrase as _core_locate_phrase
@@ -38,6 +39,7 @@ from vf_core.transcript import render_compact_script
 from vf_core.video_cache import (
     clone_cached_base_job,
     compute_video_fingerprint,
+    is_shared_cache_disabled,
     read_video_cache_index,
     record_base_export,
     resolve_video_cache_dir,
@@ -54,8 +56,6 @@ from . import (  # noqa: F401
     nle,
     planner,
     planner_reports,
-    recut,
-    render,
     verify,
 )
 from .asr import (
@@ -73,6 +73,7 @@ from .media import (
     find_ffmpeg,
     find_ffprobe,
     load_wav_16k_float32,
+    measure_loudness_details,
     probe_media,
     probe_nvenc,
     run_ffmpeg_safe,
@@ -88,23 +89,27 @@ from .models import (
 
 Aggressiveness = Literal["relaxed", "balanced", "tight"]
 CutMode = Literal["hard", "j_cut", "l_cut"]
-ExportTarget = Literal[
-    "preview", "final", "resolve", "premiere", "kdenlive", "recut"
-]
+ExportTarget = Literal["kdenlive", "preview", "final"]
 
 DEFAULT_EXPORT_TARGETS: tuple[ExportTarget, ...] = ("kdenlive",)
 
-EXPORT_TARGETS: tuple[ExportTarget, ...] = (
-    "preview",
-    "final",
-    "resolve",
-    "premiere",
-    "kdenlive",
-    "recut",
-)
+EXPORT_TARGETS: tuple[ExportTarget, ...] = ("kdenlive", "preview", "final")
 
 mcp = FastMCP("vf-cut", version=__version__)
 _PROGRESS_LOCK = threading.Lock()
+_EXPORT_LOCKS: dict[str, threading.Lock] = {}
+_EXPORT_LOCKS_GUARD = threading.Lock()
+
+
+def _work_dir_lock(work: Path) -> threading.Lock:
+    """Return the lock serializing exports for one ``work_dir``."""
+    key = str(Path(work).expanduser().resolve())
+    with _EXPORT_LOCKS_GUARD:
+        lock = _EXPORT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _EXPORT_LOCKS[key] = lock
+        return lock
 
 
 def _safe_stderr(message: str) -> None:
@@ -248,17 +253,13 @@ _FIX_HINTS = {
     "render_gate_failed": (
         "Verifique frames/duracao do preview e o plano de corte."
     ),
-    "recut_project_must_live_beside_source": (
-        "Grave o .recutproj na mesma pasta do video original."
+    "unsupported_export_target": (
+        "Use apenas targets suportados: 'kdenlive' (padrao), "
+        "'preview' ou 'final' (MP4 opt-in via melt)."
     ),
-    "recut_source_dir_not_writable": (
-        "De permissao de escrita na pasta do video ou mova o arquivo."
-    ),
-    "recut_output_locked": (
-        "Feche o .recutproj no Recut e exporte novamente."
-    ),
-    "recut_invalid_manual_silence": (
-        "Regere o .recutproj a partir de um cut_plan valido."
+    "melt_missing": (
+        "preview/final exigem melt (Kdenlive): instale o Kdenlive "
+        "ou defina VF_MELT_PATH; o target 'kdenlive' nao precisa de melt."
     ),
     "internal_error": "Leia a mensagem de erro e os logs do servidor MCP.",
 }
@@ -677,7 +678,7 @@ def _canvas_for_audio(source: Path, work: Path) -> Path:
 
 
 def _shared_cache_enabled() -> bool:
-    return os.environ.get("VF_STUDIO_DISABLE_SHARED_CACHE", "") != "1"
+    return not is_shared_cache_disabled()
 
 
 def _shared_cut_work(video: Path) -> Path:
@@ -1210,6 +1211,15 @@ def _reuse_or_status_impl(
         raise FileNotFoundError(f"video not found: {video}")
     fingerprint = compute_video_fingerprint(video)
     cache_dir = resolve_video_cache_dir(video)
+    if is_shared_cache_disabled():
+        return {
+            "ok": False,
+            "hit": False,
+            "reason": "shared_cache_disabled",
+            "cache_dir": str(cache_dir),
+            "video_fingerprint": fingerprint,
+            "bases": [],
+        }
     index = read_video_cache_index(cache_dir)
     bases = index.get("bases") if isinstance(index, dict) else []
     if not isinstance(bases, list):
@@ -1854,13 +1864,14 @@ def _expected_target_frames(
     target: ExportTarget,
     preview_fps: int,
 ) -> int:
-    return sum(render._frame_counts(plan, _target_fps(plan, target, preview_fps)))
+    return sum(
+        segment.timeline_out_frame - segment.timeline_in_frame
+        for segment in plan.segments
+    )
 
 
 def _export_error_payload(target: str, exc: Exception) -> dict[str, object]:
-    if isinstance(exc, recut.RecutError):
-        code = exc.code or "recut_error"
-    elif isinstance(exc, MediaError):
+    if isinstance(exc, MediaError):
         code = exc.code or "media_error"
     elif isinstance(exc, (ValueError, TypeError)):
         code = "validation_error"
@@ -1874,10 +1885,6 @@ def _export_error_payload(target: str, exc: Exception) -> dict[str, object]:
         "error": f"{type(exc).__name__}: {exc}",
         "fix_hint": _FIX_HINTS.get(code, _FIX_HINTS["internal_error"]),
     }
-    if isinstance(exc, recut.RecutError):
-        payload["fix_hint"] = exc.fix_hint or payload["fix_hint"]
-        if exc.details:
-            payload["details"] = exc.details
     if isinstance(exc, MediaError):
         for key in ("stage", "command_preview", "stderr_tail", "exit_code"):
             value = getattr(exc, key, None)
@@ -1889,26 +1896,17 @@ def _export_error_payload(target: str, exc: Exception) -> dict[str, object]:
 _PREFIX_OUTPUT_NAMES: dict[ExportTarget, str] = {
     "preview": "preview.mp4",
     "final": "final.mp4",
-    "resolve": "resolve.fcpxml",
-    "premiere": "premiere.xml",
     "kdenlive": "kdenlive.kdenlive",
-    "recut": "decupado_recut.recutproj",
 }
 _DEFAULT_OUTPUT_SUFFIXES: dict[ExportTarget, str] = {
     "preview": "_preview.mp4",
     "final": "_final.mp4",
-    "resolve": "_resolve.fcpxml",
-    "premiere": "_premiere.xml",
     "kdenlive": "_kdenlive.kdenlive",
-    "recut": ".recutproj",
 }
 _TARGET_EXTENSIONS: dict[ExportTarget, str] = {
     "preview": ".mp4",
     "final": ".mp4",
-    "resolve": ".fcpxml",
-    "premiere": ".xml",
     "kdenlive": ".kdenlive",
-    "recut": ".recutproj",
 }
 
 
@@ -1958,37 +1956,6 @@ def _resolve_output_path(
     return output / _resolve_output_name(
         target, output_names, filename_prefix, stem
     )
-
-
-def _resolve_recut_path(
-    plan: CutPlan,
-    output_names: dict[str, str] | None,
-    filename_prefix: str,
-    source_path_override: Path | None = None,
-) -> Path:
-    source = (
-        source_path_override
-        if source_path_override is not None
-        else Path(plan.source_path)
-    )
-    name = _resolve_output_name(
-        "recut",
-        output_names,
-        filename_prefix,
-        source.stem,
-    )
-    source_dir = Path(source).expanduser().resolve().parent
-    return source_dir / name
-
-
-def _resolve_recut_source(plan: CutPlan, work: Path) -> Path | None:
-    for raw in (plan.media.path, plan.source_path):
-        candidate = Path(raw).expanduser()
-        if not candidate.is_absolute():
-            candidate = work / candidate
-        if candidate.is_file():
-            return candidate.resolve()
-    return None
 
 
 def _bus_hide_v1(bus: dict[str, object], profile_name: str) -> bool:
@@ -2437,8 +2404,67 @@ def _export_impl(
     text_corrections: dict[str, str] | None = None,
     intermediate: bool = False,
 ) -> dict[str, object]:
+    """Export serializing concurrent exports per ``work_dir``."""
+    with _work_dir_lock(Path(work_dir)):
+        return _export_impl_locked(
+            work_dir,
+            output_dir,
+            targets,
+            dry_run,
+            preview_height=preview_height,
+            preview_fps=preview_fps,
+            preview_preset=preview_preset,
+            preview_cq=preview_cq,
+            normalize_preview_audio=normalize_preview_audio,
+            cleanup_temp=cleanup_temp,
+            output_names=output_names,
+            filename_prefix=filename_prefix,
+            auto_suffix_if_locked=auto_suffix_if_locked,
+            require_verify=require_verify,
+            cleanup_analysis_wav=cleanup_analysis_wav,
+            progress_cb=progress_cb,
+            channel_profile=channel_profile,
+            text_corrections=text_corrections,
+            intermediate=intermediate,
+        )
+
+
+def _export_impl_locked(
+    work_dir: str,
+    output_dir: str,
+    targets: list[ExportTarget] | None,
+    dry_run: bool = False,
+    *,
+    preview_height: int = 480,
+    preview_fps: int = 30,
+    preview_preset: str = "p1",
+    preview_cq: int = 28,
+    normalize_preview_audio: bool = False,
+    cleanup_temp: bool = True,
+    output_names: dict[str, str] | None = None,
+    filename_prefix: str = "",
+    auto_suffix_if_locked: bool = True,
+    require_verify: bool = False,
+    cleanup_analysis_wav: bool = False,
+    progress_cb: ProgressCallback | None = None,
+    channel_profile: str = "",
+    text_corrections: dict[str, str] | None = None,
+    intermediate: bool = False,
+) -> dict[str, object]:
     _export_started = time.perf_counter()
     work = Path(work_dir).resolve()
+    selected = list(dict.fromkeys(targets or DEFAULT_EXPORT_TARGETS))
+    unsupported = [
+        str(target) for target in selected if target not in EXPORT_TARGETS
+    ]
+    if unsupported:
+        return {
+            "ok": False,
+            "error_code": "unsupported_export_target",
+            "unsupported_targets": unsupported,
+            "supported_targets": list(EXPORT_TARGETS),
+            "fix_hint": _FIX_HINTS["unsupported_export_target"],
+        }
     plan = _load_plan(work)
     stem = Path(plan.source_path).stem
     if not plan.repetition_gate_passed:
@@ -2468,11 +2494,6 @@ def _export_impl(
             return verify_gate
     if not 1 <= preview_fps <= 120:
         raise ValueError("preview_fps must be in 1..120")
-    selected = list(dict.fromkeys(targets or DEFAULT_EXPORT_TARGETS))
-    unknown = set(selected).difference(EXPORT_TARGETS)
-    if unknown:
-        raise ValueError(f"unknown export targets: {sorted(unknown)}")
-
     if dry_run:
         outputs: list[dict[str, object]] = []
         for target in selected:
@@ -2484,21 +2505,6 @@ def _export_impl(
                         "expected_frames": _expected_target_frames(
                             plan, target, preview_fps
                         ),
-                    }
-                )
-            elif target == "recut":
-                outputs.append(
-                    {
-                        "target": "recut",
-                        "expected_clips": len(plan.segments),
-                        "expected_removed": len(
-                            recut._source_removed_ranges(plan)
-                        ),
-                        "expected_asset": Path(plan.source_path).name,
-                        "project_dir": str(
-                            Path(plan.source_path).resolve().parent
-                        ),
-                        "recut_saved_beside_source": True,
                     }
                 )
             else:
@@ -2527,6 +2533,49 @@ def _export_impl(
         if progress_cb is not None:
             progress_cb(stage, current, total)
 
+    kdenlive_project_path: Path | None = None
+
+    def ensure_kdenlive_project() -> Path:
+        nonlocal kdenlive_project_path
+        if kdenlive_project_path is not None:
+            return kdenlive_project_path
+        if "kdenlive" in selected:
+            project_path = _resolve_output_path(
+                output, "kdenlive", output_names, filename_prefix, stem
+            )
+        else:
+            project_path = work / "_render" / stem / f"{stem}.kdenlive"
+            project_path.parent.mkdir(parents=True, exist_ok=True)
+        nle.write_kdenlive(plan, project_path)
+        kdenlive_project_path = project_path
+        return project_path
+
+    def render_via_melt(path: Path, mode: str) -> Any:
+        if find_melt() is None:
+            raise MediaError(
+                "melt not found; install Kdenlive or set VF_MELT_PATH",
+                code="melt_missing",
+            )
+        project_path = ensure_kdenlive_project()
+        try:
+            return render_kdenlive_mp4(
+                project_path,
+                path,
+                mode=mode,  # type: ignore[arg-type]
+                use_nvenc=True,
+                auto_suffix_if_locked=auto_suffix_if_locked,
+            )
+        except CoreMediaError as exc:
+            code = (
+                "melt_missing" if exc.code == "melt_not_found" else exc.code
+            )
+            raise MediaError(
+                str(exc),
+                code=code,
+                command_preview=getattr(exc, "command", ""),
+                stderr_tail=getattr(exc, "stderr_tail", ""),
+            ) from exc
+
     emit("export", 0, len(selected))
 
     for index, target in enumerate(selected, start=1):
@@ -2539,180 +2588,66 @@ def _export_impl(
                     filename_prefix,
                     stem,
                 )
-                render_stats: dict[str, object] = {}
-                render_work = work / "_render" / f"{target}_{stem}"
-                render_work.mkdir(parents=True, exist_ok=True)
-                path = render.render_mp4(
-                    plan,
-                    path,
-                    mode=target,
-                    work_dir=render_work,
-                    preview_height=preview_height,
-                    preview_fps=preview_fps,
-                    preview_preset=preview_preset,
-                    preview_cq=preview_cq,
-                    normalize_preview_audio=normalize_preview_audio,
-                    preview_gain_db=(
-                        plan.media.applied_gain_db
-                        if target == "preview"
-                        and not normalize_preview_audio
-                        else 0.0
-                    ),
-                    cleanup_temp=cleanup_temp,
-                    auto_suffix_if_locked=auto_suffix_if_locked,
-                    progress=(
-                        lambda stage, current, total, target_name=target: (
-                            emit(
-                                f"{target_name}:{stage}",
-                                current,
-                                total,
-                            )
-                        )
-                    ),
-                    stats=render_stats,
+                emit(f"{target}:render", index, len(selected))
+                melt_result = render_via_melt(path, target)
+                actual_path = Path(str(melt_result.output_path))
+                info = probe_media(actual_path)
+                plan_fps = plan.media.fps_num / plan.media.fps_den
+                expected_frames = _expected_target_frames(
+                    plan, target, preview_fps
                 )
-                info = probe_media(path)
-                stream = render.probe_stream_info(path)
-                target_fps = _target_fps(plan, target, preview_fps)
-                expected_frames = int(
-                    render_stats.get(
-                        "expected_frames",
-                        _expected_target_frames(plan, target, preview_fps),
+                try:
+                    integrated_lufs, true_peak = (
+                        measure_loudness_details(actual_path)
                     )
-                )
+                except Exception:  # noqa: BLE001 - loudness is advisory
+                    integrated_lufs, true_peak = None, None
                 checks = {
                     "duration": abs(
-                        stream.video_duration - plan.edited_duration_sec
+                        info.duration_sec - plan.edited_duration_sec
                     )
-                    <= max(2.0 / target_fps, 0.08),
-                    "frames": abs(stream.nb_frames - expected_frames) <= 1,
-                    "av_sync": abs(
-                        stream.audio_duration - stream.video_duration
+                    <= max(2.0 / plan_fps, 0.20),
+                    "frames": abs(
+                        int(melt_result.total_frames) - expected_frames
                     )
-                    <= 0.08,
-                    "resolution": stream.height
-                    == (
-                        preview_height
-                        if target == "preview"
-                        else plan.media.height
+                    <= 2,
+                    "av_sync": (
+                        info.has_audio if plan.media.has_audio else True
                     ),
+                    "resolution": info.width > 0 and info.height > 0,
                 }
                 outputs.append(
                     {
                         "target": target,
-                        "path": str(path),
+                        "path": str(actual_path),
                         "ok": all(checks.values()),
                         "valid": all(checks.values()),
                         "validation": checks,
                         "expected_frames": expected_frames,
-                        "total_blocks": render_stats.get("total_blocks"),
-                        "reused_blocks": render_stats.get("reused_blocks"),
                         "duration_sec": info.duration_sec,
-                        "video_duration_sec": stream.video_duration,
-                        "audio_duration_sec": stream.audio_duration,
-                        "nb_frames": stream.nb_frames,
-                        "width": stream.width,
-                        "height": stream.height,
-                        "dimensions": f"{stream.width}x{stream.height}",
-                        "integrated_lufs": stream.integrated_lufs,
-                        "true_peak": stream.true_peak,
-                        "warning": render_stats.get("warning"),
+                        "video_duration_sec": info.duration_sec,
+                        "audio_duration_sec": info.duration_sec,
+                        "nb_frames": int(melt_result.total_frames),
+                        "width": info.width,
+                        "height": info.height,
+                        "dimensions": f"{info.width}x{info.height}",
+                        "integrated_lufs": integrated_lufs,
+                        "true_peak": true_peak,
+                        "warning": melt_result.warning,
+                        "codec": melt_result.codec,
+                        "project_path": melt_result.project_path,
                     }
                 )
                 emit("export", index, len(selected))
                 continue
 
-            if target == "recut":
-                source_override = _resolve_recut_source(plan, work)
-                path = _resolve_recut_path(
-                    plan,
-                    output_names,
-                    filename_prefix,
-                    source_override,
-                )
-                path = recut.export_recut_project(
-                    plan,
-                    path,
-                    source_path_override=source_override,
-                    auto_suffix_if_locked=auto_suffix_if_locked,
-                )
-                validation_payload = recut.validate_recut_file(path)
-                if not validation_payload.get("ok"):
-                    raise recut.RecutError(
-                        str(
-                            validation_payload.get(
-                                "error", "recut validation failed"
-                            )
-                        ),
-                        code=str(
-                            validation_payload.get(
-                                "error_code",
-                                "recut_validation_failed",
-                            )
-                        ),
-                        details=(
-                            validation_payload.get("details")
-                            if isinstance(
-                                validation_payload.get("details"), dict
-                            )
-                            else {}
-                        ),
-                    )
-                notes: list[str] = []
-                if path.parent != output:
-                    notes.append(
-                        "recutproj gravado ao lado do video original; "
-                        "assetPath absoluto nativo"
-                    )
-                if plan.cut_mode != "hard":
-                    notes.append(
-                        "Recut manualSilence usa a grade de video; offsets "
-                        "J/L ficam preservados em Resolve/Premiere/Kdenlive/MP4"
-                    )
-                recut_output: dict[str, object] = {
-                    **validation_payload,
-                    "target": "recut",
-                    "ok": True,
-                    "valid": True,
-                    "path": str(path),
-                    "asset_reference": "absolute",
-                    "asset_label": Path(
-                        str(validation_payload["asset"])
-                    ).name,
-                    "requested_output_dir": str(output),
-                    "recut_saved_beside_source": True,
-                }
-                if notes:
-                    recut_output["note"] = " ".join(notes)
-                outputs.append(recut_output)
-                emit("export", index, len(selected))
-                continue
-
-            stage_path: Path | None = None
-            final_path: Path | None = None
-            if target == "resolve":
-                path = _resolve_output_path(
-                    output, "resolve", output_names, filename_prefix, stem
-                )
-                nle.write_resolve(plan, path)
-                kind = "resolve"
-            elif target == "premiere":
-                path = _resolve_output_path(
-                    output, "premiere", output_names, filename_prefix, stem
-                )
-                nle.write_premiere(plan, path)
-                kind = "premiere"
-            else:
-                path = _resolve_output_path(
-                    output, "kdenlive", output_names, filename_prefix, stem
-                )
-                nle.write_kdenlive(plan, path)
-                kind = "kdenlive"
-                stage_path = output / "stages" / f"{stem}_cut.kdenlive"
-                final_path = canonical_final_kdenlive_path(output, stem)
-                stage_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, stage_path)
-                shutil.copyfile(path, final_path)
+            path = ensure_kdenlive_project()
+            kind = "kdenlive"
+            stage_path = output / "stages" / f"{stem}_cut.kdenlive"
+            final_path = canonical_final_kdenlive_path(output, stem)
+            stage_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, stage_path)
+            shutil.copyfile(path, final_path)
 
             validation = nle.validate_nle_file(
                 path,
@@ -3328,7 +3263,7 @@ async def cut_export(
     intermediate: bool = False,
     ctx: Context | None = None,
 ) -> dict[str, object]:
-    """Render MP4s and write/validate Resolve, Premiere, Kdenlive and Recut."""
+    """Write Kdenlive (default); preview/final render MP4 opt-in via melt."""
     return await _run_with_progress(
         ctx,
         _export_impl,

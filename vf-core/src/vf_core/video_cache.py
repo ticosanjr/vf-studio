@@ -13,32 +13,41 @@ import json
 import os
 import re
 import shutil
+import time
 from pathlib import Path
 from typing import Any
 
 from .contracts import JobState, write_json_atomic
 
-_FINGERPRINT_CHUNK = 65536
+_FINGERPRINT_CHUNK = 1_048_576
+
+_SHARED_CACHE_DISABLED_VALUES = {"1", "true", "yes", "on"}
+
+_PRUNE_MARKER_DIRS = ("cut_work", "base_export", "audio_cache")
+
+
+def is_shared_cache_disabled() -> bool:
+    """True when ``VF_STUDIO_DISABLE_SHARED_CACHE`` opts out of ``_vf_cache/``."""
+    value = os.environ.get(
+        "VF_STUDIO_DISABLE_SHARED_CACHE", ""
+    ).strip().casefold()
+    return value in _SHARED_CACHE_DISABLED_VALUES
 
 
 def compute_video_fingerprint(video_path: Path) -> str:
-    """SHA-256 of size + mtime_ns + first/last 64 KiB of ``video_path``."""
+    """SHA-256 streaming of the whole ``video_path`` file (1 MiB blocks).
+
+    Independent of ``mtime_ns``, path or file name: the same bytes
+    copied elsewhere hash identically, and flipping a single byte
+    anywhere in the file changes the fingerprint.
+    """
     path = Path(video_path).expanduser()
     if not path.is_file():
         raise FileNotFoundError(f"video_not_found: {path}")
-    stat = path.stat()
     digest = hashlib.sha256()
-    digest.update(str(stat.st_size).encode("utf-8"))
-    digest.update(b"|")
-    digest.update(str(stat.st_mtime_ns).encode("utf-8"))
-    digest.update(b"|")
-    if stat.st_size <= 2 * _FINGERPRINT_CHUNK:
-        digest.update(path.read_bytes())
-    else:
-        with path.open("rb") as handle:
-            digest.update(handle.read(_FINGERPRINT_CHUNK))
-            handle.seek(stat.st_size - _FINGERPRINT_CHUNK)
-            digest.update(handle.read(_FINGERPRINT_CHUNK))
+    with path.open("rb") as handle:
+        while chunk := handle.read(_FINGERPRINT_CHUNK):
+            digest.update(chunk)
     return digest.hexdigest()
 
 
@@ -76,13 +85,111 @@ def read_video_cache_index(cache_dir: Path) -> dict[str, Any]:
 def update_video_cache_index(
     cache_dir: Path, updates: dict[str, Any]
 ) -> dict[str, Any]:
-    """Merge ``updates`` into ``cache_index.json`` atomically."""
+    """Merge ``updates`` into ``cache_index.json`` atomically.
+
+    When the shared cache is disabled, nothing is read from or
+    written to ``_vf_cache/``; the proposed updates are echoed back
+    with ``reason="shared_cache_disabled"`` so callers keep working.
+    """
+    if is_shared_cache_disabled():
+        return {**dict(updates), "reason": "shared_cache_disabled"}
     cache = Path(cache_dir)
     cache.mkdir(parents=True, exist_ok=True)
     index = read_video_cache_index(cache)
     index.update(updates)
     write_json_atomic(video_cache_index_path(cache), index)
     return index
+
+
+def _cache_dir_size(path: Path) -> int:
+    total = 0
+    for candidate in path.rglob("*"):
+        if candidate.is_file():
+            try:
+                total += candidate.stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def _is_cache_child(path: Path) -> bool:
+    if (path / "cache_index.json").is_file():
+        return True
+    return any((path / name).is_dir() for name in _PRUNE_MARKER_DIRS)
+
+
+def prune_video_cache(
+    cache_root: Path,
+    *,
+    max_age_days: float = 30.0,
+    max_total_gb: float = 10.0,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Evict stale/oversized per-video cache entries under ``cache_root``.
+
+    Fail-closed: only direct child directories that look like cache
+    entries (``cache_index.json`` or a ``cut_work``/``base_export``/
+    ``audio_cache`` marker) are ever considered; loose files and
+    unrelated folders are left untouched. Entries older than
+    ``max_age_days`` (by directory mtime) go first, then the oldest
+    remaining entries until the total fits ``max_total_gb``.
+    ``dry_run`` computes the same payload without deleting.
+    """
+    root = Path(cache_root).expanduser()
+    empty: dict[str, Any] = {
+        "ok": True,
+        "removed": [],
+        "kept": [],
+        "freed_bytes": 0,
+        "remaining_bytes": 0,
+    }
+    if not root.is_dir():
+        return empty
+    if float(max_age_days) < 0 or float(max_total_gb) < 0:
+        raise ValueError("invalid_prune_limits")
+    now = time.time()
+    max_age_sec = float(max_age_days) * 86400.0
+    max_total_bytes = int(float(max_total_gb) * (1024**3))
+    entries: list[tuple[Path, int, float]] = []
+    for child in sorted(root.iterdir(), key=lambda p: p.name):
+        if not child.is_dir() or not _is_cache_child(child):
+            continue
+        try:
+            mtime = child.stat().st_mtime
+        except OSError:
+            continue
+        entries.append((child, _cache_dir_size(child), mtime))
+    removed: list[str] = []
+    kept: list[str] = []
+    freed_bytes = 0
+    remaining_bytes = 0
+    survivors: list[tuple[Path, int, float]] = []
+    for child, size, mtime in entries:
+        if now - mtime > max_age_sec:
+            removed.append(child.name)
+            freed_bytes += size
+        else:
+            survivors.append((child, size, mtime))
+    survivors.sort(key=lambda item: (item[2], item[0].name))
+    total_survivors = sum(size for _child, size, _mtime in survivors)
+    for child, size, _mtime in survivors:
+        if total_survivors > max_total_bytes:
+            removed.append(child.name)
+            freed_bytes += size
+            total_survivors -= size
+        else:
+            kept.append(child.name)
+            remaining_bytes += size
+    if not dry_run:
+        for name in removed:
+            shutil.rmtree(root / name)
+    return {
+        "ok": True,
+        "removed": removed,
+        "kept": kept,
+        "freed_bytes": int(freed_bytes),
+        "remaining_bytes": int(remaining_bytes),
+    }
 
 
 def record_base_export(
@@ -184,6 +291,14 @@ def clone_cached_base_job(
     video = Path(video_path).expanduser().resolve()
     fingerprint = compute_video_fingerprint(video)
     cache_dir = resolve_video_cache_dir(video)
+    if is_shared_cache_disabled():
+        return {
+            "ok": False,
+            "hit": False,
+            "reason": "shared_cache_disabled",
+            "cache_dir": str(cache_dir),
+            "video_fingerprint": fingerprint,
+        }
     base_export = _find_verified_base(
         cache_dir, fingerprint, aggressiveness, cut_mode
     )

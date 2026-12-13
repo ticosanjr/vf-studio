@@ -69,5 +69,8 @@ layout e janela de cada um, e só então pergunte se quer render opt-in via
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
 apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (apresentador
-centralizado nos Shorts) antes do relatório.
+vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (apresentador
+centralizado nos Shorts) antes do relatório. Para o cache compartilhado,
+`vf-cut reuse-or-status <video>` e `vf-core cache-status <video>` mostram o
+reuso sem rodar Whisper de novo; rode `vf-core cache-prune <dir-do-cache>`
+para expirar entradas antigas/excedentes do `_vf_cache/`.

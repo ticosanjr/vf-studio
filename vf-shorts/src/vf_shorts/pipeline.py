@@ -2054,7 +2054,7 @@ def create_short_project(
     if generate_qa_sheet:
         qa_payload = generate_qa_contact_sheet(
             kdenlive_path,
-            layout_dados.revisao_dir,
+            short_dir,
             timestamps_sec=[
                 0.2 * short_duration,
                 0.5 * short_duration,

@@ -22,6 +22,7 @@ from .mcp_server import (  # noqa: E402
     _health_impl,
     _locate_phrase_impl,
     _plan_impl,
+    _reuse_or_status_impl,
     _transcript_impl,
 )
 
@@ -184,12 +185,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--target",
         action="append",
         choices=[
+            "kdenlive",
             "preview",
             "final",
-            "resolve",
-            "premiere",
-            "kdenlive",
-            "recut",
         ],
         default=None,
     )
@@ -207,6 +205,21 @@ def _build_parser() -> argparse.ArgumentParser:
     export.add_argument("--channel-profile", default="")
     export.add_argument("--text-corrections", default="")
     export.add_argument("--intermediate", action="store_true")
+
+    reuse = subparsers.add_parser("reuse-or-status")
+    reuse.add_argument("video_path")
+    reuse.add_argument("--output-dir", default="")
+    reuse.add_argument("--channel-profile", default="")
+    reuse.add_argument(
+        "--aggressiveness",
+        choices=["relaxed", "balanced", "tight"],
+        default="tight",
+    )
+    reuse.add_argument(
+        "--cut-mode",
+        choices=["hard", "j_cut", "l_cut"],
+        default="hard",
+    )
 
     locate = subparsers.add_parser("locate-phrase")
     locate.add_argument("work_dir")
@@ -248,6 +261,14 @@ def main(argv: list[str] | None = None) -> int:
                 silence_threshold_db=args.silence_threshold_db,
                 sample_only=args.sample_only,
                 channel_profile=args.channel_profile,
+            )
+        elif args.command == "reuse-or-status":
+            payload = _reuse_or_status_impl(
+                args.video_path,
+                args.output_dir,
+                channel_profile=args.channel_profile,
+                aggressiveness=args.aggressiveness,
+                cut_mode=args.cut_mode,
             )
         elif args.command == "locate-phrase":
             payload = _locate_phrase_impl(
@@ -339,11 +360,14 @@ def main(argv: list[str] | None = None) -> int:
                 intermediate=args.intermediate,
             )
     except Exception as exc:
-        error_code = (
-            "file_not_found"
-            if isinstance(exc, FileNotFoundError)
-            else "cli_error"
-        )
+        if isinstance(exc, FileNotFoundError):
+            error_code = (
+                "source_missing"
+                if args.command == "reuse-or-status"
+                else "file_not_found"
+            )
+        else:
+            error_code = "cli_error"
         print(
             _json(
                 {

@@ -5,11 +5,11 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 import wave
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,15 +18,20 @@ from typing import Literal
 from uuid import uuid4
 
 import numpy as np
+from vf_core.audio import _extract_last_json as _core_extract_last_json
+from vf_core.audio import _measure_payload as _core_measure_payload
 from vf_core.audio import measure_loudness as _core_measure_loudness
 from vf_core.audio import (
     normalize_loudness_2pass as _core_normalize_loudness_2pass,
 )
+from vf_core.audio import read_wav_mono_float32 as _core_read_wav_mono_float32
 from vf_core.ffmpeg import CoreMediaError
 from vf_core.ffmpeg import _with_stdin_guards as _core_with_stdin_guards
 from vf_core.ffmpeg import find_ffmpeg as _core_find_ffmpeg
 from vf_core.ffmpeg import find_ffprobe as _core_find_ffprobe
 from vf_core.ffmpeg import kill_process_tree as _core_kill_process_tree
+from vf_core.ffmpeg import probe_media as _core_probe_media
+from vf_core.ffmpeg import run_ffmpeg_safe as _core_run_ffmpeg_safe
 from vf_core.nvenc import NvencProbe as _CoreNvencProbe
 from vf_core.nvenc import nvenc_args as _core_nvenc_args
 from vf_core.nvenc import probe_nvenc as _core_probe_nvenc
@@ -97,13 +102,21 @@ _DLL_DIRECTORY_HANDLES: list[object] = []
 _REGISTERED_DLL_DIRS: set[str] = set()
 
 
-def _translate_core_error(exc: CoreMediaError) -> MediaError:
+def _translate_core_error(
+    exc: CoreMediaError, *, stage: str = ""
+) -> MediaError:
     """Map a ``vf_core`` media error onto the vf-cut public type."""
+    code = getattr(exc, "code", "media_error")
+    if code in {"ffmpeg_failed", "ffmpeg_start_failed"}:
+        code = "media_error"
+    exit_match = re.search(r"\(exit (\d+)\)", str(exc))
     return MediaError(
         str(exc),
-        code=getattr(exc, "code", "media_error"),
+        code=code,
+        stage=stage,
         command_preview=getattr(exc, "command", ""),
         stderr_tail=getattr(exc, "stderr_tail", ""),
+        exit_code=int(exit_match.group(1)) if exit_match else None,
     )
 
 
@@ -143,19 +156,6 @@ def _kill_process_tree(process: subprocess.Popen[str]) -> None:
     _core_kill_process_tree(process)
 
 
-def _communicate_after_kill(
-    process: subprocess.Popen[str],
-) -> tuple[str, str]:
-    try:
-        return process.communicate(timeout=5)
-    except subprocess.TimeoutExpired:
-        try:
-            process.kill()
-            return process.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            return ("", "")
-
-
 def run_ffmpeg_safe(
     argv: list[str],
     *,
@@ -163,102 +163,16 @@ def run_ffmpeg_safe(
     cancel_event: threading.Event | None = None,
     stage: str = "ffmpeg",
 ) -> subprocess.CompletedProcess[str]:
-    """Run FFmpeg/ffprobe without inheriting the MCP stdin or blocking pipes."""
-    if timeout <= 0:
-        raise MediaError(
-            "timeout must be positive",
-            code="validation_error",
-            stage=stage,
-        )
-    command = _with_stdin_guards(argv)
-    preview = _command_preview(command)
-    popen_kwargs: dict[str, object] = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-    }
-    if sys.platform == "win32":
-        popen_kwargs["creationflags"] = (
-            getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        )
-    else:
-        popen_kwargs["start_new_session"] = True
-
+    """Run FFmpeg/ffprobe via ``vf_core`` without inheriting MCP stdin."""
     try:
-        process = subprocess.Popen(command, **popen_kwargs)  # type: ignore[arg-type]
-    except FileNotFoundError as exc:
-        raise MediaError(
-            f"executable not found: {command[0]}",
-            code="executable_not_found",
+        return _core_run_ffmpeg_safe(
+            argv,
+            timeout=timeout,
+            cancel_event=cancel_event,
             stage=stage,
-            command_preview=preview,
-        ) from exc
-    except OSError as exc:
-        raise MediaError(
-            f"could not start {command[0]}: {exc}",
-            code="media_error",
-            stage=stage,
-            command_preview=preview,
-        ) from exc
-
-    deadline = time.monotonic() + timeout
-    try:
-        while True:
-            if cancel_event is not None and cancel_event.is_set():
-                _kill_process_tree(process)
-                stdout, stderr = _communicate_after_kill(process)
-                raise MediaError(
-                    f"{stage} cancelled",
-                    code="render_cancelled",
-                    stage=stage,
-                    command_preview=preview,
-                    stderr_tail=_stderr_tail(stderr),
-                )
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                _kill_process_tree(process)
-                stdout, stderr = _communicate_after_kill(process)
-                raise MediaError(
-                    f"{stage} timed out after {timeout:.0f}s: {preview}",
-                    code="ffmpeg_timeout",
-                    stage=stage,
-                    command_preview=preview,
-                    stderr_tail=_stderr_tail(stderr),
-                )
-            try:
-                stdout, stderr = process.communicate(
-                    timeout=min(0.25, remaining)
-                )
-                break
-            except subprocess.TimeoutExpired:
-                continue
-    finally:
-        if process.poll() is None:
-            _kill_process_tree(process)
-            _communicate_after_kill(process)
-
-    completed = subprocess.CompletedProcess(
-        command,
-        process.returncode,
-        stdout,
-        stderr,
-    )
-    if completed.returncode != 0:
-        tail = _stderr_tail(completed.stderr or "")
-        raise MediaError(
-            f"{stage} failed (exit {completed.returncode}): {preview}"
-            + (f"\n{tail}" if tail else ""),
-            code="media_error",
-            stage=stage,
-            command_preview=preview,
-            stderr_tail=tail,
-            exit_code=completed.returncode,
         )
-    return completed
+    except CoreMediaError as exc:
+        raise _translate_core_error(exc, stage=stage) from exc
 
 
 def _run(
@@ -466,15 +380,16 @@ def load_wav_16k_float32(wav_path: str | Path) -> np.ndarray:
         channels = handle.getnchannels()
         sample_width = handle.getsampwidth()
         rate = handle.getframerate()
-        raw = handle.readframes(handle.getnframes())
     if channels != 1 or sample_width != 2 or rate != 16000:
         raise MediaError(
             "analysis wav must be mono 16-bit PCM at 16000 Hz "
             f"(got channels={channels}, width={sample_width}, rate={rate})"
         )
-    raw = raw[: len(raw) - (len(raw) % 2)]
-    samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
-    return np.ascontiguousarray(samples)
+    try:
+        samples, _rate = _core_read_wav_mono_float32(source)
+    except (CoreMediaError, ValueError, OSError) as exc:
+        raise MediaError(str(exc)) from exc
+    return np.ascontiguousarray(samples.astype(np.float32))
 
 
 def register_windows_cuda_dlls() -> list[str]:
@@ -505,20 +420,6 @@ def register_windows_cuda_dlls() -> list[str]:
     return directories
 
 
-def _parse_rate(value: object) -> tuple[int, int]:
-    if not value:
-        return (0, 0)
-    numerator, separator, denominator = str(value).partition("/")
-    try:
-        num = int(numerator)
-        den = int(denominator) if separator else 1
-    except ValueError:
-        return (0, 0)
-    if num <= 0 or den <= 0:
-        return (0, 0)
-    return (num, den)
-
-
 def _as_float(value: object, default: float = 0.0) -> float:
     try:
         return float(value)  # type: ignore[arg-type]
@@ -531,24 +432,6 @@ def _as_int(value: object, default: int = 0) -> int:
         return int(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return default
-
-
-def _video_bit_rate(
-    video: dict[str, object],
-    format_info: dict[str, object],
-    source: Path,
-    duration: float,
-) -> int:
-    for value in (video.get("bit_rate"), format_info.get("bit_rate")):
-        parsed = _as_int(value)
-        if parsed > 0:
-            return parsed
-    if duration > 0:
-        try:
-            return int(source.stat().st_size * 8 / duration)
-        except OSError:
-            return 0
-    return 0
 
 
 def _audio_duration_samples(
@@ -658,11 +541,16 @@ def probe_gap_visual_motion(
     return round(score, 3), kind
 
 
-def probe_media(path: str | Path) -> MediaInfo:
-    source = Path(path).resolve()
-    if not source.is_file():
-        raise MediaError(f"media file not found: {source}")
+def _probe_stream_extras(
+    source: Path,
+    core_probe: object,
+) -> tuple[dict[str, object], dict[str, object] | None]:
+    """Re-read ffprobe streams for fields ``MediaProbe`` does not carry.
 
+    Preserves ``video_start_time_sec``/``audio_start_time_sec`` and the
+    audio duration/nb_frames metadata that ``MediaInfo`` requires,
+    while the main probe itself is delegated to ``vf_core``.
+    """
     ffprobe = find_ffprobe()
     completed = _run(
         [
@@ -674,75 +562,78 @@ def probe_media(path: str | Path) -> MediaInfo:
             "-show_streams",
             "-show_format",
             str(source),
-        ]
+        ],
+        timeout=60,
+        stage="ffprobe",
     )
     payload = json.loads(completed.stdout)
-    streams = payload.get("streams", [])
-    format_info = payload.get("format", {})
-    if not isinstance(format_info, dict):
-        format_info = {}
+    streams = payload.get("streams", []) if isinstance(payload, dict) else []
+    if not isinstance(streams, list):
+        streams = []
 
-    video = next(
-        (
-            stream
+    def _pick(kind: str, index: int) -> dict[str, object] | None:
+        by_index = {
+            _as_int(stream.get("index"), -1): stream
             for stream in streams
-            if stream.get("codec_type") == "video"
-            and not stream.get("disposition", {}).get("attached_pic", 0)
-        ),
-        None,
+            if isinstance(stream, dict) and stream.get("codec_type") == kind
+        }
+        if index in by_index:
+            return by_index[index]
+        for stream in streams:
+            if not isinstance(stream, dict) or stream.get("codec_type") != kind:
+                continue
+            if kind == "video" and stream.get("disposition", {}).get(
+                "attached_pic", 0
+            ):
+                continue
+            return stream
+        return None
+
+    video = _pick(
+        "video", int(getattr(core_probe, "video_stream_index", -1))
     )
-    if video is None:
+    audio = _pick(
+        "audio", int(getattr(core_probe, "audio_stream_index", -1))
+    )
+    return (video or {}), audio
+
+
+def probe_media(path: str | Path) -> MediaInfo:
+    source = Path(path).resolve()
+    if not source.is_file():
+        raise MediaError(f"media file not found: {source}")
+    try:
+        core_probe = _core_probe_media(source)
+    except CoreMediaError as exc:
+        raise _translate_core_error(exc) from exc
+    if not core_probe.has_video or core_probe.width <= 0 or core_probe.height <= 0:
         raise MediaError(f"no video stream found in {source}")
-
-    audio = next(
-        (stream for stream in streams if stream.get("codec_type") == "audio"),
-        None,
-    )
-
-    duration = _as_float(payload.get("format", {}).get("duration"))
-    if duration <= 0:
-        duration = _as_float(video.get("duration"))
-    if duration <= 0:
-        raise MediaError(f"could not determine duration of {source}")
-
-    fps_num, fps_den = _parse_rate(video.get("r_frame_rate"))
-    if fps_num <= 0:
-        fps_num, fps_den = _parse_rate(video.get("avg_frame_rate"))
-    if fps_num <= 0:
-        raise MediaError(f"could not determine frame rate of {source}")
-
-    total_frames = _as_int(video.get("nb_frames"))
-    if total_frames <= 0:
-        total_frames = int(round(duration * fps_num / fps_den))
-
-    width = _as_int(video.get("width"))
-    height = _as_int(video.get("height"))
-    if width <= 0 or height <= 0:
-        raise MediaError(f"invalid video dimensions in {source}")
-
-    sample_rate = _as_int(audio.get("sample_rate"), 0) if audio is not None else 48000
-    if sample_rate <= 0:
-        sample_rate = 48000
-    channels = _as_int(audio.get("channels"), 0) if audio is not None else 0
+    video, audio = _probe_stream_extras(source, core_probe)
+    sample_rate = core_probe.sample_rate or 48000
     audio_samples = _audio_duration_samples(audio, sample_rate)
-
     return MediaInfo(
-        path=str(source),
-        duration_sec=duration,
-        width=width,
-        height=height,
-        fps_num=fps_num,
-        fps_den=fps_den,
+        path=core_probe.path,
+        duration_sec=core_probe.duration_sec,
+        width=core_probe.width,
+        height=core_probe.height,
+        fps_num=core_probe.fps_num,
+        fps_den=core_probe.fps_den,
         sample_rate=sample_rate,
-        channels=channels,
-        total_frames=total_frames,
-        has_audio=audio is not None,
-        bit_rate=_video_bit_rate(video, format_info, source, duration),
+        channels=core_probe.channels,
+        total_frames=core_probe.total_frames,
+        has_audio=core_probe.has_audio,
+        bit_rate=core_probe.bit_rate,
         audio_duration_samples=audio_samples,
         audio_nb_frames=_audio_nb_frames(audio, audio_samples),
-        video_stream_index=_as_int(video.get("index"), 0),
+        video_stream_index=(
+            core_probe.video_stream_index
+            if core_probe.video_stream_index >= 0
+            else 0
+        ),
         audio_stream_index=(
-            _as_int(audio.get("index"), 1) if audio is not None else 1
+            core_probe.audio_stream_index
+            if core_probe.audio_stream_index >= 0
+            else 1
         ),
         video_start_time_sec=_as_float(video.get("start_time"), 0.0),
         audio_start_time_sec=(
@@ -909,17 +800,10 @@ def nvenc_args(
 
 
 def _extract_last_json(text: str) -> dict[str, object]:
-    start = text.rfind("{")
-    end = text.rfind("}")
-    if start < 0 or end <= start:
-        raise MediaError("could not find loudnorm JSON in ffmpeg output")
     try:
-        payload = json.loads(text[start : end + 1])
-    except json.JSONDecodeError as exc:
-        raise MediaError("invalid loudnorm JSON in ffmpeg output") from exc
-    if not isinstance(payload, dict):
-        raise MediaError("invalid loudnorm JSON in ffmpeg output")
-    return payload
+        return _core_extract_last_json(text)
+    except CoreMediaError as exc:
+        raise _translate_core_error(exc) from exc
 
 
 def _measure_loudness_payload(
@@ -929,25 +813,15 @@ def _measure_loudness_payload(
     true_peak: float,
     lra: float,
 ) -> dict[str, object]:
-    ffmpeg = find_ffmpeg()
-    completed = _run(
-        [
-            ffmpeg,
-            "-hide_banner",
-            "-nostats",
-            "-i",
-            str(path),
-            "-af",
-            (
-                f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra}"
-                ":print_format=json"
-            ),
-            "-f",
-            "null",
-            "-",
-        ]
-    )
-    return _extract_last_json(completed.stderr)
+    try:
+        return _core_measure_payload(
+            Path(path),
+            target_lufs=target_lufs,
+            true_peak=true_peak,
+            lra=lra,
+        )
+    except CoreMediaError as exc:
+        raise _translate_core_error(exc) from exc
 
 
 def measure_loudness_details(

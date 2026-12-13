@@ -7,12 +7,12 @@ sem exportadores para outros editores):
 
 | Componente | Versão | Papel |
 | --- | --- | --- |
-| [`vf-core`](vf-core/README.md) | 1.14.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
-| [`vf-cut`](vf-cut/README.md) | 4.5.0 | Motor standalone de decupagem com MCP, planner e export Kdenlive-first |
+| [`vf-core`](vf-core/README.md) | 1.15.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
+| [`vf-cut`](vf-cut/README.md) | 5.0.0 | Motor standalone de decupagem com MCP, planner e export Kdenlive-first |
 | [`vf-captions`](vf-captions/README.md) | 1.15.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
 | [`vf-broll`](vf-broll/README.md) | 1.15.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
-| [`vf-audio`](vf-audio/README.md) | 1.15.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
-| [`vf-shorts`](vf-shorts/README.md) | 1.12.0 | Shorts 9:16 com face tracking, full-face, split-screen e screen_speaker_split |
+| [`vf-audio`](vf-audio/README.md) | 1.16.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
+| [`vf-shorts`](vf-shorts/README.md) | 1.13.0 | Shorts 9:16 com face tracking, full-face, split-screen e screen_speaker_split |
 | [`vf-motion`](vf-motion/README.md) | 1.13.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
 
 ## Origem
@@ -51,6 +51,34 @@ vf-studio/
 ├── releases/                       # uma pasta por versão, no máximo 3
 ```
 
+## Novidades v3.1.0
+
+Faxina profunda sobre a v3.0.0, fechando os defeitos
+remanescentes dos projetos reais:
+
+- **Fingerprint SHA-256 completo**: o cache `_vf_cache/` é
+  chaveado pelo SHA-256 streaming do arquivo inteiro (1 MiB por
+  bloco) — cópias com outro `mtime`/nome reusam a mesma base e
+  1 byte alterado invalida. `vf-core cache-prune <cache>` expira
+  entradas antigas/excedentes (fail-closed), e
+  `VF_STUDIO_DISABLE_SHARED_CACHE=1` desliga o cache
+  compartilhado em analyze/export/reuse.
+- **Escrita nativa em `_dados/`**: validator, QA sheet, review
+  e timeline occupancy resolvem caminhos contra a raiz do
+  projeto e gravam relatórios direto em `_dados/relatorios/`
+  (sem links HTML quebrados a partir de `_dados/revisao/`).
+- **`vf-cut` 5.0.0 sem legado**: removidos Recut, Resolve,
+  Premiere e o renderizador FFmpeg; `preview`/`final` são
+  opt-in renderizando o `.kdenlive` via melt. O `verify_audio`
+  incremental agora marca janelas sujas por junções de *source*
+  em coordenadas editadas atuais, e a CLI ganhou
+  `reuse-or-status` (paridade total com o MCP).
+- **Loudnorm unificado**: `normalize_loudness_2pass(pre_filter=...)`
+  no `vf-core` é a única implementação (o `vf-audio` delega).
+- **Shorts sem PNGs em disco**: face tracking lê frames em RAM
+  via `cv2.VideoCapture` (fallback por pipe raw) e a QA sheet
+  dos Shorts grava em `_dados/relatorios/`.
+
 ## Novidades v3.0.0
 
 Versão definitiva consolidada sobre a v2.15.0:
@@ -58,7 +86,8 @@ Versão definitiva consolidada sobre a v2.15.0:
 - **Cache compartilhado por vídeo** (`_vf_cache/`): Whisper,
   decupagem, scene-map e diálogo normalizado rodam **1 única vez
   por vídeo** entre todos os projetos/formatos (fingerprint
-  SHA-256; edição do arquivo invalida automaticamente).
+  SHA-256 streaming do arquivo inteiro; `vf-core cache-prune`
+  expira entradas antigas/excedentes).
 - **Pasta limpa** (`_dados/`): raiz do projeto só com
   `.kdenlive`/`.mp4` finais; estado, manifestos, assets,
   legendas, revisão e relatórios em `_dados/` (+ `run_metrics.json`).
@@ -489,8 +518,8 @@ são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe o bundle único `vf-studio-v3.0.0-windows.zip` em
-   [`releases/v3.0.0/`](releases/v3.0.0/) e extraia.
+1. Baixe o bundle único `vf-studio-v3.1.0-windows.zip` em
+   [`releases/v3.1.0/`](releases/v3.1.0/) e extraia.
 2. Execute **`instalar_vf_studio.bat`** uma única vez.
    Ele instala `vf-core[asr]`, `vf-cut[align]`, `vf-captions[asr,align]`,
    `vf-broll`, `vf-audio`, `vf-shorts` e `vf-motion[matte]`, valida
@@ -523,12 +552,12 @@ API ficam no modelo `.env.example` (nunca commite valores reais).
 ### Python wheels
 
 ```bash
-uv pip install vf_core-1.14.0-py3-none-any.whl
-uv pip install vf_cut-4.5.0-py3-none-any.whl
+uv pip install vf_core-1.15.0-py3-none-any.whl
+uv pip install vf_cut-5.0.0-py3-none-any.whl
 uv pip install vf_captions-1.15.0-py3-none-any.whl
 uv pip install vf_broll-1.15.0-py3-none-any.whl
-uv pip install vf_audio-1.15.0-py3-none-any.whl
-uv pip install vf_shorts-1.12.0-py3-none-any.whl
+uv pip install vf_audio-1.16.0-py3-none-any.whl
+uv pip install vf_shorts-1.13.0-py3-none-any.whl
 uv pip install vf_motion-1.13.0-py3-none-any.whl
 vf-core health
 vf-cut health
@@ -550,13 +579,15 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v3.0.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v3.0.0):
-**vf-studio v3.0.0 — versão definitiva: cache por vídeo, pasta
-limpa, Shorts centrados e cascata pós-review**, com
-`vf-core` 1.14.0, `vf-cut` 4.5.0, `vf-captions` 1.15.0,
-`vf-broll` 1.15.0, `vf-audio` 1.15.0, `vf-shorts` 1.12.0 e
+O release atual é [`v3.1.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v3.1.0):
+**vf-studio v3.1.0 — faxina profunda: fingerprint SHA-256
+completo, cache-prune, loudnorm unificado com `pre_filter`,
+Shorts sem PNGs em disco e aposentadoria do legado do
+`vf-cut` 5.0.0**, com
+`vf-core` 1.15.0, `vf-cut` 5.0.0, `vf-captions` 1.15.0,
+`vf-broll` 1.15.0, `vf-audio` 1.16.0, `vf-shorts` 1.13.0 e
 `vf-motion` 1.13.0. Assets e checksums em
-[`releases/v3.0.0/`](releases/v3.0.0/); o histórico fica nas pastas
+[`releases/v3.1.0/`](releases/v3.1.0/); o histórico fica nas pastas
 por versão em [`releases/`](releases/). O `v2.15.0` trouxe legendas
 em 3 tamanhos; o `v2.14.0` destravou o
 motion; o `v2.13.0` zerou o piscar

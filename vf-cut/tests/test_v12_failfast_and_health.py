@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import threading
 import time
 from pathlib import Path
@@ -8,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from vf_cut import mcp_server, media, models, planner, render
+from vf_cut import mcp_server, media, models, planner
 
 
 def _plan_for_source(source: Path) -> models.CutPlan:
@@ -116,104 +115,6 @@ def test_run_ffmpeg_safe_returns_structured_error(ffmpeg: str) -> None:
     assert len(error.value.command_preview) <= 500
     assert error.value.stderr_tail
     assert error.value.exit_code
-
-
-def test_run_block_tasks_stops_siblings_fast(ffmpeg: str) -> None:
-    tasks = [(index, [], []) for index in range(6)]
-    cancel_event = threading.Event()
-    first_started = threading.Event()
-
-    def work(task: tuple[int, list, list]) -> Path:
-        block_index = task[0]
-        if block_index == 0:
-            assert first_started.wait(timeout=2.0)
-            raise render.RenderError(
-                "injected block failure",
-                code="media_error",
-                stage="video_block_00",
-            )
-        first_started.set()
-        media.run_ffmpeg_safe(
-            [
-                ffmpeg,
-                "-re",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=black:s=160x90:d=30",
-                "-f",
-                "null",
-                "-",
-            ],
-            timeout=60,
-            cancel_event=cancel_event,
-            stage=f"video_block_{block_index:02d}",
-        )
-        return Path(f"block-{block_index}.mp4")
-
-    started = time.perf_counter()
-    with pytest.raises(render.RenderError):
-        render._run_block_tasks(
-            tasks,
-            work,
-            cancel_event=cancel_event,
-            progress=None,
-        )
-    elapsed = time.perf_counter() - started
-
-    assert cancel_event.is_set()
-    assert elapsed < 2.5
-
-
-def test_render_failure_cleans_temporary_files(
-    monkeypatch: pytest.MonkeyPatch,
-    make_mp4,
-) -> None:
-    source = make_mp4("cleanup.mp4", seconds=12.0, size="640x360")
-    plan = _plan_for_source(source)
-    work = source.parent / "cleanup_render" / "preview"
-    output = source.parent / "preview-cleanup.mp4"
-    real_run = render._run
-
-    def flaky_run(command: list[str], **kwargs: object) -> object:
-        stage = str(kwargs.get("stage", ""))
-        if stage.startswith("video_block_00"):
-            raise render.RenderError(
-                "injected block failure",
-                code="media_error",
-                stage=stage,
-            )
-        return real_run(command, **kwargs)
-
-    monkeypatch.setattr(render, "_run", flaky_run)
-    with pytest.raises(render.RenderError):
-        render.render_mp4(
-            plan,
-            output,
-            mode="preview",
-            work_dir=work,
-            preview_height=360,
-            preview_fps=30,
-            cleanup_temp=True,
-        )
-
-    assert not work.exists()
-    assert not output.exists()
-    assert not list(output.parent.glob("*.tmp.mp4"))
-
-
-def test_permission_error_maps_to_output_file_locked(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    def deny(*args: object, **kwargs: object) -> None:
-        raise PermissionError("locked")
-
-    monkeypatch.setattr(os, "replace", deny)
-    with pytest.raises(render.RenderError) as error:
-        render._replace_output(tmp_path / "a.tmp.mp4", tmp_path / "a.mp4")
-
-    assert error.value.code == "output_file_locked"
 
 
 def test_tool_guard_returns_error_code_and_hint() -> None:

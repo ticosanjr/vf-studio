@@ -298,7 +298,7 @@ def _dead_silences(
 
 
 VERIFY_INCREMENTAL_MARGIN_SEC = 3.0
-_VERIFY_CHUNKS_CACHE_VERSION = "4.6"
+_VERIFY_CHUNKS_CACHE_VERSION = "5.0"
 _VERIFY_CHUNKS_CACHE_NAME = "verify_chunks_cache.json"
 
 
@@ -335,57 +335,72 @@ def _segment_fingerprints(
     ]
 
 
-def _source_cut_secs(
-    fingerprints: Sequence[tuple[int, int, int, int]],
-) -> list[float]:
-    return sorted(
-        {
-            round(sample / VERIFY_SAMPLE_RATE, 6)
-            for fingerprint in fingerprints
-            for sample in fingerprint[2:]
-        }
-    )
-
-
-def _project_source_cut(
-    sec: float,
-    fingerprints: Sequence[tuple[int, int, int, int]],
-) -> float | None:
-    for position, fingerprint in enumerate(fingerprints):
-        source_in = fingerprint[2] / VERIFY_SAMPLE_RATE
-        source_out = fingerprint[3] / VERIFY_SAMPLE_RATE
-        is_last = position == len(fingerprints) - 1
-        if source_in <= sec < source_out or (
-            is_last and sec == source_out and sec > source_in
-        ):
-            return (
-                fingerprint[0] / VERIFY_SAMPLE_RATE
-                + (sec - source_in)
-            )
-    return None
-
-
 def _changed_edit_windows(
     prev_fingerprints: Sequence[tuple[int, int, int, int]],
     curr_fingerprints: Sequence[tuple[int, int, int, int]],
 ) -> list[tuple[float, float]]:
-    """Dirty edited windows from *source* cut changes (± margin).
+    """Dirty edited windows from *source* changes, in current coordinates.
 
-    Indexing by source cuts (not edited boundaries) keeps later
-    chunks reusable when an early trim shifts the whole edited
-    timeline: their PCM hash still hits and timestamps rebase.
+    Fingerprints are ``(edit_start, edit_end, source_in, source_out)``
+    sample tuples. A chunk must be re-transcribed when its segment is
+    new/changed, when a *junction* (``source_out`` of one segment to
+    ``source_in`` of the next) is new -- e.g. a middle clip dropped
+    together with an earlier trim, even though the edited shift alone
+    would misalign windows computed in previous coordinates -- or when
+    the first/last source boundary moved. Every returned window is
+    expressed in the *current* edited timeline (``curr_fingerprints``)
+    with the ±3 s margin, merged when overlapping.
     """
     margin = VERIFY_INCREMENTAL_MARGIN_SEC
-    prev_cuts = set(_source_cut_secs(prev_fingerprints))
-    curr_cuts = set(_source_cut_secs(curr_fingerprints))
+    rate = VERIFY_SAMPLE_RATE
+
+    def _edit_window(start_sample: int, end_sample: int) -> tuple[float, float]:
+        return (
+            max(0.0, start_sample / rate - margin),
+            end_sample / rate + margin,
+        )
+
+    prev_segments = {
+        (fingerprint[2], fingerprint[3]) for fingerprint in prev_fingerprints
+    }
+    prev_junctions = {
+        (
+            prev_fingerprints[index][3],
+            prev_fingerprints[index + 1][2],
+        )
+        for index in range(len(prev_fingerprints) - 1)
+    }
     windows: list[tuple[float, float]] = []
-    for sec in sorted(prev_cuts ^ curr_cuts):
-        edited = _project_source_cut(sec, curr_fingerprints)
-        if edited is None:
-            edited = _project_source_cut(sec, prev_fingerprints)
-        if edited is not None:
-            windows.append((edited - margin, edited + margin))
-    return windows
+    for fingerprint in curr_fingerprints:
+        if (fingerprint[2], fingerprint[3]) not in prev_segments:
+            windows.append(
+                _edit_window(fingerprint[0], fingerprint[1])
+            )
+    for index in range(len(curr_fingerprints) - 1):
+        junction = (
+            curr_fingerprints[index][3],
+            curr_fingerprints[index + 1][2],
+        )
+        if junction not in prev_junctions:
+            junction_sample = curr_fingerprints[index][1]
+            windows.append(
+                _edit_window(junction_sample, junction_sample)
+            )
+    if prev_fingerprints and curr_fingerprints:
+        if curr_fingerprints[0][2] != prev_fingerprints[0][2]:
+            windows.append((0.0, margin))
+        if curr_fingerprints[-1][3] != prev_fingerprints[-1][3]:
+            last_end = curr_fingerprints[-1][1] / rate
+            windows.append((max(0.0, last_end - margin), last_end))
+    windows.sort()
+    merged: list[tuple[float, float]] = []
+    for start, end in windows:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
 
 def _load_verify_chunks_cache(work: Path) -> dict[str, Any]:
     try:
@@ -452,7 +467,6 @@ def _transcribe_stitched(
     chunks = _build_verify_chunks(audio, mapping)
 
     curr_fingerprints = _segment_fingerprints(mapping)
-    curr_source_cuts = _source_cut_secs(curr_fingerprints)
     cache_valid = False
     cached_chunks: dict[str, Any] = {}
     entries: dict[str, Any] = {}
@@ -630,7 +644,6 @@ def _transcribe_stitched(
                 {
                     "version": _VERIFY_CHUNKS_CACHE_VERSION,
                     "asr_key": asr_key,
-                    "prev_source_cuts": curr_source_cuts,
                     "prev_segments": [
                         list(fingerprint)
                         for fingerprint in curr_fingerprints

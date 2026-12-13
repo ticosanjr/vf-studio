@@ -26,6 +26,7 @@ from .ffmpeg import (
 )
 from .kdenlive import validate_kdenlive_file
 from .melt import _run_melt, find_melt
+from .workspace import resolve_project_root, uses_dados_layout
 
 
 def _parse_project_timing(
@@ -192,6 +193,35 @@ def _qa_time_budget(
     return budget, max(25.0, budget / count)
 
 
+def _load_job_payload(
+    job_state_path: Path | str | None,
+) -> dict[str, Any]:
+    if not job_state_path:
+        return {}
+    try:
+        payload = json.loads(
+            Path(job_state_path).expanduser().read_text(
+                encoding="utf-8-sig"
+            )
+        )
+    except (OSError, ValueError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _resolve_under(
+    raw: str | Path, bases: Sequence[Path]
+) -> Path:
+    path = Path(raw).expanduser()
+    if path.is_absolute():
+        return path
+    candidates = [Path(base) / path for base in bases]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return candidates[0] if candidates else path
+
+
 def _format_cell_timestamp(timestamp_sec: float) -> str:
     total = max(0.0, float(timestamp_sec))
     minutes = int(total // 60)
@@ -264,6 +294,7 @@ def _directed_samples(
             return []
     except (OSError, ValueError, json.JSONDecodeError):
         return []
+    project_root = resolve_project_root(job_path)
     total_sec = total_frames / fps if fps > 0 and total_frames > 0 else 0.0
 
     def _to_frame(ts: float) -> int:
@@ -296,9 +327,9 @@ def _directed_samples(
     for stage, raw_path in raw_manifests.items():
         if not isinstance(raw_path, str) or not raw_path:
             continue
-        manifest_path = Path(raw_path).expanduser()
-        if not manifest_path.is_absolute():
-            manifest_path = job_path.parent / manifest_path
+        manifest_path = _resolve_under(
+            raw_path, [project_root, job_path.parent]
+        )
         if not manifest_path.is_file():
             continue
         try:
@@ -320,9 +351,10 @@ def _directed_samples(
                 if kind == "subtitle":
                     raw_asset_path = str(asset.get("path") or "")
                     if raw_asset_path:
-                        candidate = Path(raw_asset_path).expanduser()
-                        if not candidate.is_absolute():
-                            candidate = job_path.parent / candidate
+                        candidate = _resolve_under(
+                            raw_asset_path,
+                            [project_root, job_path.parent],
+                        )
                         ass_candidates.append(candidate)
                 if stage not in {"broll", "motion"} and kind not in {
                     "video",
@@ -372,12 +404,35 @@ def _directed_samples(
     if ass_path is None and isinstance(job, dict):
         raw_kdenlive = str(job.get("kdenlive_path") or "")
         if raw_kdenlive:
-            kdenlive_candidate = Path(raw_kdenlive).expanduser()
-            if not kdenlive_candidate.is_absolute():
-                kdenlive_candidate = job_path.parent / kdenlive_candidate
-            ass_candidate = Path(str(kdenlive_candidate) + ".ass")
-            if ass_candidate.is_file():
-                ass_path = ass_candidate
+            kdenlive_candidate = _resolve_under(
+                raw_kdenlive, [project_root, job_path.parent]
+            )
+            ass_fallbacks = [
+                Path(str(kdenlive_candidate) + ".ass"),
+                kdenlive_candidate.with_suffix(".ass"),
+                project_root
+                / "_dados"
+                / "legendas"
+                / f"{kdenlive_candidate.stem}.ass",
+                project_root
+                / "_dados"
+                / "legendas"
+                / f"{kdenlive_candidate.name}.ass",
+            ]
+            ass_path = next(
+                (
+                    candidate
+                    for candidate in ass_fallbacks
+                    if candidate.is_file()
+                ),
+                None,
+            )
+    if ass_path is None:
+        legendas_dir = project_root / "_dados" / "legendas"
+        if legendas_dir.is_dir():
+            ass_path = next(
+                iter(sorted(legendas_dir.glob("*.ass"))), None
+            )
     if ass_path is None:
         ass_path = next(
             iter(sorted(job_path.parent.glob("*.ass"))), None
@@ -526,6 +581,12 @@ def generate_qa_contact_sheet(
         float(timeout_sec),
     )
     output.mkdir(parents=True, exist_ok=True)
+    job_payload = _load_job_payload(job_state_path)
+    reports_dir = (
+        output / "_dados" / "relatorios"
+        if uses_dados_layout(output, job_payload)
+        else output
+    )
     extracted: list[tuple[int, Path, str]] = []
     deadline = time.monotonic() + budget_sec
     cancel_event = threading.Event()
@@ -662,7 +723,7 @@ def generate_qa_contact_sheet(
             sheet_path = _build_contact_sheet(
                 extracted,
                 fps=fps,
-                output_dir=output,
+                output_dir=reports_dir,
             )
     except CoreMediaError as exc:
         if exc.code == "melt_timeout":
@@ -677,7 +738,7 @@ def generate_qa_contact_sheet(
             "message": str(exc),
         }
     report_path = _write_qa_report(
-        output,
+        reports_dir,
         sheet_path,
         extracted_frames=[
             frame for frame, _path, _label in extracted
@@ -738,6 +799,7 @@ def _build_contact_sheet(
             fill=(255, 255, 255),
         )
     sheet_path = output_dir / "qa_contact_sheet.png"
+    sheet_path.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(sheet_path, format="PNG")
     return sheet_path
 
@@ -770,6 +832,7 @@ def _write_qa_report(
         "</body></html>\n"
     )
     report_path = output_dir / "qa_report.html"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(document, encoding="utf-8")
     return report_path
 
@@ -959,7 +1022,13 @@ def extract_thumbnail_candidates(
             round(duration * (i + 0.5) / sample_total, 3)
             for i in range(sample_total)
         ]
-    thumbs_dir = output / "thumbnails"
+    thumbs_dir = (
+        output / "_dados" / "relatorios" / "thumbnails"
+        if uses_dados_layout(
+            output, _load_job_payload(job_state_path)
+        )
+        else output / "thumbnails"
+    )
     thumbs_dir.mkdir(parents=True, exist_ok=True)
     scored: list[tuple[float, float, Path]] = []
     with tempfile.TemporaryDirectory(
@@ -1106,7 +1175,13 @@ def _extract_thumbnails_from_project(
             "thumbnails": [],
             "sheet_path": "",
         }
-    thumbs_dir = output / "thumbnails"
+    thumbs_dir = (
+        output / "_dados" / "relatorios" / "thumbnails"
+        if uses_dados_layout(
+            output, _load_job_payload(job_state_path)
+        )
+        else output / "thumbnails"
+    )
     thumbs_dir.mkdir(parents=True, exist_ok=True)
     scored: list[tuple[float, int, Path]] = []
     with tempfile.TemporaryDirectory(

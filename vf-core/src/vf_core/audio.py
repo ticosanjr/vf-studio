@@ -38,12 +38,18 @@ def _extract_last_json(text: str) -> dict[str, object]:
     return payload
 
 
+def _pre_filter_prefix(pre_filter: str) -> str:
+    cleaned = str(pre_filter or "").strip()
+    return f"{cleaned}," if cleaned else ""
+
+
 def _measure_payload(
     path: Path,
     *,
     target_lufs: float,
     true_peak: float,
     lra: float,
+    pre_filter: str = "",
 ) -> dict[str, object]:
     ffmpeg = find_ffmpeg()
     completed = run_ffmpeg_safe(
@@ -53,6 +59,7 @@ def _measure_payload(
             str(path),
             "-af",
             (
+                f"{_pre_filter_prefix(pre_filter)}"
                 f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra}"
                 ":print_format=json"
             ),
@@ -83,6 +90,7 @@ def normalize_loudness_2pass(
     target_lufs: float = -16.0,
     true_peak_dbtp: float = -1.5,
     sample_rate: int = 48000,
+    pre_filter: str = "",
 ) -> dict[str, float]:
     source = Path(source_path)
     output = Path(output_path)
@@ -97,6 +105,7 @@ def normalize_loudness_2pass(
         target_lufs=target_lufs,
         true_peak=true_peak_dbtp,
         lra=9.0,
+        pre_filter=pre_filter,
     )
     required = {
         "input_i",
@@ -118,6 +127,7 @@ def normalize_loudness_2pass(
     try:
         ffmpeg = find_ffmpeg()
         graph = (
+            f"{_pre_filter_prefix(pre_filter)}"
             f"loudnorm=I={target_lufs}:TP={true_peak_dbtp}:LRA=9:"
             f"measured_I={first['input_i']}:"
             f"measured_TP={first['input_tp']}:"

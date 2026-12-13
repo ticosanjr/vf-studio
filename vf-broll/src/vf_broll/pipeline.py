@@ -1799,7 +1799,10 @@ def apply_broll_review_overrides(
     return {
         "ok": True,
         "kdenlive_path": result.kdenlive_path,
-        "credits_path": str((output / "CREDITS.md").resolve()),
+        "credits_path": str(
+            validation.get("credits_path")
+            or (output / "CREDITS.md").resolve()
+        ),
         "dashboard_path": str(dashboard.resolve()),
         "validation_ok": bool(validation.get("ok")),
         "applied_count": sum(

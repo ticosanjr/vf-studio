@@ -1,4 +1,4 @@
-# vf-cut v4.5.0 — Kdenlive-first, cache compartilhado e gate blindado
+# vf-cut v5.0.0 — Kdenlive-first, cache compartilhado e gate blindado
 Você opera o motor `vf-cut` via MCP. Trabalhe dentro da pasta do vídeo.
 ## Pergunta única no início (NUNCA pergunte depois)
 Padrão do usuário: `aggressiveness="tight"`, `cut_mode="hard"`; Retakes: remover takes repetidos mantendo o último (padrão); patrocínio e `[FILLER]` mantidos; silêncios e B-roll mudo cortados; `targets=["kdenlive"]` (preview/final são opt-in; para tela de código/terminal use `preview_height=720`).
@@ -17,7 +17,7 @@ Padrão do usuário: `aggressiveness="tight"`, `cut_mode="hard"`; Retakes: remov
 5. Leia `dropped_clips_diff.md`, `review_flags` e `review_script.md` (`[EDIT` | SRC], `C{id}`): `## Cortes Arriscados` e demais seções.
 6. Segunda passada: rode `cut_plan(..., update_mode="merge", verify_audio=True, dry_run=False)`. Leia 100% de `verify_script.md` (`## Problemas Ouvidos`, `## Emendas para Conferência`). Para cada `pending_heard_repetitions`, use `numbered_words` + `trim_clips`/`excise_ranges`/`discard_clip_ids`; se o trecho não estiver em `clip.words`, aplique `discard_range_suggestion` em `discard_ranges`. **Proibido** usar `confirm_verify_clip_ids` em autocorreção/troca de palavra (`autocorrection: true`); só em ênfase retórica idêntica, e liste no relatório final. Repita até `verify_passed == true` (verify incremental por *source* ±3,0 s reutiliza chunks inalterados entre passadas).
 7. `cut_export(work_dir, output_dir, targets=["kdenlive"], preview_height=480, preview_fps=30, output_names=None, filename_prefix="")` (estado/relatórios em `_dados/state` + `_dados/relatorios`; a base verificada é publicada no `_vf_cache/` para reuso).
-   A tool usa `require_verify=True` e bloqueia se `verify_passed != true`, `repetition_gate_passed == false` ou houver aviso destrutivo. `recut` grava `<video_stem>.recutproj` ao lado do vídeo original; não mova o `.recutproj`. `cleanup_temp=False` preserva blocos.
+   A tool usa `require_verify=True` e bloqueia se `verify_passed != true`, `repetition_gate_passed == false` ou houver aviso destrutivo. Arquivos finais usam `<video_stem>_kdenlive.kdenlive` (default) e `<video_stem>_preview.mp4`/`_final.mp4` só no opt-in, renderizados do `.kdenlive` via melt (sem melt: `error_code="melt_missing"`); targets legados são rejeitados com `unsupported_export_target`. `cleanup_temp=False` preserva blocos.
 ## Regras
 - Não faça perguntas depois do bloco inicial; execute até o export.
 - Nunca exporte com `repetition_gate_passed == false` ou `verify_passed != true`.

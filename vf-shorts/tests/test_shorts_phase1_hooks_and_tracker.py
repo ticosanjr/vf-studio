@@ -771,17 +771,18 @@ def test_face_tracker_ffmpeg_fallback_skin_diagnostics(
         timeout=120.0,
         stage="shorts_skin_video",
     )
-    original_run = face_tracker.run_ffmpeg_safe
+    class _UnopenedCapture:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
 
-    def failing_batch(argv, **kwargs):
-        if kwargs.get("stage") == "vf_shorts_face_frames":
-            raise face_tracker.CoreMediaError(
-                "batch extraction boom", code="ffmpeg_failed"
-            )
-        return original_run(argv, **kwargs)
+        def isOpened(self) -> bool:
+            return False
+
+        def release(self) -> None:
+            pass
 
     monkeypatch.setattr(
-        face_tracker, "run_ffmpeg_safe", failing_batch
+        face_tracker.cv2, "VideoCapture", _UnopenedCapture
     )
     points, method, segment_tracking = (
         track_speaker_from_segments_detailed(
@@ -834,16 +835,19 @@ def test_face_tracker_fallback_single_spawn_and_cascade_cache(
         timeout=120.0,
         stage="shorts_skin_one_spawn_video",
     )
-    original_run = face_tracker.run_ffmpeg_safe
+    class _UnopenedCapture:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
 
-    def failing_batch(argv, **kwargs):
-        if kwargs.get("stage") == "vf_shorts_face_frames":
-            raise face_tracker.CoreMediaError(
-                "batch extraction boom", code="ffmpeg_failed"
-            )
-        return original_run(argv, **kwargs)
+        def isOpened(self) -> bool:
+            return False
 
-    monkeypatch.setattr(face_tracker, "run_ffmpeg_safe", failing_batch)
+        def release(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        face_tracker.cv2, "VideoCapture", _UnopenedCapture
+    )
     rawvideo_calls = {"count": 0}
     original_subprocess_run = face_tracker.subprocess.run
 
@@ -1024,3 +1028,49 @@ def test_suggest_short_hooks_separation_on_long_video() -> None:
     assert len(hooks) == 3
     for previous, following in zip(hooks, hooks[1:], strict=False):
         assert following.start_sec - previous.end_sec >= 15.0
+
+
+def test_read_frames_cv2_in_memory_without_png_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    video = _make_testsrc(tmp_path / "memtracker.mp4")
+
+    frames = face_tracker._read_frames_cv2(video, 0.0, 3.0, 2.0)
+    assert len(frames) >= 3
+    assert all(image.shape[1] <= 960 for _index, image in frames)
+    assert not list(tmp_path.rglob("*.png"))
+
+    real_capture = face_tracker.cv2.VideoCapture
+    opened: list[object] = []
+
+    class _CountingCapture:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self._inner = real_capture(*args, **kwargs)
+            self.released = False
+            opened.append(self)
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._inner, name)
+
+        def release(self) -> None:
+            self.released = True
+            self._inner.release()
+
+    def _no_fallback(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError(
+            "ffmpeg fallback must not run when VideoCapture opens"
+        )
+
+    monkeypatch.setattr(face_tracker.cv2, "VideoCapture", _CountingCapture)
+    monkeypatch.setattr(
+        face_tracker, "_extract_frames_fallback", _no_fallback
+    )
+    points, _method = track_speaker(video, 0.0, 3.0)
+
+    assert isinstance(points, list)
+    assert opened
+    assert all(
+        bool(getattr(capture, "released", False)) for capture in opened
+    )
+    assert not list(tmp_path.rglob("*.png"))

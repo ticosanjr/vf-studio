@@ -12,7 +12,6 @@ from typing import Any
 
 from vf_core.setup_local import SetupError as _CoreSetupError
 from vf_core.setup_local import default_global_config_dirs, register_mcp_package
-from vf_core.workspace import write_text_atomic
 
 from . import __version__
 from .mcp_server import run_self_check
@@ -20,10 +19,6 @@ from .mcp_server import run_self_check
 
 class SetupError(RuntimeError):
     """Raised when local workspace registration cannot proceed safely."""
-
-
-def _global_config_dir() -> Path:
-    return (Path.home() / ".config" / "opencode").resolve()
 
 
 def _project_root() -> Path | None:
@@ -72,27 +67,6 @@ def _guide_source() -> Path:
     if packaged_guide.is_file():
         return packaged_guide
     raise SetupError("AGENTS.md not found; reinstall vf-cut with its package data")
-
-
-def _read_config(path: Path) -> dict[str, Any]:
-    try:
-        text = path.read_text(encoding="utf-8-sig")
-    except OSError as exc:
-        raise SetupError(f"cannot read {path}: {exc}") from exc
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise SetupError(f"invalid JSON in {path}: {exc}") from exc
-    if not isinstance(payload, dict):
-        raise SetupError(f"{path} must contain a JSON object")
-    return payload
-
-
-def _write_config(path: Path, payload: dict[str, Any]) -> None:
-    write_text_atomic(
-        path,
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-    )
 
 
 def run(

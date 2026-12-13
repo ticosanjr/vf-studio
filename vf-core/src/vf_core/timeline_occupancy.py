@@ -140,9 +140,34 @@ class TimelineOccupancy(BaseModel):
         ]
 
 
-def _resolve_from_job(job_path: Path, raw: str) -> Path:
+def _job_path_for_job(job: JobState) -> Path:
+    root = Path(job.project_dir).expanduser()
+    if int(getattr(job, "layout_version", 1) or 1) >= 2:
+        state_dir = root / "_dados" / "state"
+        if state_dir.is_dir():
+            candidates = sorted(state_dir.glob("*_job_state.json"))
+            candidates.append(state_dir / "job_state.json")
+            for candidate in candidates:
+                if candidate.is_file():
+                    return candidate
+        return state_dir / "job_state.json"
+    return root / "job_state.json"
+
+
+def _resolve_from_job(
+    job_path: Path, raw: str, project_dir: Path | None = None
+) -> Path:
     path = Path(raw).expanduser()
-    return path if path.is_absolute() else job_path.parent / path
+    if path.is_absolute():
+        return path
+    bases = [project_dir, job_path.parent] if project_dir else [
+        job_path.parent
+    ]
+    candidates = [base / path for base in bases if base is not None]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0] if candidates else path
 
 
 def load_timeline_occupancy(
@@ -155,13 +180,16 @@ def load_timeline_occupancy(
     """
     if isinstance(source, JobState):
         job = source
-        job_path = Path(job.project_dir) / "job_state.json"
+        job_path = _job_path_for_job(job)
     else:
         job_path = Path(source).expanduser()
         job = read_json_model(job_path, JobState)
+    project_dir = Path(job.project_dir).expanduser()
     windows: list[OccupancyInterval] = []
     for raw_manifest in job.manifests.values():
-        manifest_path = _resolve_from_job(job_path, raw_manifest)
+        manifest_path = _resolve_from_job(
+            job_path, raw_manifest, project_dir
+        )
         if not manifest_path.is_file():
             continue
         manifest = read_json_model(manifest_path, StageManifest)
@@ -206,7 +234,9 @@ def load_timeline_occupancy(
                             )
                         )
     if job.scene_map_path:
-        scene_path = _resolve_from_job(job_path, job.scene_map_path)
+        scene_path = _resolve_from_job(
+            job_path, job.scene_map_path, project_dir
+        )
         if scene_path.is_file():
             try:
                 payload = json.loads(

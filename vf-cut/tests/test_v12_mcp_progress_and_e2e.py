@@ -148,8 +148,6 @@ def test_mcp_progress_and_full_e2e(tmp_path: Path, ffmpeg: str) -> None:
                     "targets": [
                         "preview",
                         "final",
-                        "resolve",
-                        "premiere",
                         "kdenlive",
                     ],
                     "preview_height": 360,
@@ -162,7 +160,7 @@ def test_mcp_progress_and_full_e2e(tmp_path: Path, ffmpeg: str) -> None:
     result = asyncio.run(run())
 
     assert result["ok"] is True
-    assert len(result["outputs"]) == 5
+    assert len(result["outputs"]) == 3, result
     assert all(output["valid"] is True for output in result["outputs"])
     preview_output = next(
         output for output in result["outputs"] if output["target"] == "preview"

@@ -1325,3 +1325,41 @@ def test_replay_audio_project_realines_sfx(tmp_path: Path) -> None:
         ValueError, match="audio_replay_spec_missing"
     ):
         replay_audio_project(bare_job)
+
+
+def test_dialogue_broadcast_loudness_via_core_and_cache_disabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_core.envelope import base_timeline_from_video
+
+    from vf_audio.dialogue import build_normalized_dialogue_wav
+
+    shared_root = tmp_path / "sharedcache"
+    monkeypatch.setenv("VF_STUDIO_VIDEO_CACHE_DIR", str(shared_root))
+    video = _make_video(tmp_path / "broadcast.mp4", speech=True)
+    base = base_timeline_from_video(video)
+
+    dest = tmp_path / "broadcast_norm.wav"
+    built = build_normalized_dialogue_wav(
+        base, dest, voice_polish="broadcast"
+    )
+    assert dest.is_file()
+    lufs, _true_peak = measure_loudness(dest)
+    assert abs(lufs - (-16.0)) <= 0.5
+    assert built["measured_lufs"] is not None
+    assert abs(float(built["measured_lufs"]) - (-16.0)) <= 0.5
+    assert shared_root.exists()
+
+    # Cache removed + disabled: the rebuild must neither read nor
+    # recreate anything under _vf_cache/.
+    import shutil as _shutil
+
+    _shutil.rmtree(shared_root)
+    monkeypatch.setenv("VF_STUDIO_DISABLE_SHARED_CACHE", "1")
+    dest2 = tmp_path / "broadcast_norm2.wav"
+    build_normalized_dialogue_wav(base, dest2, voice_polish="broadcast")
+    assert dest2.is_file()
+    lufs2, _tp2 = measure_loudness(dest2)
+    assert abs(lufs2 - (-16.0)) <= 0.5
+    assert not shared_root.exists()

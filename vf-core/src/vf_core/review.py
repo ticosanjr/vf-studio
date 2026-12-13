@@ -21,11 +21,9 @@ def _asset_uri(path: Path, base_dir: Path) -> str:
     base = base_dir.resolve()
     try:
         relative = os.path.relpath(resolved, base)
-        if not relative.startswith(".." + os.sep) and relative != "..":
-            return Path(relative).as_posix()
     except ValueError:
-        pass
-    return resolved.as_uri()
+        return resolved.as_uri()
+    return Path(relative).as_posix()
 
 
 def _validated_items(
@@ -47,9 +45,9 @@ def _validated_items(
 def _asset_markup(
     item: ReviewItem,
     local_path: Path,
-    project_dir: Path,
+    uri_base: Path,
 ) -> str:
-    uri = html.escape(_asset_uri(local_path, project_dir), quote=True)
+    uri = html.escape(_asset_uri(local_path, uri_base), quote=True)
     if item.kind == "video":
         return (
             '<video class="asset" controls muted preload="metadata" '
@@ -147,6 +145,7 @@ def _alternatives_markup(
     item: ReviewItem,
     asset_id: str,
     project_dir: Path,
+    uri_base: Path,
 ) -> str:
     if not item.alternatives:
         return ""
@@ -174,7 +173,7 @@ def _alternatives_markup(
             alt_path = Path(raw_path)
             if not alt_path.is_absolute():
                 alt_path = project_dir / alt_path
-            uri = _asset_uri(alt_path, project_dir)
+            uri = _asset_uri(alt_path, uri_base)
         options += (
             f'<option value="{html.escape(uri, quote=True)}" '
             f'data-candidate-id="{html.escape(candidate_id, quote=True)}" '
@@ -200,6 +199,8 @@ def build_review_html(
     title: str = "VF Studio — Revisão de Assets",
 ) -> Path:
     base = Path(project_dir).resolve()
+    output = base / output_name
+    uri_base = output.parent
     validated = _validated_items(base, items)
     cards: list[str] = []
     for slot_position, (item, local_path) in enumerate(validated):
@@ -262,7 +263,9 @@ def build_review_html(
         )
         candidate_id = html.escape(item.candidate_id, quote=True)
         local_path_attr = html.escape(item.local_path, quote=True)
-        alternatives = _alternatives_markup(item, asset_id, base)
+        alternatives = _alternatives_markup(
+            item, asset_id, base, uri_base
+        )
         cards.append(
             '<article class="item" '
             f'data-asset-id="{asset_id}" '
@@ -273,7 +276,7 @@ def build_review_html(
             f'data-slot-index="{slot_index}" '
             'draggable="true">'
             f'<div class="asset-media" data-media-owner="{asset_id}">'
-            f"{_asset_markup(item, local_path, base)}</div>"
+            f"{_asset_markup(item, local_path, uri_base)}</div>"
             f'<div class="badge">{clock} '
             f'<span class="timecode">{timecode}</span> {motion_badge}</div>'
             f"<h2>{html.escape(item.title or item.asset_id)}</h2>"
@@ -480,7 +483,6 @@ document.getElementById('copy-decisions').addEventListener('click', async () => 
 </body>
 </html>
 """
-    output = base / output_name
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(document, encoding="utf-8")
     return output

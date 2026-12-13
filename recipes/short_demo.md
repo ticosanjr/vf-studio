@@ -38,4 +38,4 @@ Mostre o `short_XX.kdenlive`, a contact sheet e o
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
 apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`.
+vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (confirme apresentador centralizado sem duplo-crop).

@@ -86,6 +86,7 @@ _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
         theme="bernardes_ai",
         caption_preset="editorial_gold",
         voice_polish="broadcast",
+        default_glossary=list(_AI_TECH_GLOSSARY),
     ),
     "canal_principal": ChannelProfile(
         name="canal_principal",
@@ -93,7 +94,7 @@ _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
         theme="canal_principal",
         caption_preset="opus_punch",
         voice_polish="clean",
-        default_glossary=["Bernardes AI"],
+        default_glossary=["Bernardes AI", *_AI_TECH_GLOSSARY],
     ),
     "paula_simples": ChannelProfile(
         name="paula_simples",

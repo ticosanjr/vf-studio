@@ -81,7 +81,7 @@ def _export(
     return mcp_server._export_impl(
         str(work),
         str(tmp_path / "exports"),
-        ["resolve"],
+        ["kdenlive"],
         dry_run,
         require_verify=True,
     )

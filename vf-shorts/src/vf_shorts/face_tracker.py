@@ -18,7 +18,6 @@ from vf_core.ffmpeg import (
     CoreMediaError,
     find_ffmpeg,
     probe_media,
-    run_ffmpeg_safe,
 )
 from vf_core.progress import TaskProgress, compute_task_timeout
 
@@ -336,6 +335,73 @@ def _extract_frames_fallback(
     return frames
 
 
+def _read_frames_cv2(
+    source: Path,
+    source_start_sec: float,
+    source_end_sec: float,
+    sample_fps: float,
+    *,
+    deadline: float | None = None,
+) -> list[tuple[int, Any]]:
+    """Sample frames in RAM via one ``cv2.VideoCapture`` (no PNGs on disk).
+
+    Seeks to ``source_start_sec`` and advances sequentially to each
+    sampled frame (``>= 3`` frames wanted by the caller), resized to
+    960 px wide like the historical extraction did. Returns ``[]``
+    when the capture cannot open
+    or read, so the caller falls back to the raw-pipe extractor.
+    """
+    frames: list[tuple[int, Any]] = []
+    if sample_fps <= 0:
+        return frames
+    duration_sec = max(0.0, float(source_end_sec) - float(source_start_sec))
+    expected = max(1, int(round(duration_sec * float(sample_fps))))
+    capture = cv2.VideoCapture(str(source))
+    try:
+        if not capture.isOpened():
+            return frames
+        fps = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
+        if fps <= 0:
+            fps = float(sample_fps)
+        start_frame = max(
+            0, int(round(float(source_start_sec) * fps))
+        )
+        capture.set(cv2.CAP_PROP_POS_FRAMES, float(start_frame))
+        positioned = int(capture.get(cv2.CAP_PROP_POS_FRAMES) or 0)
+        current = positioned if positioned >= 0 else start_frame
+        for index in range(expected):
+            if deadline is not None and time.monotonic() > deadline:
+                break
+            target = start_frame + int(
+                round(index * fps / float(sample_fps))
+            )
+            while current < target:
+                ok, _discard = capture.read()
+                if not ok:
+                    return frames
+                current += 1
+            ok, frame = capture.read()
+            if not ok or frame is None:
+                break
+            current += 1
+            height, width = frame.shape[:2]
+            if width != 960:
+                scaled_h = max(
+                    1, int(round(height * 960 / width))
+                )
+                frame = cv2.resize(
+                    frame,
+                    (960, scaled_h),
+                    interpolation=cv2.INTER_AREA,
+                )
+            frames.append((index, frame.copy()))
+        return frames
+    except Exception:  # noqa: BLE001 - caller falls back to ffmpeg pipe
+        return frames
+    finally:
+        capture.release()
+
+
 def _segment_reason(method: str, stats: dict[str, Any]) -> str:
     if int(stats.get("frames_decoded") or 0) <= 0:
         return "no_frames_decoded"
@@ -397,48 +463,23 @@ def _track_points_in_range(
     deadline = time.monotonic() + budget
     expected_frames = max(1, int(round(range_duration * sample_fps)))
     with tempfile.TemporaryDirectory(prefix="vf_shorts_faces_") as raw:
-        frames_dir = Path(raw)
         progress = TaskProgress(
-            progress_dir if progress_dir is not None else frames_dir,
+            progress_dir if progress_dir is not None else Path(raw),
             "face_tracking",
             expected_frames,
         )
         progress.update(0, "face_tracking_start")
-        batch_failed = False
-        try:
-            run_ffmpeg_safe(
-                [
-                    ffmpeg,
-                    "-y",
-                    "-ss",
-                    f"{max(0.0, source_start_sec):.6f}",
-                    "-t",
-                    f"{range_duration:.6f}",
-                    "-i",
-                    str(source),
-                    "-vf",
-                    f"fps={sample_fps},scale=960:-2",
-                    "-vsync",
-                    "vfr",
-                    str(frames_dir / "frame%06d.png"),
-                ],
-                timeout=budget,
-                stage="vf_shorts_face_frames",
-            )
-        except CoreMediaError:
-            batch_failed = True
-            frame_files = []
-        else:
-            batch_failed = False
         clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-        if not batch_failed:
-            frame_files = sorted(frames_dir.glob("frame*.png"))
-        frames: list[tuple[int, Any]] = []
-        if not batch_failed:
-            for file_index, frame_path in enumerate(frame_files):
-                decoded = cv2.imread(str(frame_path))
-                if decoded is not None:
-                    frames.append((file_index, decoded))
+        # Frames are decoded straight into RAM via VideoCapture; the
+        # temporary directory only hosts the progress heartbeat when
+        # no progress_dir was given (no frame PNGs are written).
+        frames = _read_frames_cv2(
+            source,
+            source_start_sec,
+            source_end_sec,
+            sample_fps,
+            deadline=deadline,
+        )
         if not frames:
             stats["fallback_used"] = True
             frames = _extract_frames_fallback(

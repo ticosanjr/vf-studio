@@ -49,5 +49,5 @@ Mostre o `.kdenlive` final, `final_validation_report.json`,
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
 apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (apresentador
-centralizado nos Shorts) antes do relatório.
+vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (confirme
+enquadramento, B-roll, gráficos e legibilidade das legendas) antes do relatório.

@@ -21,7 +21,7 @@ from urllib.parse import unquote, urlparse
 from .contracts import write_json_atomic
 from .ffmpeg import probe_webm_has_alpha
 from .kdenlive import validate_kdenlive_file
-from .workspace import write_text_atomic
+from .workspace import resolve_project_root, uses_dados_layout, write_text_atomic
 
 USER_FILTER_SERVICES = {
     "brightness",
@@ -56,7 +56,11 @@ def _resolve(raw: str, bases: list[Path]) -> Path:
     path = Path(raw).expanduser()
     if path.is_absolute():
         return path
-    return bases[0] / path if bases else path
+    candidates = [Path(base) / path for base in bases]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0] if candidates else path
 
 
 def _property_text(parent: ET.Element, name: str) -> str:
@@ -512,7 +516,10 @@ def _dark_channel_stats(
     span = max_end
     base_raw = str(job.get("base_timeline_path") or "")
     if base_raw:
-        base_path = _resolve(base_raw, [job_path.parent])
+        base_path = _resolve(
+            base_raw,
+            [resolve_project_root(job_path), job_path.parent],
+        )
         if base_path.is_file():
             try:
                 base_payload = _load_json_object(base_path)
@@ -696,6 +703,8 @@ def validate_final_project(
         job_ok = False
         errors.append(f"job_state_unreadable: {exc}")
 
+    project_root = resolve_project_root(job_path)
+
     root: ET.Element | None = None
     if kdenlive.is_file():
         try:
@@ -746,7 +755,9 @@ def validate_final_project(
     audio_manifest_declared = "audio" in manifest_map
     referenced_mp4: set[Path] = set()
     for stage, raw_path in manifest_map.items():
-        manifest_path = _resolve(raw_path, [job_path.parent])
+        manifest_path = _resolve(
+            raw_path, [project_root, job_path.parent]
+        )
         checked += 1
         if not manifest_path.is_file():
             missing.append(str(manifest_path))
@@ -762,7 +773,12 @@ def validate_final_project(
             stage,
             payload,
             manifest_path.parent,
-            [job_path.parent, kdenlive.parent],
+            [
+                project_root,
+                job_path.parent,
+                kdenlive.parent,
+                out_dir,
+            ],
         ):
             checked += 1
             for candidate in candidates:
@@ -776,7 +792,9 @@ def validate_final_project(
 
     source_video = str(job.get("source_video") or "")
     source_resolved = (
-        _resolve(source_video, [job_path.parent]).resolve()
+        _resolve(
+            source_video, [project_root, job_path.parent]
+        ).resolve()
         if source_video
         else None
     )
@@ -826,12 +844,12 @@ def validate_final_project(
         warnings.append("audio manifest declared but missing/unreadable")
 
     catalogs = _load_catalogs(
-        [job_path.parent, kdenlive.parent, out_dir]
+        [project_root, job_path.parent, kdenlive.parent, out_dir]
     )
     attributions, incomplete = _collect_attributions(
         manifests,
         catalogs,
-        [job_path.parent, kdenlive.parent, out_dir],
+        [project_root, job_path.parent, kdenlive.parent, out_dir],
     )
     video_track_roles: dict[str, str] = {}
     if kdenlive_report is not None and int(
@@ -871,7 +889,7 @@ def validate_final_project(
             "incomplete_attributions: " + ", ".join(incomplete)
         )
     editorial_checks = _editorial_checks(
-        manifests, [job_path.parent, kdenlive.parent, out_dir]
+        manifests, [project_root, job_path.parent, kdenlive.parent, out_dir]
     )
     if editorial_checks["motion_missing_alpha"]:
         warnings.append("motion_webm_missing_alpha")
@@ -911,8 +929,13 @@ def validate_final_project(
     report_path: Path | None = None
     credits_path: Path | None = None
     if write_reports:
-        report_path = out_dir / "final_validation_report.json"
-        credits_path = out_dir / "CREDITS.md"
+        reports_dir = (
+            out_dir / "_dados" / "relatorios"
+            if uses_dados_layout(out_dir, job)
+            else out_dir
+        )
+        report_path = reports_dir / "final_validation_report.json"
+        credits_path = reports_dir / "CREDITS.md"
 
     result: dict[str, Any] = {
         "ok": ok,
@@ -943,7 +966,7 @@ def validate_final_project(
     }
 
     if write_reports and report_path is not None and credits_path is not None:
-        out_dir.mkdir(parents=True, exist_ok=True)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
         write_text_atomic(
             credits_path,
             _credits_markdown(attributions, kdenlive.name),

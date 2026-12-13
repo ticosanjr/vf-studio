@@ -451,17 +451,17 @@ def test_export_without_mp4_records_kdenlive_path(
     assert validation.ok is True
 
 
-def test_export_recut_only_writes_base_timeline_and_job(
+def test_export_kdenlive_only_writes_base_timeline_and_job(
     tmp_path: Path,
     make_mp4,
 ) -> None:
-    source = make_mp4("recut_only.mp4", seconds=1.0)
+    source = make_mp4("kdenlive_only.mp4", seconds=1.0)
     work, plan, _clips = _build_real_work(tmp_path, source)
-    output = tmp_path / "recut_only"
+    output = tmp_path / "kdenlive_only"
     payload = mcp_server._export_impl(
         str(work),
         str(output),
-        ["recut"],
+        ["kdenlive"],
         False,
     )
     assert payload["ok"] is True
@@ -471,7 +471,8 @@ def test_export_recut_only_writes_base_timeline_and_job(
         JobState,
     )
     assert job.base_video == ""
-    assert job.kdenlive_path == ""
+    assert job.kdenlive_path
+    assert Path(job.kdenlive_path).is_file()
     assert job.base_timeline_path
     assert Path(job.base_timeline_path).is_file()
     base = read_json_model(
@@ -953,3 +954,57 @@ def test_export_clean_layout_and_shared_publish(
     )
     assert cloned_job.hide_v1 is True
     assert cloned_job.layout_version == 2
+
+
+def test_export_preview_via_melt_real(tmp_path: Path, make_mp4) -> None:
+    if find_melt() is None:
+        pytest.skip(
+            "melt executable not found; set VF_MELT_PATH or install "
+            "Kdenlive to run the preview-via-melt test"
+        )
+    source = make_mp4("preview_melt.mp4", seconds=1.5)
+    work, plan, _clips = _build_real_work(tmp_path, source)
+    output = tmp_path / "preview_melt_out"
+
+    payload = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["preview"],
+        False,
+    )
+
+    assert payload["ok"] is True, payload["outputs"]
+    preview = payload["outputs"][0]
+    assert preview["target"] == "preview"
+    assert Path(str(preview["path"])).is_file()
+    assert Path(str(preview["project_path"])).is_file()
+    probe = media.probe_media(Path(str(preview["path"])))
+    assert abs(probe.duration_sec - plan.edited_duration_sec) <= 0.20
+
+
+def test_export_kdenlive_and_preview_share_one_project(
+    tmp_path: Path,
+    make_mp4,
+) -> None:
+    if find_melt() is None:
+        pytest.skip(
+            "melt executable not found; set VF_MELT_PATH or install "
+            "Kdenlive to run the shared-project preview test"
+        )
+    source = make_mp4("shared_project.mp4", seconds=1.5)
+    work, _plan, _clips = _build_real_work(tmp_path, source)
+    output = tmp_path / "shared_project_out"
+
+    payload = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["kdenlive", "preview"],
+        False,
+    )
+
+    assert payload["ok"] is True, payload["outputs"]
+    by_target = {item["target"]: item for item in payload["outputs"]}
+    assert Path(str(by_target["preview"]["path"])).is_file()
+    assert Path(str(by_target["preview"]["project_path"])).resolve() == Path(
+        str(by_target["kdenlive"]["path"])
+    ).resolve()

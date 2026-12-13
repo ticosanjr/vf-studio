@@ -1,9 +1,9 @@
-# vf-cut v4.5.0
+# vf-cut v5.0.0
 
 Motor standalone de decupagem **Clipe-Primeiro / Silêncio-Primeiro** para
 vídeos falados. Detecta fala com gate dual-band, transcreve apenas os clipes,
-planeja cortes determinísticos, aplica guardas editoriais e exporta MP4,
-Projetos NLE e Recut.
+planeja cortes determinísticos, aplica guardas editoriais, exporta o
+projeto Kdenlive e, opt-in, MP4 `preview`/`final` renderizado via melt.
 
 ## Instalação em 2 passos
 
@@ -36,9 +36,9 @@ No Windows, o instalador encerra `vf-cut-mcp.exe`, seta `PYTHONUTF8=1` e
 `PYTHONIOENCODING=utf-8` e grava essas variáveis no `opencode.json`; o
 `setup_local.py` preserva outras configurações existentes.
 
-## Arquitetura real v4.5.0
+## Arquitetura real v5.0.0
 
-1. **Gate Recut dual-band** (`clips.py`): RMS + fricativas `2,5–7,5 kHz`,
+1. **Gate dual-band** (`clips.py`): RMS + fricativas `2,5–7,5 kHz`,
    snap acústico, proteção de `/s/` final, offset A/V OBS clampado em
    `[-0,5, 0,5] s` e preservação de blocos `non_speech_audio`.
 2. **Auto-Glossário** (`asr.py`): com `sample_only=True`, transcreve até
@@ -100,10 +100,13 @@ No Windows, o instalador encerra `vf-cut-mcp.exe`, seta `PYTHONUTF8=1` e
    retórica idêntica e nunca em autocorreção; liste no relatório final.
    Guardas adicionais: retake curto, conteúdo único/data exclusiva,
    `excise_ranges`/`discard_ranges` e CTA editorial único.
-9. **Exportação** (`render.py` e `nle.py`): preview/final MP4, Resolve,
-   Premiere, Kdenlive e Recut com validação de frames, loudness e offsets.
+9. **Exportação** (`nle.py` + `vf_core.melt`): `kdenlive` (default) e
+   `preview`/`final` MP4 opt-in renderizando o `.kdenlive` gerado via
+   melt — fail-closed `melt_missing` sem melt — com validação de
+   frames/duração; exports concorrentes são serializados por lock de
+   `work_dir`. Targets legados retornam `unsupported_export_target`.
 10. **Autonomia**: `AGENTS.md` define um único bloco inicial com
-    `tight` + `hard` + `kdenlive` (`preview`/`recut` são opt-in); depois disso, zero perguntas até
+    `tight` + `hard` + `kdenlive` (`preview`/`final` são opt-in via melt); depois disso, zero perguntas até
     o export.
 
 ### Planner modular v4.3.0
@@ -140,7 +143,7 @@ Ajustes editoriais/acústicos da v4.3.0:
 6. `planner_gates` blinda `C56`, `C88`, `C90`, `C98`, `C61`, `C89`, `C34`,
    `C69`, `C10`, `C58` e `C120→C124`.
 
-### Instaladores separados v4.5.0
+### Instaladores separados v5.0.0
 
 O core e o cut têm instaladores e pastas independentes:
 
@@ -153,7 +156,7 @@ O core e o cut têm instaladores e pastas independentes:
 A ponte entre os dois é feita pelos arquivos `edited_transcript.json` e
 `job_state.json` gerados no `cut_plan`/`cut_export`.
 
-**Aplicando o preset v4.5.0:** rode `instalar_vf_cut.bat` e
+**Aplicando o preset v5.0.0:** rode `instalar_vf_cut.bat` e
 `preparar_pasta_vf_cut.bat` uma vez; depois rode
 `cut_health(work_dir, probe_aligner=True)` e confirme `aligner.probe.ok: true`.
 O `opencode.json` deve conter `PYTHONUTF8=1` e `PYTHONIOENCODING=utf-8`.
@@ -168,7 +171,8 @@ próximas execuções o cache do ASR é reutilizado.
 | `cut_analyze` | Detecta clipes e transcreve fala; aceita `sample_only`. |
 | `cut_transcript` | Lista clipes com `start_sec`/`end_sec`, flags e palavras. |
 | `cut_plan` | Gate Triplo, `excise_ranges`, gaps visuais, `verify_audio`, `verify_passed`, `confirm_verify_clip_ids`, `aligned_clip_ids`, `aligner_error` e `dry_run`. |
-| `cut_export` | Preview, final, 3 NLEs e Recut; `require_verify=True` bloqueia gates pendentes. |
+| `cut_export` | Kdenlive (default) e MP4 `preview`/`final` opt-in via melt; `require_verify=True` bloqueia gates pendentes. |
+| `cut_reuse_or_status` | Reusa a base verificada do `_vf_cache/` (clone) ou diagnostica cache miss sem rodar Whisper. |
 | `cut_locate_phrase` | Localiza palavra/frase no transcript pré-corte com `clip_id`, índices de palavra e `numbered_words` exatos. |
 
 O playbook operacional está em `AGENTS.md`.

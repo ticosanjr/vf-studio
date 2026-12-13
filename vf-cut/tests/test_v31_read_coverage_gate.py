@@ -237,7 +237,7 @@ def test_public_cut_plan_requires_full_read_by_default() -> None:
     assert properties["require_full_read"]["default"] is True
 
 
-def test_recut_export_reports_project_beside_source(tmp_path: Path) -> None:
+def test_unsupported_export_target_is_rejected(tmp_path: Path) -> None:
     work = tmp_path / "work"
     _write_minimal_work(work, count=5)
     mcp_server._transcript_impl(str(work), 0, 40)
@@ -250,8 +250,7 @@ def test_recut_export_reports_project_beside_source(tmp_path: Path) -> None:
         dry_run=True,
     )
 
-    assert payload["ok"] is True
-    recut_output = next(
-        item for item in payload["outputs"] if item["target"] == "recut"
-    )
-    assert recut_output["recut_saved_beside_source"] is True
+    assert payload["ok"] is False
+    assert payload["error_code"] == "unsupported_export_target"
+    assert payload["unsupported_targets"] == ["recut"]
+    assert payload["supported_targets"] == ["kdenlive", "preview", "final"]

@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from vf_cut import mcp_server, media, models, planner, render, verify
+from vf_cut import mcp_server, media, models, planner, verify
 
 
 def _word_clip(
@@ -231,33 +231,38 @@ def test_concurrent_exports_use_isolated_render_work_dirs(
 
 
 @pytest.mark.integration
-def test_concurrent_renders_same_work_dir_are_serialized(
+def test_concurrent_exports_same_work_dir_are_serialized(
     tmp_path: Path,
     make_mp4,
 ) -> None:
     source = make_mp4("same.mp4", seconds=1.2)
     plan = _plan_for_source(source)
     work = tmp_path / "render_work"
-    outputs = [tmp_path / "one.mp4", tmp_path / "two.mp4"]
+    _write_plan(work, plan)
+    out_dirs = [tmp_path / "one", tmp_path / "two"]
 
-    def render_one(output: Path) -> Path:
-        return render.render_mp4(
-            plan,
-            output,
-            mode="preview",
-            work_dir=work,
+    def export_one(output_dir: Path) -> dict[str, object]:
+        return mcp_server._export_impl(
+            str(work),
+            str(output_dir),
+            ["preview"],
+            False,
             preview_height=360,
             preview_fps=30,
-            cleanup_temp=True,
         )
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        rendered = list(executor.map(render_one, outputs))
+        results = list(executor.map(export_one, out_dirs))
 
+    assert all(result["ok"] is True for result in results)
+    rendered = [
+        Path(str(result["outputs"][0]["path"]))  # type: ignore[index]
+        for result in results
+    ]
     for path in rendered:
         assert path.is_file()
-        info = render.probe_stream_info(path)
-        assert abs(info.video_duration - plan.edited_duration_sec) <= 0.1
+        info = media.probe_media(path)
+        assert abs(info.duration_sec - plan.edited_duration_sec) <= 0.1
 
 
 def test_verify_audio_preserves_saved_plan(

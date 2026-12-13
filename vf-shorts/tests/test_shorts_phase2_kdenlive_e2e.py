@@ -794,6 +794,18 @@ def test_short_qa_sheet_generated_vertical(tmp_path: Path) -> None:
     sheet = Path(result.qa_sheet_path)
     assert sheet.is_file()
     assert sheet.name == "qa_contact_sheet.png"
+    short_root = Path(result.output_dir)
+    reports_dir = short_root / "_dados" / "relatorios"
+    assert sheet.resolve() == (
+        reports_dir / "qa_contact_sheet.png"
+    ).resolve()
+    assert (reports_dir / "qa_report.html").is_file()
+    assert not (short_root / "qa_contact_sheet.png").exists()
+    assert not (short_root / "qa_report.html").exists()
+    root_files = {
+        path.name for path in short_root.iterdir() if path.is_file()
+    }
+    assert root_files == {Path(result.kdenlive_path).name}
     with Image.open(sheet) as image:
         width, height = image.size
     assert height > width

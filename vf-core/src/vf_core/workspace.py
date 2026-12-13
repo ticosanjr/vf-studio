@@ -62,6 +62,56 @@ def resolve_shared_cache_dir(
     return Path(output_dir) / "cache"
 
 
+def resolve_project_root(
+    source: Path | str | JobState,
+) -> Path:
+    """Project root for a job file, project path or ``JobState``.
+
+    Walks up from ``source`` to the parent of any ``_dados/``
+    ancestor (layout-v2 paths such as ``_dados/state/<job>.json``
+    or ``_dados/legendas/<stem>.ass``); legacy root-level files
+    resolve to their own parent directory, and a directory resolves
+    to itself.
+    """
+    if isinstance(source, JobState):
+        return Path(source.project_dir).expanduser().resolve()
+    path = Path(source).expanduser().resolve()
+    if path.is_dir() or path.suffix == "":
+        for ancestor in (path, *path.parents):
+            if ancestor.name == "_dados":
+                return ancestor.parent
+        return path
+    for ancestor in path.parents:
+        if ancestor.name == "_dados":
+            return ancestor.parent
+    return path.parent
+
+
+def uses_dados_layout(
+    output_dir: Path | str,
+    job: JobState | dict[str, Any] | None = None,
+) -> bool:
+    """True when the project uses the clean ``_dados/`` layout.
+
+    A ``layout_version >= 2`` job always qualifies; otherwise the
+    presence of ``_dados/`` under the resolved project root (or
+    directly under ``output_dir``) decides. Layout-v1 projects
+    without ``_dados/`` keep root-level behavior.
+    """
+    if job is not None:
+        version: Any = None
+        if isinstance(job, dict):
+            version = job.get("layout_version")
+        else:
+            version = getattr(job, "layout_version", None)
+        if isinstance(version, (int, float)) and version >= 2:
+            return True
+    root = Path(output_dir).expanduser()
+    if (root / "_dados").is_dir():
+        return True
+    return (resolve_project_root(root) / "_dados").is_dir()
+
+
 class SearchCache:
     """Tiny JSON cache with per-entry TTL (default 24 h)."""
 

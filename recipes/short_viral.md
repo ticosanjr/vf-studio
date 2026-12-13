@@ -30,18 +30,16 @@ pasta raiz"*.
 5. **Áudio (`vf-audio`)**: música ducked + SFX sutis nas trocas.
 6. **Legendas (`vf-captions`)**: `mode="full"`, preset
    `opus_punch`, zero piscar, reaproveitando o CTC embutido;
-   `caption_size="grande"`, `caption_position="lower_third"`, com
-   vários B-rolls distintos (sem loop excessivo).
+   `caption_size="grande"`, `caption_position="lower_third"`.
 
 ## Entrega
 
-Mostre o `short_XX.kdenlive`, o `qa_contact_sheet.png` (**inspecione-o
-visualmente** antes do relatório) e o
+Mostre o `short_XX.kdenlive`, o `qa_contact_sheet.png` e o
 `SHORTS_UPLOAD.md`; render opt-in via `shorts_render` só se pedirem.
 
 ## Organização final
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
 apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (apresentador
+vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (apresentador
 centralizado nos Shorts) antes do relatório.

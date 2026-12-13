@@ -14,7 +14,19 @@
   "local_sfx_dir": "",
   "local_broll_dir": "",
   "default_glossary": [
-    "Bernardes AI"
+    "Bernardes AI",
+    "IA",
+    "OpenAI",
+    "Anthropic",
+    "Claude",
+    "ChatGPT",
+    "Gemini",
+    "DeepSeek",
+    "n8n",
+    "MCP",
+    "GitHub",
+    "API",
+    "LLM"
   ],
   "caption_size": "pequena",
   "caption_position": "bottom"
