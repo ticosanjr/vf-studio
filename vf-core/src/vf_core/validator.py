@@ -415,6 +415,137 @@ def _credits_markdown(
     return "\n".join(lines)
 
 
+def _xml_filter_property(element: ET.Element, name: str) -> str:
+    for prop in element.findall("property"):
+        if prop.get("name") == name:
+            return prop.text or ""
+    return ""
+
+
+def _short_double_crop_detected(root: ET.Element | None) -> bool:
+    """True when a portrait V1 clip stacks crop + oversized qtblend."""
+    if root is None:
+        return False
+    profile = root.find("profile")
+    if profile is None:
+        return False
+    try:
+        canvas_w = int(profile.get("width") or 0)
+        canvas_h = int(profile.get("height") or 0)
+    except (TypeError, ValueError):
+        return False
+    if canvas_w <= 0 or canvas_h <= canvas_w:
+        return False
+    # Restrict to the first video tractor (V1): bottom-cover clips
+    # on V2 legitimately combine crop + oversized qtblend.
+    playlists_by_id = {
+        playlist.get("id"): playlist
+        for playlist in root.findall("playlist")
+    }
+    v1_playlists: list[ET.Element] = []
+    for tractor in root.findall("tractor"):
+        track_elems = tractor.findall("track")
+        if not track_elems:
+            continue
+        if any(track.get("hide") == "video" for track in track_elems):
+            continue
+        v1_playlists = [
+            playlists_by_id[track.get("producer")]
+            for track in track_elems
+            if track.get("producer") in playlists_by_id
+        ]
+        break
+    entries: list[ET.Element] = []
+    if v1_playlists:
+        for playlist in v1_playlists:
+            entries.extend(playlist.findall("entry"))
+    else:
+        entries = root.findall(".//playlist/entry")
+    for entry in entries:
+        has_crop = False
+        oversized = False
+        for item in entry.findall("filter"):
+            service = _xml_filter_property(item, "mlt_service")
+            if service == "avfilter.crop":
+                has_crop = True
+            elif service == "qtblend":
+                rect = _xml_filter_property(item, "rect")
+                first = rect.split(";")[0]
+                values = first.split("=", 1)[-1].split()
+                if len(values) >= 3:
+                    try:
+                        rect_w = float(values[2])
+                    except ValueError:
+                        continue
+                    if rect_w > 1.5 * canvas_w:
+                        oversized = True
+        if has_crop and oversized:
+            return True
+    return False
+
+
+def _dark_channel_stats(
+    manifests: list[tuple[str, Path, dict[str, Any]]],
+    job: dict[str, Any],
+    job_path: Path,
+) -> tuple[float, int]:
+    """Return (broll coverage %, uncovered-gap count) for hide_v1 jobs."""
+    intervals: list[tuple[float, float]] = []
+    max_end = 0.0
+    for stage, _path, payload in manifests:
+        if stage != "broll":
+            continue
+        assets = payload.get("assets")
+        if not isinstance(assets, list):
+            continue
+        for asset in assets:
+            if not isinstance(asset, dict) or asset.get("approved") is False:
+                continue
+            try:
+                start = float(asset.get("start_sec") or 0.0)
+                end = float(asset.get("end_sec") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if end > start:
+                intervals.append((start, end))
+                max_end = max(max_end, end)
+    span = max_end
+    base_raw = str(job.get("base_timeline_path") or "")
+    if base_raw:
+        base_path = _resolve(base_raw, [job_path.parent])
+        if base_path.is_file():
+            try:
+                base_payload = _load_json_object(base_path)
+                span = max(
+                    span,
+                    float(base_payload.get("edited_duration_sec") or 0.0),
+                )
+            except (OSError, ValueError, json.JSONDecodeError):
+                pass
+    if span <= 0:
+        return 0.0, 0
+    merged: list[tuple[float, float]] = []
+    for start, end in sorted(intervals):
+        start = max(0.0, start)
+        end = min(span, end)
+        if end <= start:
+            continue
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    covered = sum(end - start for start, end in merged)
+    gaps = 0
+    cursor = 0.0
+    for start, end in merged:
+        if start > cursor + 1e-9:
+            gaps += 1
+        cursor = max(cursor, end)
+    if cursor < span - 1e-9:
+        gaps += 1
+    return covered / span * 100.0, gaps
+
+
 def _editorial_checks(
     manifests: list[tuple[str, Path, dict[str, Any]]],
     bases: list[Path],
@@ -746,6 +877,23 @@ def validate_final_project(
         warnings.append("motion_webm_missing_alpha")
     if editorial_checks.get("cross_stage_duplicate_sources"):
         warnings.append("cross_stage_duplicate_source")
+    editorial_checks["short_double_crop_detected"] = (
+        _short_double_crop_detected(root)
+    )
+    _hide_v1_job = bool(job.get("hide_v1")) if isinstance(job, dict) else False
+    _coverage_pct, _black_gaps = (
+        _dark_channel_stats(manifests, job, job_path)
+        if _hide_v1_job
+        else (100.0, 0)
+    )
+    editorial_checks["dark_channel_coverage_pct"] = round(
+        _coverage_pct, 2
+    )
+    editorial_checks["dark_channel_black_gaps"] = _black_gaps
+    if _hide_v1_job and (_coverage_pct < 99.0 or _black_gaps > 0):
+        warnings.append("dark_channel_black_gaps")
+    if editorial_checks["short_double_crop_detected"]:
+        errors.append("short_double_crop_detected")
 
     ok = bool(
         job_ok
@@ -753,6 +901,7 @@ def validate_final_project(
         and internal_added_ok
         and files_ok
         and mp4_ok
+        and not editorial_checks["short_double_crop_detected"]
         and not (
             strict_editorial
             and editorial_checks["motion_missing_alpha"]

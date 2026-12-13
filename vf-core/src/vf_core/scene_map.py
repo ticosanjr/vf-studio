@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import statistics
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -164,43 +165,139 @@ def build_scene_map(
         )
         for clip in ordered:
             edited_start = clip.timeline_in_frame / fps
-            edited_end = (
-                clip.timeline_in_frame + clip.duration_frames
-            ) / fps
             source_start = clip.source_in_frame / fps
-            source_end = (
-                clip.source_in_frame + clip.duration_frames
-            ) / fps
-            source_mid_frame = clip.source_in_frame + max(
-                0, clip.duration_frames // 2
-            )
-            capture.set(cv2.CAP_PROP_POS_FRAMES, int(source_mid_frame))
-            ok, frame = capture.read()
-            if not ok or frame is None:
-                cx, cy, bw, bh, has_face = 0.5, 0.5, 0.0, 0.0, False
-                density = 0.0
+            duration_sec = clip.duration_frames / fps
+            if duration_sec <= 8.0:
+                sample_offsets = [max(0, clip.duration_frames // 2)]
             else:
-                cx, cy, bw, bh, has_face = _detect_face(cv2, frame)
-                density = _edge_density(cv2, frame)
-            in_corner, is_screen = _classify_segment(
-                cx=cx, cy=cy, bw=bw, has_face=has_face, edge_density=density
-            )
-            segments.append(
-                SceneSegment(
-                    start_sec=round(float(edited_start), 6),
-                    end_sec=round(float(edited_end), 6),
-                    source_start_sec=round(float(source_start), 6),
-                    source_end_sec=round(float(source_end), 6),
-                    cx=round(float(cx), 6),
-                    cy=round(float(cy), 6),
-                    bw=round(float(bw), 6),
-                    bh=round(float(bh), 6),
-                    has_face=bool(has_face),
-                    in_corner=bool(in_corner),
-                    is_screen_recording=bool(is_screen),
-                    edge_density=round(float(density), 6),
+                sample_offsets = []
+                rel_sec = 2.25
+                while rel_sec < duration_sec:
+                    sample_offsets.append(
+                        min(
+                            clip.duration_frames - 1,
+                            int(round(rel_sec * fps)),
+                        )
+                    )
+                    rel_sec += 4.5
+            samples: list[dict[str, float]] = []
+            for offset in sample_offsets:
+                capture.set(
+                    cv2.CAP_PROP_POS_FRAMES,
+                    int(clip.source_in_frame + offset),
                 )
-            )
+                ok, frame = capture.read()
+                if not ok or frame is None:
+                    cx_i, cy_i, bw_i, bh_i, face_i = (
+                        0.5,
+                        0.5,
+                        0.0,
+                        0.0,
+                        False,
+                    )
+                    density_i = 0.0
+                else:
+                    cx_i, cy_i, bw_i, bh_i, face_i = _detect_face(
+                        cv2, frame
+                    )
+                    density_i = _edge_density(cv2, frame)
+                corner_i, screen_i = _classify_segment(
+                    cx=cx_i,
+                    cy=cy_i,
+                    bw=bw_i,
+                    has_face=face_i,
+                    edge_density=density_i,
+                )
+                samples.append(
+                    {
+                        "rel_sec": offset / fps,
+                        "cx": float(cx_i),
+                        "cy": float(cy_i),
+                        "bw": float(bw_i),
+                        "bh": float(bh_i),
+                        "has_face": 1.0 if face_i else 0.0,
+                        "in_corner": 1.0 if corner_i else 0.0,
+                        "is_screen": 1.0 if screen_i else 0.0,
+                        "density": float(density_i),
+                    }
+                )
+            # Group consecutive samples by screen-recording flag;
+            # group bounds sit at midpoints between sample instants.
+            groups: list[list[dict[str, float]]] = []
+            for sample in samples:
+                if (
+                    groups
+                    and groups[-1][-1]["is_screen"]
+                    == sample["is_screen"]
+                ):
+                    groups[-1].append(sample)
+                else:
+                    groups.append([sample])
+            boundaries = [0.0]
+            for left, right in zip(groups, groups[1:], strict=False):
+                boundaries.append(
+                    (
+                        left[-1]["rel_sec"] + right[0]["rel_sec"]
+                    )
+                    / 2.0
+                )
+            boundaries.append(duration_sec)
+            for group_index, group in enumerate(groups):
+                rel_start = boundaries[group_index]
+                rel_end = boundaries[group_index + 1]
+                face_samples = [
+                    item for item in group if item["has_face"]
+                ]
+                if face_samples:
+                    cx_g = statistics.median(
+                        item["cx"] for item in face_samples
+                    )
+                    cy_g = statistics.median(
+                        item["cy"] for item in face_samples
+                    )
+                    bw_g = statistics.median(
+                        item["bw"] for item in face_samples
+                    )
+                    bh_g = statistics.median(
+                        item["bh"] for item in face_samples
+                    )
+                else:
+                    cx_g, cy_g, bw_g, bh_g = 0.5, 0.5, 0.0, 0.0
+                segments.append(
+                    SceneSegment(
+                        start_sec=round(
+                            float(edited_start + rel_start), 6
+                        ),
+                        end_sec=round(
+                            float(edited_start + rel_end), 6
+                        ),
+                        source_start_sec=round(
+                            float(source_start + rel_start), 6
+                        ),
+                        source_end_sec=round(
+                            float(source_start + rel_end), 6
+                        ),
+                        cx=round(float(cx_g), 6),
+                        cy=round(float(cy_g), 6),
+                        bw=round(float(bw_g), 6),
+                        bh=round(float(bh_g), 6),
+                        has_face=bool(face_samples),
+                        in_corner=any(
+                            item["in_corner"] for item in group
+                        ),
+                        is_screen_recording=bool(
+                            group[0]["is_screen"]
+                        ),
+                        edge_density=round(
+                            float(
+                                statistics.median(
+                                    item["density"] for item in group
+                                )
+                            ),
+                            6,
+                        ),
+                    )
+                )
     finally:
         capture.release()
     scene_map = SceneMap(

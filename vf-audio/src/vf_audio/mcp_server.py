@@ -367,6 +367,7 @@ def audio_suggest_cues_impl(
         min_sfx_gap_sec=min_sfx_gap_sec,
         basic_only=basic_only,
         occupancy=occupancy,
+        hide_v1=bool(getattr(_profile, "hide_v1", False)),
     )
     if not _profile.music_enabled:
         cues = [cue for cue in cues if cue.kind != "music"]

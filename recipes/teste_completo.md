@@ -18,6 +18,13 @@ Ao adicionar um MCP futuro ao `mcp_registry.json`, some a etapa dele aqui.
 > todo `text_behind` entra em modo letreiro fallback
 > `matte_model_not_cached_sign_only_fallback`, sem baixar nada).
 
+Reuso global (antes de decupar): rode `vf-core cache-status <video>`
+(ou `cut_reuse_or_status`) — havendo decupagem verificada no
+`_vf_cache/` do vídeo, clone direto via `vf-core clone-base-job`
+(**zero re-execução de Whisper**; um Whisper só por vídeo entre
+todos os projetos); só rode o `vf-cut` completo sem cache ou
+para ajuste pedido na decupagem.
+
 ## Passo 0 — Descoberta do vídeo raiz
 
 1. Liste arquivos de vídeo (`*.mp4`, `*.mkv`, `*.mov`) diretamente na pasta
@@ -129,7 +136,7 @@ recompila, valida, atualiza `CREDITS.md` e o dashboard) ou passando
 só com `allow_matte_download=True` explícito se quiser `text_behind`
 real; com `matte_ok=false` e `text_behind` no projeto, rode
 `baixar_assets.bat --fetch-matte` antes) →
-`motion_suggest_camera_fx` (só ênfases semânticas reais — hook,
+`motion_suggest_camera_fx(mode="hybrid")` (só ênfases semânticas reais — hook,
 pivô, métrica com unidade, pergunta, fechamento — desviando de
 B-roll/WebMs e com snap às bordas reais da `V1`) →
 `motion_apply` direto, de preferência `background=True` +
@@ -344,3 +351,10 @@ etapa ficou sem mídia externa, registre os `warnings` retornados e continue
 as demais etapas sem inventar mídia procedural. Se o browser local ou o
 extra `[matte]` estiverem ausentes, reporte as etapas de `vf-motion`
 afetadas e siga com o restante.
+
+## Organização final
+
+Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
+vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (apresentador
+centralizado nos Shorts) antes do relatório.

@@ -159,6 +159,8 @@ class JobState(BaseModel):
     completed_stages: list[str] = Field(default_factory=list)
     skipped_stages: list[str] = Field(default_factory=list)
     stale_stages: list[str] = Field(default_factory=list)
+    layout_version: int = 1
+    video_fingerprint: str = ""
     manifests: dict[str, str] = Field(default_factory=dict)
 
 

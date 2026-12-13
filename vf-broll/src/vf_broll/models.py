@@ -79,6 +79,7 @@ class BrollSlotSuggestion(BaseModel):
     anchor_word: str = ""
     anchor_word_sec: float = 0.0
     covered_text: str = ""
+    transition: Literal["auto", "fade", "cut"] = "auto"
 
     @model_validator(mode="after")
     def _check_bounds(self) -> BrollSlotSuggestion:

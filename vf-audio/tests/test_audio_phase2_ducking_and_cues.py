@@ -1138,3 +1138,69 @@ def test_ducking_envelope_short_pause_no_pumping() -> None:
     for offset, db in by_offset.items():
         if offset >= 168:
             assert db == -30.0
+
+
+def test_ducking_sentence_path_unified_anti_pumping() -> None:
+    # Pause of 0.55 s between sentences: stays ducked (no rise).
+    keyframes = build_ducking_keyframes(
+        0.0,
+        6.0,
+        [(1.0, 3.0), (3.55, 5.0)],
+        fps_num=30,
+        fps_den=1,
+    )
+    by_offset = {
+        int(item["frame_offset"]): float(item["db"])
+        for item in keyframes
+    }
+    for offset in range(90, 107):
+        if offset in by_offset:
+            assert by_offset[offset] == -30.0
+
+    # Tail pause of 0.30 s: never rises in the final 0.50 s.
+    tail = build_ducking_keyframes(
+        0.0,
+        2.4,
+        [(1.0, 2.1)],
+        fps_num=30,
+        fps_den=1,
+    )
+    tail_by_offset = {
+        int(item["frame_offset"]): float(item["db"]) for item in tail
+    }
+    for offset, db in tail_by_offset.items():
+        if offset >= 57:
+            assert db == -30.0
+
+
+def test_build_normalized_dialogue_wav_cache_reuse(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_audio import dialogue as dialogue_module
+
+    monkeypatch.setenv(
+        "VF_STUDIO_VIDEO_CACHE_DIR", str(tmp_path / "sharedcache")
+    )
+    video = _make_video(tmp_path / "quiet_cache.mp4", volume_db=-7)
+    base = base_timeline_from_video(video)
+    dest1 = tmp_path / "one" / "dialogue_a1_norm.wav"
+    dest2 = tmp_path / "two" / "dialogue_a1_norm.wav"
+    calls = {"count": 0}
+    real_run = dialogue_module.run_ffmpeg_safe
+
+    def counting_run(*args, **kwargs):
+        calls["count"] += 1
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(
+        dialogue_module, "run_ffmpeg_safe", counting_run
+    )
+    first = build_normalized_dialogue_wav(base, dest1)
+    assert dest1.is_file()
+    assert calls["count"] > 0
+    after_first = calls["count"]
+    second = build_normalized_dialogue_wav(base, dest2)
+    assert dest2.is_file()
+    assert calls["count"] == after_first
+    assert second["measured_lufs"] == first["measured_lufs"]

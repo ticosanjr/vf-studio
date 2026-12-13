@@ -1,8 +1,10 @@
 {
   "name": "aula_limpa",
-  "description": "",
+  "description": "Aula Limpa — aulas diretas só com voz, sem distração visual",
   "theme": "bernardes_ai",
   "caption_preset": "editorial_gold",
+  "caption_size": "media",
+  "caption_position": "bottom",
   "caption_mode": "smart",
   "voice_polish": "broadcast",
   "ducking_mode": "tight_adaptive",
@@ -13,7 +15,20 @@
   "local_music_dir": "",
   "local_sfx_dir": "",
   "local_broll_dir": "",
-  "default_glossary": [],
+  "default_glossary": [
+    "IA",
+    "OpenAI",
+    "Anthropic",
+    "Claude",
+    "ChatGPT",
+    "Gemini",
+    "DeepSeek",
+    "n8n",
+    "MCP",
+    "GitHub",
+    "API",
+    "LLM"
+  ],
   "smart_captions_per_min": 1.5,
   "smart_captions_window_sec": 60.0,
   "captions_allow_over_broll": false,
@@ -25,7 +40,5 @@
   "motion_graphics_enabled": true,
   "music_enabled": false,
   "sfx_enabled": false,
-  "hide_v1": false,
-  "caption_size": "media",
-  "caption_position": "bottom"
+  "hide_v1": false
 }

@@ -11,6 +11,7 @@ from vf_core.contracts import (
     AssetEntry,
     JobState,
     StageManifest,
+    read_json_model,
     write_json_atomic,
 )
 from vf_core.envelope import (
@@ -1992,3 +1993,215 @@ def test_glued_broll_v2_seam_has_no_black_fade(
                 collected.append(item)
     assert fades_by_file.get("first.mp4") == ["fade_from_black"]
     assert fades_by_file.get("second.mp4") == ["fade_to_black"]
+
+
+def test_hide_v1_closes_small_broll_gap_and_utf8_guides(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    first = tmp_path / "first.mp4"
+    first.write_bytes(b"first")
+    second = tmp_path / "second.mp4"
+    second.write_bytes(b"second")
+    fade_meta = {
+        "video_fade_in_frames": 12,
+        "video_fade_out_frames": 12,
+    }
+    broll = _manifest(
+        stage="broll",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="first",
+                stage="broll",
+                kind="video",
+                path=str(first),
+                start_sec=0.0,
+                end_sec=5.0,
+                duration_sec=5.0,
+                z_hint=10,
+                meta=dict(fade_meta),
+            ),
+            AssetEntry(
+                asset_id="second",
+                stage="broll",
+                kind="video",
+                path=str(second),
+                start_sec=5.1,
+                end_sec=10.0,
+                duration_sec=4.9,
+                z_hint=10,
+                meta=dict(fade_meta),
+            ),
+        ],
+    )
+    manifest_path = _write_manifest(tmp_path, "broll.json", broll)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={"broll": str(manifest_path)},
+    )
+    job = read_json_model(job_path, JobState).model_copy(
+        update={"hide_v1": True}
+    )
+    write_json_atomic(job_path, job)
+    output = tmp_path / "dark_gap.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    root = ET.parse(output).getroot()
+    blanks = [
+        blank.get("length")
+        for blank in root.findall(".//blank")
+        if blank.get("length") not in (None, "00:00:00.000")
+    ]
+    assert blanks == []
+    raw = output.read_bytes().decode("utf-8")
+    assert "Início" in raw
+    assert "InÃ" not in raw
+
+
+def test_envelope_drops_oversized_qtblend_with_crop(
+    tmp_path: Path,
+) -> None:
+    timeline, base_path = _base_timeline(tmp_path)
+    source = Path(timeline.source_video)
+    first = tmp_path / "first.mp4"
+    first.write_bytes(b"first")
+    broll = _manifest(
+        stage="broll",
+        base_video=str(source),
+        assets=[
+            AssetEntry(
+                asset_id="first",
+                stage="broll",
+                kind="video",
+                path=str(first),
+                start_sec=0.0,
+                end_sec=5.0,
+                duration_sec=5.0,
+                z_hint=10,
+                meta={
+                    "crop": {
+                        "left": 656,
+                        "right": 656,
+                        "top": 0,
+                        "bottom": 0,
+                    },
+                    "transform_keyframes": [
+                        {
+                            "frame_offset": 0,
+                            "x": -1571,
+                            "y": 0,
+                            "width": 3413,
+                            "height": 1920,
+                        }
+                    ],
+                },
+            )
+        ],
+    )
+    manifest_path = _write_manifest(tmp_path, "broll.json", broll)
+    _job, job_path = _job_state(
+        tmp_path,
+        base_timeline_path=base_path,
+        source_video=source,
+        manifests={"broll": str(manifest_path)},
+    )
+    output = tmp_path / "double_crop.kdenlive"
+    compile_envelope_kdenlive(job_path, output)
+    raw = output.read_text(encoding="utf-8")
+    assert "avfilter.crop" in raw
+    assert "3413" not in raw
+
+
+def test_scene_map_subdivides_long_segment_by_classification(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace as _NS
+
+    import numpy as _np
+
+    from vf_core import scene_map as scene_module
+    from vf_core.scene_map import build_scene_map
+
+    class _FakeCapture:
+        def __init__(self, _path: str) -> None:
+            self.position = 0
+
+        def isOpened(self) -> bool:
+            return True
+
+        def set(self, _prop: int, value: float) -> bool:
+            self.position = int(value)
+            return True
+
+        def read(self):
+            frame = _np.zeros((360, 640, 3), dtype=_np.uint8)
+            frame[0, 0, 0] = self.position // 30
+            return True, frame
+
+        def release(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        scene_module,
+        "_import_cv2",
+        lambda: _NS(
+            VideoCapture=_FakeCapture, CAP_PROP_POS_FRAMES=5
+        ),
+    )
+
+    def _fake_detect(_cv2: object, frame: object):
+        sec = int(frame[0, 0, 0])  # type: ignore[index]
+        if sec < 9:
+            return 0.73, 0.5, 0.2, 0.2, True
+        return 0.5, 0.5, 0.0, 0.0, False
+
+    def _fake_density(_cv2: object, frame: object) -> float:
+        sec = int(frame[0, 0, 0])  # type: ignore[index]
+        return 0.01 if sec < 9 else 0.2
+
+    monkeypatch.setattr(scene_module, "_detect_face", _fake_detect)
+    monkeypatch.setattr(
+        scene_module, "_edge_density", _fake_density
+    )
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"fake")
+    clip = KdenliveClipItem(
+        asset_id="source",
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=18 * 30,
+        av_group_key="cut-1",
+    )
+    base = BaseTimeline(
+        source_video=str(video),
+        edited_duration_sec=18.0,
+        profile=_profile(),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(video),
+                kind="video",
+                duration_frames=18 * 30,
+                width=1280,
+                height=720,
+                fps_num=30,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=[clip]),
+            KdenliveTrackSpec(name="V1", kind="video", clips=[clip]),
+        ],
+    )
+    scene_map = build_scene_map(base, tmp_path / "scene_map.json")
+    assert len(scene_map.segments) == 2
+    first, second = scene_map.segments
+    assert first.is_screen_recording is False
+    assert first.cx == pytest.approx(0.73)
+    assert second.is_screen_recording is True
+    assert second.start_sec == pytest.approx(9.0)
+    assert second.end_sec == pytest.approx(18.0)

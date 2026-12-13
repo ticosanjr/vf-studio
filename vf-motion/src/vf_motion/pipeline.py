@@ -50,7 +50,12 @@ from vf_core.review import build_review_html
 from vf_core.scene_map import SceneMap, load_scene_map
 from vf_core.themes import load_brand_theme
 from vf_core.transcript import locate_phrase, resolve_transcript
-from vf_core.workspace import write_text_atomic
+from vf_core.workspace import (
+    ensure_project_layout,
+    record_stage_metric,
+    refresh_downstream_stages,
+    write_text_atomic,
+)
 
 from .camera_fx import build_camera_fx_keyframes
 from .models import (
@@ -934,6 +939,21 @@ def _normalize_placements(
     return normalized, warnings
 
 
+def _motion_result_path(output: Path) -> Path:
+    """Result JSON path honoring the clean ``_dados/`` layout."""
+    state_candidate = (
+        Path(output) / "_dados" / "state" / "motion_apply_result.json"
+    )
+    legacy_candidate = Path(output) / "motion_apply_result.json"
+    if state_candidate.is_file():
+        return state_candidate
+    if legacy_candidate.is_file():
+        return legacy_candidate
+    if (Path(output) / "_dados").is_dir():
+        return state_candidate
+    return legacy_candidate
+
+
 def apply_motion_project(
     *,
     output_dir: Path,
@@ -993,7 +1013,7 @@ def apply_motion_project(
         return MotionApplyResult(
             output_dir=str(output.resolve()),
             result_json_path=str(
-                (output / "motion_apply_result.json").resolve()
+                _motion_result_path(output).resolve()
             ),
             placement_count=len(parsed),
             status="running",
@@ -1076,7 +1096,15 @@ def apply_motion_project(
         ):
             raise ValueError("motion_out_of_bounds")
 
-    assets_dir = output / "assets" / "motion"
+    _layout2_motion = int(getattr(job, "layout_version", 1) or 1) >= 2
+    _layout_motion = (
+        ensure_project_layout(output) if _layout2_motion else None
+    )
+    assets_dir = (
+        _layout_motion.motion_dir
+        if _layout_motion is not None
+        else output / "assets" / "motion"
+    )
     assets_dir.mkdir(parents=True, exist_ok=True)
     entries: list[AssetEntry] = []
     review_items: list[ReviewItem] = []
@@ -1099,7 +1127,7 @@ def apply_motion_project(
         _unique_id(placement.asset_id, used_ids)
         for placement, _local in resolved
     ]
-    result_path = output / "motion_apply_result.json"
+    result_path = _motion_result_path(output)
     items_status: list[dict[str, Any]] = []
 
     snapshot_lock = threading.Lock()
@@ -1777,6 +1805,10 @@ def apply_motion_project(
                     matte_error = exc
                     matte_code = "matte_dependency_missing"
                 if matte_error is not None:
+                    if matte_code == "matte_model_not_cached":
+                        warnings.append(
+                            "text_behind_matte_missing_run_baixar_assets_fetch_matte"
+                        )
                     if (
                         fallback_on_matte_error
                         or placement.fallback_on_matte_error
@@ -1996,7 +2028,11 @@ def apply_motion_project(
             ),
         },
     )
-    manifest_path = output / "manifests" / "motion.json"
+    manifest_path = (
+        _layout_motion.manifests_dir / "motion.json"
+        if _layout_motion is not None
+        else output / "manifests" / "motion.json"
+    )
     upsert_stage_manifest(
         job_path,
         manifest,
@@ -2008,10 +2044,21 @@ def apply_motion_project(
         stage_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(kdenlive_path, stage_path)
 
+    try:
+        record_stage_metric(
+            output,
+            "motion",
+            time.monotonic() - _apply_started,
+            {"placement_count": len(parsed)},
+        )
+    except Exception as exc:  # noqa: BLE001 - reported in warnings
+        warnings.append(f"run_metrics_failed: {type(exc).__name__}")
     review_path: Path | None = None
     if generate_review_html and review_items:
         review_path = build_review_html(
-            output,
+            _layout_motion.revisao_dir
+            if _layout_motion is not None
+            else output,
             review_items,
             output_name="review_motion.html",
             title="vf-motion — Revisão de Motion",
@@ -2028,15 +2075,13 @@ def apply_motion_project(
         job_state_path=str(job_path.resolve()),
         placement_count=len(parsed),
         approved_count=sum(1 for item in parsed if item.approved),
-        result_json_path=str(
-            (output / "motion_apply_result.json").resolve()
-        ),
+        result_json_path=str(result_path.resolve()),
         warnings=warnings,
         status="completed",
         items_status=list(items_status),
         caption_collisions_avoided=int(caption_collisions_avoided),
     )
-    write_json_atomic(output / "motion_apply_result.json", result)
+    write_json_atomic(result_path, result)
     return result
 
 
@@ -2133,7 +2178,7 @@ def start_motion_apply_job(
 
 
 def _read_motion_result(output: Path) -> dict[str, Any] | None:
-    result_path = output / "motion_apply_result.json"
+    result_path = _motion_result_path(output)
     if not result_path.is_file():
         return None
     try:
@@ -2195,6 +2240,67 @@ def cancel_motion_job(output_dir: Path) -> dict[str, Any]:
     entry["cancel_event"].set()
     entry["thread"].join(timeout=120.0)
     return get_motion_job_status(output)
+
+
+def apply_motion_review(
+    job_state_path: Path | str,
+    overrides_path: Path | str,
+    output_dir: Path | str,
+    *,
+    refresh_downstream: bool = True,
+) -> dict[str, Any]:
+    """Reapply motion placements from a review overrides file.
+
+    The overrides file is a JSON list of full ``MotionPlacement``
+    dicts (or ``{"items": [...]}``). After reaplication, audio and
+    captions stages present in the job are marked stale and,
+    when ``refresh_downstream`` is true, replayed through
+    ``vf_core.refresh_downstream_stages`` (no sibling imports).
+    """
+    payload = json.loads(
+        Path(overrides_path).expanduser().read_text(
+            encoding="utf-8-sig"
+        )
+    )
+    items = payload.get("items") if isinstance(payload, dict) else payload
+    if not isinstance(items, list) or not items:
+        raise ValueError("invalid_motion_review_overrides")
+    result = apply_motion_project(
+        output_dir=Path(output_dir),
+        items=items,
+        job_state_path=Path(job_state_path),
+    )
+    downstream_refresh: dict[str, Any] | None = None
+    result_job_path = Path(result.job_state_path)
+    try:
+        updated_job = read_json_model(result_job_path, JobState)
+    except Exception:  # noqa: BLE001 - stale marking is best-effort
+        updated_job = None
+    if updated_job is not None:
+        newly_stale = [
+            stage
+            for stage in ("audio", "captions")
+            if stage in (updated_job.manifests or {})
+        ]
+        merged_stale = list(
+            dict.fromkeys(
+                [*(updated_job.stale_stages or []), *newly_stale]
+            )
+        )
+        if merged_stale != list(updated_job.stale_stages or []):
+            write_json_atomic(
+                result_job_path,
+                updated_job.model_copy(
+                    update={"stale_stages": merged_stale}
+                ),
+            )
+    if refresh_downstream:
+        downstream_refresh = refresh_downstream_stages(result_job_path)
+    return {
+        "ok": True,
+        **result.model_dump(mode="json"),
+        "downstream_refresh": downstream_refresh,
+    }
 
 
 def render_motion_kdenlive(

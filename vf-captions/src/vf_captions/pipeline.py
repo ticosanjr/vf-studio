@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +39,10 @@ from vf_core.profiles import load_channel_profile
 from vf_core.themes import load_brand_theme
 from vf_core.timeline_occupancy import load_timeline_occupancy
 from vf_core.transcript import resolve_transcript
+from vf_core.workspace import (
+    ensure_project_layout,
+    record_stage_metric,
+)
 
 from .aligner import (
     _extract_window,
@@ -553,6 +558,7 @@ def generate_captions_project(
     caption_position: CaptionPosition | None = None,
     size_rotation: Sequence[CaptionSize] = (),
 ) -> CaptionGenerateResult:
+    _gen_started = time.perf_counter()
     configure_clean_cli()
     if job_state_path is None and video_path is None:
         raise ValueError("missing_caption_input")
@@ -919,8 +925,20 @@ def generate_captions_project(
             source_stem,
         )
         stage_path = stage_kdenlive_path(output, source_stem, "captions")
-    ass_path = Path(str(kdenlive_path) + ".ass")
-    srt_path = output / f"{stem}.srt"
+    _use_dados = int(getattr(job, "layout_version", 1) or 1) >= 2 or (
+        job_path.parent / "_dados"
+    ).is_dir()
+    _layout = ensure_project_layout(output) if _use_dados else None
+    ass_path = (
+        _layout.legendas_dir / f"{kdenlive_path.stem}.ass"
+        if _layout is not None
+        else Path(str(kdenlive_path) + ".ass")
+    )
+    srt_path = (
+        _layout.legendas_dir / f"{stem}.srt"
+        if _layout is not None
+        else output / f"{stem}.srt"
+    )
     write_captions_files(
         chunks,
         ass_path,
@@ -955,7 +973,11 @@ def generate_captions_project(
         chunks=chunks,
         dialogue_count=total_dialogues,
     )
-    plan_path = output / "assets" / "captions" / "captions_plan.json"
+    plan_path = (
+        _layout.legendas_dir / "captions_plan.json"
+        if _layout is not None
+        else output / "assets" / "captions" / "captions_plan.json"
+    )
     write_json_atomic(plan_path, caption_plan)
     replay_spec: dict[str, Any] = {
         "output_dir": str(output.resolve()),
@@ -1020,7 +1042,11 @@ def generate_captions_project(
         created_at_utc=datetime.now(UTC).isoformat(),
         meta={"replay_spec": replay_spec},
     )
-    manifest_path = output / "manifests" / "captions.json"
+    manifest_path = (
+        _layout.manifests_dir / "captions.json"
+        if _layout is not None
+        else output / "manifests" / "captions.json"
+    )
     upsert_stage_manifest(
         job_path,
         manifest,
@@ -1034,6 +1060,17 @@ def generate_captions_project(
     if stage_path is not None:
         stage_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(kdenlive_path, stage_path)
+    try:
+        record_stage_metric(
+            output,
+            "captions",
+            time.perf_counter() - _gen_started,
+            {"caption_mode": effective_mode, "chunks": len(chunks)},
+        )
+    except Exception as exc:  # noqa: BLE001 - reported in warnings
+        chunk_warnings.append(
+            f"run_metrics_failed: {type(exc).__name__}"
+        )
     return CaptionGenerateResult(
         kdenlive_path=str(kdenlive_path.resolve()),
         ass_path=str(ass_path.resolve()),

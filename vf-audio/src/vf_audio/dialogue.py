@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import shutil
 import tempfile
 import time
 import wave
@@ -10,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from vf_core.audio import measure_loudness, normalize_loudness_2pass
+from vf_core.audio import measure_loudness
 from vf_core.envelope import BaseTimeline
 from vf_core.ffmpeg import (
     CoreMediaError,
@@ -21,6 +24,8 @@ from vf_core.ffmpeg import (
 )
 from vf_core.kdenlive import KdenliveClipItem
 from vf_core.progress import TaskProgress, compute_task_timeout
+from vf_core.video_cache import audio_cache_path, compute_video_fingerprint
+from vf_core.workspace import write_text_atomic
 
 
 def _skipped_result() -> dict[str, Any]:
@@ -376,6 +381,73 @@ def build_normalized_dialogue_wav(
     if dest.suffix.lower() != ".wav":
         dest = dest.with_suffix(".wav")
     dest.parent.mkdir(parents=True, exist_ok=True)
+    _cache_path: Path | None = None
+    try:
+        _fingerprint = compute_video_fingerprint(source)
+        _timeline_key = hashlib.sha256(
+            json.dumps(
+                [
+                    [
+                        [
+                            clip.timeline_in_frame,
+                            clip.source_in_frame,
+                            clip.duration_frames,
+                        ]
+                        for clip in clips
+                    ],
+                    voice_polish,
+                    float(target_lufs),
+                    float(true_peak_dbtp),
+                    _fingerprint,
+                ],
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+        _cache_path = audio_cache_path(
+            source, f"dialogue_{_timeline_key[:24]}"
+        )
+    except Exception:  # noqa: BLE001 - cache is best-effort
+        _cache_path = None
+    if _cache_path is not None and _cache_path.is_file():
+        try:
+            _cached_probe = probe_media(_cache_path)
+        except CoreMediaError:
+            _cached_probe = None
+        if (
+            _cached_probe is not None
+            and _cached_probe.has_audio
+            and abs(_cached_probe.duration_sec - expected_duration) <= 0.15
+        ):
+            shutil.copy2(_cache_path, dest)
+            _sidecar = _cache_path.with_suffix(".json")
+            _measured: float | None = None
+            _measured_tp: float | None = None
+            if _sidecar.is_file():
+                try:
+                    _meta = json.loads(
+                        _sidecar.read_text(encoding="utf-8-sig")
+                    )
+                    _measured = _meta.get("measured_lufs")
+                    _measured_tp = _meta.get("true_peak_dbtp")
+                except (OSError, ValueError, json.JSONDecodeError):
+                    _measured = None
+            if _measured is None:
+                try:
+                    _measured, _measured_tp = measure_loudness(dest)
+                except CoreMediaError:
+                    _measured, _measured_tp = None, None
+            _final_probe = probe_media(dest)
+            return {
+                "path": str(dest.resolve()),
+                "duration_sec": _final_probe.duration_sec,
+                "expected_duration_sec": round(expected_duration, 3),
+                "sample_rate": _final_probe.sample_rate,
+                "channels": _final_probe.channels,
+                "measured_lufs": _measured,
+                "true_peak_dbtp": _measured_tp,
+                "target_lufs": target_lufs,
+                "voice_polish": voice_polish,
+            }
     total_timeout = (
         float(timeout_sec)
         if timeout_sec is not None
@@ -479,7 +551,6 @@ def build_normalized_dialogue_wav(
                 timeout=_remaining(),
             )
             _remaining()
-            polish_source = stitched
             polish_graphs = {
                 "clean": (
                     "highpass=f=80,"
@@ -493,41 +564,136 @@ def build_normalized_dialogue_wav(
                     "alimiter=limit=-1.5dB"
                 ),
             }
+            polish_prefix = ""
             if voice_polish != "off":
                 if voice_polish not in polish_graphs:
                     raise ValueError("invalid_voice_polish")
-                polished = work_dir / "polished.wav"
+                polish_prefix = polish_graphs[voice_polish] + ","
+            # Fused polish+loudnorm: the polish graph runs inside
+            # both the measurement and the loudnorm pass (no
+            # intermediate polished.wav round-trip).
+            _measure_graph = (
+                f"{polish_prefix}loudnorm=I={float(target_lufs)}"
+                f":TP={float(true_peak_dbtp)}:LRA=9:print_format=json"
+            )
+            _completed = run_ffmpeg_safe(
+                [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-y",
+                    "-i",
+                    str(stitched),
+                    "-af",
+                    _measure_graph,
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                timeout=_remaining(),
+                stage="loudness_measure",
+            )
+            _stderr = _completed.stderr or ""
+            _json_start = _stderr.rfind("{")
+            if _json_start < 0:
+                raise CoreMediaError(
+                    "could not find loudnorm JSON in ffmpeg output",
+                    code="loudnorm_failed",
+                )
+            try:
+                _first = json.loads(_stderr[_json_start:])
+            except ValueError as exc:
+                raise CoreMediaError(
+                    "could not parse loudnorm JSON",
+                    code="loudnorm_failed",
+                ) from exc
+            _required = {
+                "input_i",
+                "input_tp",
+                "input_lra",
+                "input_thresh",
+                "target_offset",
+            }
+            if _required.difference(_first):
+                raise CoreMediaError(
+                    "loudnorm payload missing keys",
+                    code="loudnorm_failed",
+                )
+            _graph = (
+                f"{polish_prefix}loudnorm=I={float(target_lufs)}"
+                f":TP={float(true_peak_dbtp)}:LRA=9:"
+                f"measured_I={_first['input_i']}"
+                f":measured_TP={_first['input_tp']}"
+                f":measured_LRA={_first['input_lra']}"
+                f":measured_thresh={_first['input_thresh']}"
+                f":offset={_first['target_offset']}:linear=true,"
+                "aresample=48000"
+            )
+            run_ffmpeg_safe(
+                [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-y",
+                    "-i",
+                    str(stitched),
+                    "-af",
+                    _graph,
+                    "-c:a",
+                    "pcm_s24le",
+                    "-ar",
+                    "48000",
+                    str(temporary),
+                ],
+                timeout=_remaining(),
+                stage="loudness_pass1",
+            )
+            _measured2, _tp2 = measure_loudness(temporary)
+            _correction = float(target_lufs) - float(_measured2)
+            if abs(_correction) > 0.6:
+                _corrected = temporary.with_name(
+                    f"{temporary.stem}.corrected{temporary.suffix}"
+                )
                 run_ffmpeg_safe(
                     [
                         ffmpeg,
+                        "-hide_banner",
                         "-y",
                         "-i",
-                        str(stitched),
+                        str(temporary),
                         "-af",
-                        polish_graphs[voice_polish],
+                        f"volume={_correction:.3f}dB,aresample=48000",
                         "-c:a",
-                        "pcm_s16le",
+                        "pcm_s24le",
                         "-ar",
                         "48000",
-                        str(polished),
+                        str(_corrected),
                     ],
                     timeout=_remaining(),
-                    stage="vf_audio_voice_polish",
+                    stage="loudness_correction",
                 )
-                polish_source = polished
-            normalize_loudness_2pass(
-                polish_source,
-                temporary,
-                target_lufs=float(target_lufs),
-                true_peak_dbtp=float(true_peak_dbtp),
-                sample_rate=48000,
-            )
+                temporary.unlink(missing_ok=True)
+                temporary = _corrected
         probe = probe_media(temporary)
         if not probe.has_audio or probe.duration_sec <= 0:
             raise ValueError("invalid_dialogue_audio")
         if abs(probe.duration_sec - expected_duration) > 0.25:
             raise ValueError("dialogue_wav_duration_mismatch")
         temporary.replace(dest)
+        if _cache_path is not None:
+            _cache_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dest, _cache_path)
+            _measured_final, _tp_final = measure_loudness(dest)
+            write_text_atomic(
+                _cache_path.with_suffix(".json"),
+                json.dumps(
+                    {
+                        "measured_lufs": round(float(_measured_final), 2),
+                        "true_peak_dbtp": round(float(_tp_final), 2),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+            )
         progress.done("dialogue_normalize_done")
     except CoreMediaError as exc:
         raise ValueError("invalid_dialogue_audio") from exc

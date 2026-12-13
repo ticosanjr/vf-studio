@@ -26,7 +26,7 @@ def _outputs(result: dict[str, object]) -> dict[str, dict[str, object]]:
     }
 
 
-def test_recut_is_a_default_export_target(
+def test_export_default_target_is_kdenlive(
     make_cut_plan: Callable[..., models.CutPlan],
     tmp_path: Path,
 ) -> None:
@@ -41,10 +41,18 @@ def test_recut_is_a_default_export_target(
         item["target"]
         for item in result["outputs"]  # type: ignore[index]
     ]
-    assert targets == list(mcp_server.EXPORT_TARGETS)
-    assert "recut" in targets
+    assert targets == ["kdenlive"]
 
-    recut_output = _outputs(result)["recut"]
+    explicit = mcp_server._export_impl(
+        str(work), "", list(mcp_server.EXPORT_TARGETS), dry_run=True
+    )
+    explicit_targets = [
+        item["target"]
+        for item in explicit["outputs"]  # type: ignore[index]
+    ]
+    assert "recut" in explicit_targets
+
+    recut_output = _outputs(explicit)["recut"]
     assert recut_output["expected_clips"] == 4
     assert recut_output["expected_removed"] == 5
     assert recut_output["expected_asset"] == "source video.mp4"

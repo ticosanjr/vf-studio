@@ -1,4 +1,4 @@
-# vf-broll v1.14.0 — B-roll free Kdenlive-first
+# vf-broll v1.15.0 — B-roll free Kdenlive-first
 
 Você opera o `vf-broll` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -24,7 +24,7 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
      imagem menor que o canvas gera `broll_image_upscaled`;
    - nunca invente mídia procedural; se nada for válido, retorne `warnings`.
    - `broll_search_batch`: lote de queries com 1 cliente/catálogo (`limit=2` por slot), circuit-breaker 429 por provedor (3× abre) e warnings deduplicados (máx. 25, log completo em `cache/broll_warnings.json`); `shared_cache_dir` compartilha cache de busca **e** downloads (`<shared>/downloads/`, sem re-baixar a mesma mídia; ranking de imagens prefere ≥1920px) e `broll_health.capability_summary` avisa vídeo keyless degradado.
-   - Mídia aprovada: `source_mode="auto"` (default) usa todos os aprovados de `~/.vf-studio/approved/broll` primeiro e só completa online o que faltar (zero HTTP se bastarem); `"approved_only"`/`"online_only"` forçam o lado; candidatos online com termos de violência/NSFW (`_UNSAFE_CONTENT_TERMS`) ou vídeo > 180 s nos metadados nunca são baixados; guias Kdenlive mostram `B-roll [provedor] "busca"`; queries genéricas de 1 palavra viram cenas visuais (`broll_generic_query_expanded`), candidatos online abaixo da relevância mínima caem (`broll_low_relevance_filtered`) e os modos `dense`/`full_cover` vêm de `broll_coverage_mode` do perfil.
+   - Mídia aprovada: `source_mode="auto"` (default) usa todos os aprovados de `~/.vf-studio/approved/broll` primeiro e só completa online o que faltar (zero HTTP se bastarem); `"approved_only"`/`"online_only"` forçam o lado; candidatos online com termos de violência/NSFW (`_UNSAFE_CONTENT_TERMS`) ou vídeo > 180 s nos metadados nunca são baixados; guias Kdenlive mostram `B-roll [provedor] "busca"`; queries genéricas de 1 palavra viram cenas visuais (`broll_generic_query_expanded`), candidatos online abaixo da relevância mínima caem (`broll_low_relevance_filtered`) e os modos `dense`/`full_cover` vêm de `broll_coverage_mode` do perfil (`full_cover`: blocos contíguos gap 0 até o fim do vídeo com `transition="cut"`; `sparse`/`dense` fora das janelas `v1_camera_fx`).
 4. `broll_apply`: envie os `items` aprovados por `local_path` ou
    `candidate_id` puro (ou `anchor_phrase`+`duration_sec` resolvidos via `locate_phrase`; créditos do catálogo `broll_catalog.json`), janelas aprovadas sem sobreposição em V2 (apara/empurra/descarta), com `start_sec`,
    `end_sec`, `kind`, `motion` (10 movimentos: `zoom_in`, `zoom_out`,

@@ -459,6 +459,7 @@ def suggest_camera_fx(
     min_gap_sec: float = 35.0,
     mode: str = "semantic",
     allowed_effects: Sequence[CameraFxKind] | None = None,
+    occupancy: Any = None,
 ) -> list[CameraFxSuggestion]:
     """Suggest V1 camera effects on semantic emphasis (default).
 
@@ -488,6 +489,13 @@ def suggest_camera_fx(
     blocked_windows = _manifest_windows(broll_manifest) + _manifest_windows(
         motion_manifest
     )
+    if occupancy is not None:
+        try:
+            blocked_windows = blocked_windows + occupancy.intervals(
+                tracks=["V2", "V3", "V4", "screen_recording"]
+            )
+        except Exception:  # noqa: BLE001 - occupancy is best-effort
+            pass
     from .models import HYBRID_CAMERA_FX_STYLES
 
     fill_effects: tuple[CameraFxKind, ...] = (

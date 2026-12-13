@@ -5,6 +5,13 @@ automático: decupagem + B-roll denso + motion + áudio
 nivelado/ducked + legendas smart, com validação final
 (`validate-project --summary`) e QA visual (`qa-sheet`).
 
+Reuso global (antes de decupar): rode `vf-core cache-status <video>`
+(ou `cut_reuse_or_status`) — havendo decupagem verificada no
+`_vf_cache/` do vídeo, clone direto via `vf-core clone-base-job`
+(**zero re-execução de Whisper**; um Whisper só por vídeo entre
+todos os projetos); só rode o `vf-cut` completo sem cache ou
+para ajuste pedido na decupagem.
+
 ## Ativação
 
 Digite `/youtube` ou peça *"monta o vídeo longo completo do vídeo na
@@ -134,3 +141,10 @@ Mostre o `.kdenlive` final único (`<stem>_final.kdenlive`) com V1 com
 `stages/`; os `review.html`/`review_audio.html`/`review_motion.html`;
 o `final_validation_report.json` e o `CREDITS.md`; a tabela de
 licenças; e só então pergunte se quer render opt-in via `motion_render`.
+
+## Organização final
+
+Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
+vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (apresentador
+centralizado nos Shorts) antes do relatório.

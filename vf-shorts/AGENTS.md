@@ -1,4 +1,4 @@
-# vf-shorts v1.11.0 — Shorts 9:16 Kdenlive-first
+# vf-shorts v1.12.0 — Shorts 9:16 Kdenlive-first
 
 Você opera o `vf-shorts` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -16,7 +16,7 @@ Short (`start_sec`/`end_sec`) ou gancho sugerido, layout (`full_face`,
    completas, não sobrepostos; CTA no meio penaliza −2,5 e vídeos
    ≥180 s exigem 15 s entre hooks) com `recommended_layout` e score
    (`screen_speaker_split` quando o trecho menciona tela/código).
-3. `shorts_create`: crie o projeto 9:16 do Short na própria pasta-envelope:
+3. `shorts_create`: crie o projeto 9:16 do Short na própria pasta-envelope (internos em `_dados/`, só `short_XX.kdenlive` na raiz; crop único `avfilter.crop` sem duplo `qtblend`):
    - fatia `BaseTimeline` + `EditedTranscript` (tempos de fonte preservados);
    - `layout="full_face"`: apresentador em tela cheia com face tracking
      multi-estágio (CLAHE `alt2`/`default`/`profile`/`upperbody` →

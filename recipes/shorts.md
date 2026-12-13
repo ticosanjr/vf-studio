@@ -2,6 +2,13 @@
 
 Três Shorts 9:16 distintos a partir do vídeo longo, sem MP4 automático.
 
+Reuso global (antes de decupar): rode `vf-core cache-status <video>`
+(ou `cut_reuse_or_status`) — havendo decupagem verificada no
+`_vf_cache/` do vídeo, clone direto via `vf-core clone-base-job`
+(**zero re-execução de Whisper**; um Whisper só por vídeo entre
+todos os projetos); só rode o `vf-cut` completo sem cache ou
+para ajuste pedido na decupagem.
+
 ## Ativação
 
 Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
@@ -57,3 +64,10 @@ e os `qa_contact_sheet.png` de cada um (**inspecione visualmente**
 cada contact sheet antes do relatório),
 layout e janela de cada um, e só então pergunte se quer render opt-in via
 `shorts_render`. Nenhum `.mp4` é gerado automaticamente.
+
+## Organização final
+
+Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
+vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (apresentador
+centralizado nos Shorts) antes do relatório.

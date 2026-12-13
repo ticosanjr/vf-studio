@@ -40,6 +40,7 @@ from .models import (
 )
 from .pipeline import (
     apply_motion_project,
+    apply_motion_review,
     cancel_motion_job,
     get_motion_job_status,
     render_motion_kdenlive,
@@ -586,11 +587,24 @@ def motion_suggest_camera_fx_impl(
     effective_allowed = allowed_effects
     if effective_allowed is None and _profile.camera_fx_styles:
         effective_allowed = list(_profile.camera_fx_styles)
+    _occupancy = None
+    if job_state_path:
+        try:
+            from vf_core.timeline_occupancy import (
+                load_timeline_occupancy,
+            )
+
+            _occupancy = load_timeline_occupancy(
+                Path(job_state_path).expanduser()
+            )
+        except Exception:  # noqa: BLE001 - occupancy is best-effort
+            _occupancy = None
     suggestions = suggest_camera_fx(
         transcript,
         broll_manifest=broll_manifest,
         motion_manifest=motion_manifest,
         base_timeline=base_timeline,
+        occupancy=_occupancy,
         max_effects=max_effects if max_effects > 0 else None,
         min_gap_sec=min_gap_sec,
         mode=effective_mode,
@@ -728,6 +742,38 @@ def motion_status(output_dir: str) -> dict[str, Any]:
 def motion_cancel_impl(output_dir: str) -> dict[str, Any]:
     """Cancel a running motion apply job in this output directory."""
     return cancel_motion_job(Path(output_dir))
+
+
+@tool_guard
+def motion_apply_review_impl(
+    job_state_path: str,
+    overrides_path: str,
+    output_dir: str,
+    refresh_downstream: bool = True,
+) -> dict[str, Any]:
+    """Reapply reviewed motion placements and refresh downstream."""
+    return apply_motion_review(
+        job_state_path,
+        overrides_path,
+        output_dir,
+        refresh_downstream=refresh_downstream,
+    )
+
+
+@mcp.tool
+def motion_apply_review(
+    job_state_path: str,
+    overrides_path: str,
+    output_dir: str,
+    refresh_downstream: bool = True,
+) -> dict[str, Any]:
+    """Reapply reviewed motion placements and refresh downstream."""
+    return motion_apply_review_impl(
+        job_state_path=job_state_path,
+        overrides_path=overrides_path,
+        output_dir=output_dir,
+        refresh_downstream=refresh_downstream,
+    )
 
 
 @mcp.tool

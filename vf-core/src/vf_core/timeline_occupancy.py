@@ -10,7 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .contracts import JobState, StageManifest, read_json_model
 
-OccupancyTrack = Literal["V2", "V3", "V4", "captions", "screen_recording"]
+OccupancyTrack = Literal[
+    "V2", "V3", "V4", "captions", "screen_recording", "v1_camera_fx"
+]
 
 
 class OccupancyInterval(BaseModel):
@@ -184,6 +186,25 @@ def load_timeline_occupancy(
                             end_sec=float(entry.end_sec),
                         )
                     )
+        if manifest.stage == "motion":
+            camera_fx = (manifest.meta or {}).get("v1_camera_fx")
+            if isinstance(camera_fx, list):
+                for item in camera_fx:
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        fx_start = float(item.get("start_sec") or 0.0)
+                        fx_end = float(item.get("end_sec") or 0.0)
+                    except (TypeError, ValueError):
+                        continue
+                    if fx_end > fx_start:
+                        windows.append(
+                            OccupancyInterval(
+                                track="v1_camera_fx",
+                                start_sec=fx_start,
+                                end_sec=fx_end,
+                            )
+                        )
     if job.scene_map_path:
         scene_path = _resolve_from_job(job_path, job.scene_map_path)
         if scene_path.is_file():

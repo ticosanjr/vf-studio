@@ -1,4 +1,4 @@
-# vf-audio v1.14.0 — Áudio free Kdenlive-first
+# vf-audio v1.15.0 — Áudio free Kdenlive-first
 
 Você opera o `vf-audio` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -35,7 +35,7 @@ musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
      ducking (`base_gain_db`/`duck_gain_db`, rampas suaves sob a fala);
      `music_tracks` alterna trilhas com crossfade e
      `ducking_mode="tight_adaptive"` faz a cama respirar nos cortes
-     (sem pumping: só sobe à base após pausa ≥ 0,55 s; breaths com
+     (sem pumping unificado (envelope ou sentenças): só sobe à base após pausa ≥ 0,90 s e nunca nos últimos 0,50 s; breaths com
      envelope suave de 1,1 s);
    - A3: SFX com schema `at_sec`/`max_duration_sec`/`category`/`gain_db`
      sutil (`-20` a `-14 dB`; aliases `start_sec`/`duration_sec` aceitos);

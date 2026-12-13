@@ -85,9 +85,9 @@ Passe `channel_profile` uma única vez (`cut_analyze`/`cut_export`);
 ele é gravado em `JobState.channel_profile` e herdado pelos MCPs
 seguintes sem repetição: `vf-broll` (durações de slot e
 `local_broll_dir`), `vf-audio` (`voice_polish`/`ducking_mode`),
-`vf-motion` (tema), `vf-captions` (preset/tema quando vazios) e
-`vf-shorts` (`speaker_x_hint`) e `vf-captions`
-(`caption_size`/`caption_position` quando não informados). Valor
+`vf-motion` (tema), `vf-captions` (preset/tema e
+`caption_size`/`caption_position` quando não informados) e
+`vf-shorts` (`speaker_x_hint`). Valor
 explícito na chamada sempre vence o perfil; job antigo sem o
 campo mantém os defaults. Após revisão de B-roll,
 `broll_apply_review(..., refresh_downstream=True)` recalcula

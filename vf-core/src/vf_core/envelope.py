@@ -392,6 +392,25 @@ def _clip_from_entry(
                 min(24.0, _meta_float(meta, "gain_db", 0.0)),
             ),
         )
+    crop_spec = _crop_spec(meta.get("crop"))
+    transform_keyframes = _transform_keyframes(meta)
+    if crop_spec is not None and any(
+        value > 0
+        for value in (
+            crop_spec.left,
+            crop_spec.right,
+            crop_spec.top,
+            crop_spec.bottom,
+        )
+    ):
+        # Anti-double-crop: a clip already reframed by
+        # avfilter.crop never also gets an oversized qtblend
+        # (camera_fx zooms at canvas size stay allowed).
+        transform_keyframes = [
+            keyframe
+            for keyframe in transform_keyframes
+            if keyframe.width <= 1.5 * profile.width
+        ]
     return KdenliveClipItem(
         asset_id=asset_id,
         timeline_in_frame=timeline_in,
@@ -414,8 +433,8 @@ def _clip_from_entry(
                 _meta_int(meta, "fade_out_frames", 0),
             ),
         ),
-        transform_keyframes=_transform_keyframes(meta),
-        crop=_crop_spec(meta.get("crop")),
+        transform_keyframes=transform_keyframes,
+        crop=crop_spec,
         corners=_corners_spec(meta.get("corners")),
     )
 
@@ -869,6 +888,83 @@ def _envelope_guides(
     ]
     return sorted(guides, key=lambda guide: guide.pos)
 
+def _close_hide_v1_gaps(
+    video_entries: list[tuple[str, AssetEntry]],
+    *,
+    hide_v1: bool,
+    profile: KdenliveProfile,
+) -> list[tuple[str, AssetEntry]]:
+    """Close ``<= 0.25 s`` gaps between consecutive V2 B-rolls.
+
+    With ``hide_v1`` there is no presenter underneath, so any
+    gap renders as a black flash; extending the previous clip
+    (bounded by its available source) and shifting the next
+    clip earlier keeps V2 frame-contiguous (zero ``<blank>``).
+    """
+    if not hide_v1:
+        return video_entries
+    fps = profile.fps_num / max(1, profile.fps_den)
+    result = list(video_entries)
+    v2_ordered = sorted(
+        (
+            (index, entry)
+            for index, (_stage, entry) in enumerate(result)
+            if _video_z_band(entry.z_hint) == "V2"
+        ),
+        key=lambda item: (item[1].start_sec, item[0]),
+    )
+    for (prev_index, _prev), (curr_index, _curr) in zip(
+        v2_ordered, v2_ordered[1:], strict=False
+    ):
+        prev_stage, prev = result[prev_index]
+        curr_stage, curr = result[curr_index]
+        gap = curr.start_sec - prev.end_sec
+        if gap <= 0 or gap > 0.25:
+            continue
+        prev_meta = dict(prev.meta or {})
+        asset_duration = _meta_int(prev_meta, "asset_duration_frames", 0)
+        source_in = _meta_int(prev_meta, "source_in_frame", 0)
+        if asset_duration > 0:
+            available_end = prev.start_sec + max(
+                0, asset_duration - source_in
+            ) / fps
+            new_end = min(curr.start_sec, available_end)
+        else:
+            new_end = curr.start_sec
+        if new_end > prev.end_sec:
+            prev = prev.model_copy(
+                update={
+                    "end_sec": round(float(new_end), 6),
+                    "duration_sec": round(
+                        float(new_end) - float(prev.start_sec), 6
+                    ),
+                }
+            )
+            result[prev_index] = (prev_stage, prev)
+        remaining = curr.start_sec - new_end
+        if remaining > 0:
+            curr_meta = dict(curr.meta or {})
+            curr_source_in = _meta_int(
+                curr_meta, "source_in_frame", 0
+            )
+            shift_frames = int(round(remaining * fps))
+            if curr_source_in >= shift_frames:
+                curr_meta["source_in_frame"] = (
+                    curr_source_in - shift_frames
+                )
+                curr = curr.model_copy(
+                    update={
+                        "start_sec": round(float(new_end), 6),
+                        "duration_sec": round(
+                            float(curr.end_sec) - float(new_end), 6
+                        ),
+                        "meta": curr_meta,
+                    }
+                )
+                result[curr_index] = (curr_stage, curr)
+    return result
+
+
 def _strip_glued_v2_fades(
     video_entries: list[tuple[str, AssetEntry]],
 ) -> list[tuple[str, AssetEntry]]:
@@ -1117,6 +1213,9 @@ def compile_envelope_kdenlive(
                 )
             )
         video_entries = _filtered
+    video_entries = _close_hide_v1_gaps(
+        video_entries, hide_v1=job.hide_v1, profile=base.profile
+    )
     video_entries = _strip_glued_v2_fades(video_entries)
     # Logical bands: z 1..14 (B-roll) -> V2, 15..25 (graphics /
     # perspective / web_scroll / sign) -> V3, 26+ (presenter matte)

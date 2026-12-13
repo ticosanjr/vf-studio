@@ -830,6 +830,41 @@ def _load_verify_cache(work: Path, plan: CutPlan) -> Any | None:
     return summary
 
 
+def _parse_safe_action(
+    action: dict[str, Any],
+) -> tuple[list[int], ClipTrim | None]:
+    """Parse one deterministic suggested action into drops + trim."""
+    drops = [
+        int(item)
+        for item in (action.get("drop_clip_ids") or [])
+        if isinstance(item, int) and not isinstance(item, bool)
+    ]
+    trim = None
+    clip_id = action.get("clip_id")
+    if isinstance(clip_id, int) and not isinstance(clip_id, bool):
+        excisions = [
+            ClipExcision.model_validate(item)
+            for item in (action.get("excise_ranges") or [])
+            if isinstance(item, dict)
+        ]
+        trim = ClipTrim(
+            clip_id=clip_id,
+            trim_start_at_word_index=action.get(
+                "trim_start_at_word_index"
+            ),
+            trim_end_before_word_index=action.get(
+                "trim_end_before_word_index"
+            ),
+            excise_ranges=excisions,
+            expected_start_word=action.get("expected_start_word"),
+            expected_end_before_word=action.get(
+                "expected_end_before_word"
+            ),
+            force=bool(action.get("force", False)),
+        )
+    return drops, trim
+
+
 def _auto_apply_safe_actions(
     build: Any,
     *,
@@ -837,73 +872,90 @@ def _auto_apply_safe_actions(
     base_drop: list[int],
     base_trims: list[Any],
 ) -> Any:
-    """Apply deterministic suggested actions with rollback (<=3 passes)."""
+    """Apply deterministic suggested actions with rollback (<=3 passes).
+
+    Each pass first tries the whole batch in a single rebuild;
+    only when the batch would introduce destructive warnings or a
+    take-order inversion does it fall back to per-action trials
+    with individual rollback.
+    """
     applied: list[dict[str, Any]] = []
     cur_drop = list(base_drop)
     cur_trims = list(base_trims)
+
+    def _trial(drop: list[int], trims: list[Any]) -> Any | None:
+        try:
+            trial = _build_clip_plan(
+                **{
+                    **build_kwargs,
+                    "discard_clip_ids": drop,
+                    "trim_clips": trims,
+                    "aligned_clip_ids": build.plan.aligned_clip_ids,
+                }
+            )
+        except (PlannerError, ValueError):
+            return None
+        if trial.plan.destructive_drop_warnings:
+            return None
+        if any(
+            item.kind == "take_order_inversion"
+            for item in trial.plan.residual_repetitions
+        ):
+            return None
+        return trial
+
     for pass_index in range(3):
-        actions = [
-            dict(item.suggested_action or {})
-            for item in build.plan.residual_repetitions
-            if item.suggested_action
+        parsed = [
+            (action, *_parse_safe_action(action))
+            for action in (
+                dict(item.suggested_action or {})
+                for item in build.plan.residual_repetitions
+                if item.suggested_action
+            )
         ]
-        if not actions:
+        parsed = [
+            entry for entry in parsed if entry[1] or entry[2] is not None
+        ]
+        if not parsed:
             break
-        progressed = False
-        for action in actions:
-            drops = [
-                int(item)
-                for item in (action.get("drop_clip_ids") or [])
-                if isinstance(item, int)
-                and not isinstance(item, bool)
-            ]
-            trim = None
-            clip_id = action.get("clip_id")
-            if isinstance(clip_id, int) and not isinstance(
-                clip_id, bool
-            ):
-                excisions = [
-                    ClipExcision.model_validate(item)
-                    for item in (action.get("excise_ranges") or [])
-                    if isinstance(item, dict)
+        batch_drop = list(
+            dict.fromkeys(
+                [
+                    *cur_drop,
+                    *(
+                        clip_id
+                        for _action, drops, _trim in parsed
+                        for clip_id in drops
+                    ),
                 ]
-                trim = ClipTrim(
-                    clip_id=clip_id,
-                    trim_start_at_word_index=action.get(
-                        "trim_start_at_word_index"
-                    ),
-                    trim_end_before_word_index=action.get(
-                        "trim_end_before_word_index"
-                    ),
-                    excise_ranges=excisions,
-                    expected_start_word=action.get(
-                        "expected_start_word"
-                    ),
-                    expected_end_before_word=action.get(
-                        "expected_end_before_word"
-                    ),
-                    force=bool(action.get("force", False)),
-                )
-            if not drops and trim is None:
-                continue
+            )
+        )
+        batch_trims = [
+            *cur_trims,
+            *(
+                trim
+                for _action, _drops, trim in parsed
+                if trim is not None
+            ),
+        ]
+        batch_trial = _trial(batch_drop, batch_trims)
+        if batch_trial is not None:
+            build = batch_trial
+            cur_drop = batch_drop
+            cur_trims = batch_trims
+            applied.extend(
+                {"action": action, "pass": pass_index + 1}
+                for action, _drops, _trim in parsed
+            )
+            continue
+        progressed = False
+        for action, drops, trim in parsed:
             trial_drop = list(dict.fromkeys([*cur_drop, *drops]))
             trial_trims = [*cur_trims]
             if trim is not None:
                 trial_trims.append(trim)
-            trial = _build_clip_plan(
-                **{
-                    **build_kwargs,
-                    "discard_clip_ids": trial_drop,
-                    "trim_clips": trial_trims,
-                    "aligned_clip_ids": build.plan.aligned_clip_ids,
-                }
-            )
-            if trial.plan.destructive_drop_warnings:
-                continue
-            if any(
-                item.kind == "take_order_inversion"
-                for item in trial.plan.residual_repetitions
-            ):
+            trial = _trial(trial_drop, trial_trims)
+            if trial is None:
                 continue
             build = trial
             cur_drop = trial_drop
@@ -917,6 +969,80 @@ def _auto_apply_safe_actions(
             update={"auto_applied_actions": applied}
         )
     return build
+
+def _auto_apply_and_realign(
+    build: Any,
+    *,
+    build_kwargs: dict[str, Any],
+    base_drop: list[int],
+    base_trims: list[Any],
+    planning_clips: Any,
+    work: Path,
+    verify_language: str,
+    dry_run: bool,
+    aligner_error: str | None,
+    skipped_tokenless: list[int],
+) -> Any:
+    """Auto-apply safe actions, then CTC-align newly trimmed clips."""
+    build = _auto_apply_safe_actions(
+        build,
+        build_kwargs=build_kwargs,
+        base_drop=base_drop,
+        base_trims=base_trims,
+    )
+    build.plan = build.plan.model_copy(
+        update={
+            "aligner_error": aligner_error,
+            "skipped_tokenless_clip_ids": list(skipped_tokenless),
+        }
+    )
+    if dry_run:
+        return build
+    missing = sorted(
+        {trim.clip_id for trim in build.plan.applied_trims}
+        - set(build.plan.aligned_clip_ids)
+    )
+    wav_path = Path(work) / "analysis_16k.wav"
+    if not missing or not wav_path.is_file():
+        return build
+    skipped_extra: list[int] = []
+    new_clips, newly_aligned, align_error = aligner.align_clips_for_trims(
+        planning_clips,
+        set(missing),
+        load_wav_16k_float32(wav_path),
+        Path(work),
+        language=verify_language,
+        write_cache=True,
+        skipped_out=skipped_extra,
+    )
+    if align_error is not None:
+        build.plan = build.plan.model_copy(
+            update={"aligner_error": align_error}
+        )
+        return build
+    if not newly_aligned:
+        return build
+    rebuilt = _build_clip_plan(
+        **{
+            **build_kwargs,
+            "clips": new_clips,
+            "discard_clip_ids": list(build.plan.dropped_clip_ids),
+            "trim_clips": list(build.plan.applied_trims),
+            "aligned_clip_ids": sorted(
+                set(build.plan.aligned_clip_ids) | set(newly_aligned)
+            ),
+        }
+    )
+    rebuilt.plan = rebuilt.plan.model_copy(
+        update={
+            "aligner_error": aligner_error,
+            "skipped_tokenless_clip_ids": list(
+                dict.fromkeys([*skipped_tokenless, *skipped_extra])
+            ),
+            "auto_applied_actions": list(build.plan.auto_applied_actions),
+        }
+    )
+    return rebuilt
 
 
 def _verify_plan_cached(

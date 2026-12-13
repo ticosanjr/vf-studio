@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -776,12 +777,17 @@ def refresh_downstream_stages(
         }
     stale = list(job.stale_stages or [])
     wanted = list(stale if stages is None else stages)
+    triggers = {"broll", "motion"}
     skipped: list[dict[str, str]] = [
         {"stage": stage, "reason": "unknown_stage"}
         for stage in wanted
-        if stage not in _REFRESH_ORDER
+        if stage not in _REFRESH_ORDER and stage not in triggers
     ]
     ordered = [stage for stage in _REFRESH_ORDER if stage in wanted]
+    if not ordered and any(stage in triggers for stage in wanted):
+        # A broll/motion change refreshes whatever downstream
+        # stages are currently marked stale.
+        ordered = [stage for stage in _REFRESH_ORDER if stage in stale]
     if not ordered and not skipped:
         return {
             "ok": True,
@@ -839,3 +845,235 @@ def refresh_downstream_stages(
         "skipped": skipped,
         "remaining_stale": remaining,
     }
+
+
+
+
+@dataclass(frozen=True)
+class ProjectLayout:
+    """Clean-folder layout: finals at root, everything else in ``_dados/``."""
+
+    root: Path
+    dados_dir: Path
+    state_dir: Path
+    manifests_dir: Path
+    broll_dir: Path
+    motion_dir: Path
+    audio_dir: Path
+    legendas_dir: Path
+    revisao_dir: Path
+    relatorios_dir: Path
+    intermediarios_dir: Path
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "root": str(self.root),
+            "dados": str(self.dados_dir),
+            "state": str(self.state_dir),
+            "manifests": str(self.manifests_dir),
+            "assets_broll": str(self.broll_dir),
+            "assets_motion": str(self.motion_dir),
+            "assets_audio": str(self.audio_dir),
+            "legendas": str(self.legendas_dir),
+            "revisao": str(self.revisao_dir),
+            "relatorios": str(self.relatorios_dir),
+            "intermediarios": str(self.intermediarios_dir),
+        }
+
+
+def ensure_project_layout(output_dir: Path | str) -> ProjectLayout:
+    """Create the ``_dados/`` tree under ``output_dir`` (idempotent)."""
+    root = Path(output_dir).expanduser().resolve()
+    dados = root / "_dados"
+    layout = ProjectLayout(
+        root=root,
+        dados_dir=dados,
+        state_dir=dados / "state",
+        manifests_dir=dados / "manifests",
+        broll_dir=dados / "assets" / "broll",
+        motion_dir=dados / "assets" / "motion",
+        audio_dir=dados / "assets" / "audio",
+        legendas_dir=dados / "legendas",
+        revisao_dir=dados / "revisao",
+        relatorios_dir=dados / "relatorios",
+        intermediarios_dir=dados / "intermediarios",
+    )
+    for directory in (
+        layout.state_dir,
+        layout.manifests_dir,
+        layout.broll_dir,
+        layout.motion_dir,
+        layout.audio_dir,
+        layout.legendas_dir,
+        layout.revisao_dir,
+        layout.relatorios_dir,
+        layout.intermediarios_dir,
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+    return layout
+
+
+def find_project_file(
+    output_dir: Path | str, category: str, filename: str
+) -> Path:
+    """Locate ``filename`` in ``_dados/<category>/`` (legacy root fallback)."""
+    root = Path(output_dir).expanduser()
+    clean_category = str(category).strip().strip("/")
+    dados_candidate = root / "_dados" / clean_category / filename
+    if dados_candidate.is_file():
+        return dados_candidate
+    legacy_candidate = root / filename
+    if legacy_candidate.is_file():
+        return legacy_candidate
+    return dados_candidate
+
+
+def _tidy_target_dir(layout: ProjectLayout, path: Path) -> Path:
+    suffix = path.suffix.lower()
+    if suffix in {".ass", ".srt"}:
+        return layout.legendas_dir
+    if suffix in {".html", ".htm", ".png", ".jpg", ".jpeg", ".webp"}:
+        return layout.revisao_dir
+    if suffix in {".md", ".txt"}:
+        return layout.relatorios_dir
+    if suffix == ".json":
+        return layout.state_dir
+    return layout.intermediarios_dir
+
+
+def _unique_destination(target: Path) -> Path:
+    if not target.exists():
+        return target
+    counter = 1
+    candidate = target.with_name(f"{target.stem}_{counter}{target.suffix}")
+    while candidate.exists():
+        counter += 1
+        candidate = target.with_name(
+            f"{target.stem}_{counter}{target.suffix}"
+        )
+    return candidate
+
+
+def tidy_project_output(
+    output_dir: Path | str,
+    *,
+    final_kdenlive: Path | str | None = None,
+    final_mp4: Path | str | None = None,
+) -> dict[str, Any]:
+    """Move loose non-final files at the project root into ``_dados/``.
+
+    Only final ``.kdenlive``/``.mp4`` files (and ``short_*``
+    subfolders) stay at the root; everything else is filed under
+    the clean layout categories.
+    """
+    import shutil as _shutil
+
+    root = Path(output_dir).expanduser().resolve()
+    layout = ensure_project_layout(root)
+    keep: set[Path] = set()
+    kdenlive_files = sorted(root.glob("*.kdenlive"))
+    if final_kdenlive is not None:
+        keep.add(Path(final_kdenlive).expanduser().resolve())
+    elif kdenlive_files:
+        finals = [p for p in kdenlive_files if p.name.endswith("final.kdenlive")]
+        chosen = (
+            finals[0]
+            if finals
+            else max(kdenlive_files, key=lambda p: p.stat().st_mtime)
+        )
+        keep.add(chosen.resolve())
+    if final_mp4 is not None:
+        keep.add(Path(final_mp4).expanduser().resolve())
+    else:
+        for candidate in sorted(root.glob("*final.mp4")):
+            keep.add(candidate.resolve())
+    moved: list[str] = []
+    for candidate in sorted(root.iterdir(), key=lambda p: p.name):
+        if candidate.name == "_dados" or candidate.name.startswith("short_"):
+            continue
+        if candidate.is_dir():
+            if candidate.name == "manifests":
+                for child in sorted(candidate.iterdir(), key=lambda p: p.name):
+                    target = _unique_destination(layout.manifests_dir / child.name)
+                    _shutil.move(str(child), str(target))
+                    moved.append(child.name)
+                candidate.rmdir()
+            elif candidate.name == "assets":
+                for child in sorted(candidate.iterdir(), key=lambda p: p.name):
+                    if child.is_dir():
+                        dest_dir = layout.dados_dir / "assets" / child.name
+                        dest_dir.mkdir(parents=True, exist_ok=True)
+                        for grandchild in sorted(child.iterdir(), key=lambda p: p.name):
+                            target = _unique_destination(dest_dir / grandchild.name)
+                            _shutil.move(str(grandchild), str(target))
+                            moved.append(grandchild.name)
+                        child.rmdir()
+                candidate.rmdir()
+            elif candidate.name == "stages":
+                target = _unique_destination(layout.intermediarios_dir / "stages")
+                _shutil.move(str(candidate), str(target))
+                moved.append("stages/")
+            continue
+        if not candidate.is_file():
+            continue
+        if candidate.resolve() in keep:
+            continue
+        target_dir = _tidy_target_dir(layout, candidate)
+        target = _unique_destination(target_dir / candidate.name)
+        _shutil.move(str(candidate), str(target))
+        moved.append(candidate.name)
+    return {
+        "ok": True,
+        "output_dir": str(root),
+        "kept": sorted(path.name for path in keep if path.is_file()),
+        "moved": moved,
+        "layout": layout.as_dict(),
+    }
+
+
+def record_stage_metric(
+    output_dir: Path | str,
+    stage: str,
+    elapsed_sec: float,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Accumulate a stage timing in ``_dados/state/run_metrics.json``."""
+    layout = ensure_project_layout(output_dir)
+    path = layout.state_dir / "run_metrics.json"
+    metrics: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(payload, dict):
+                metrics = payload
+        except (OSError, ValueError, json.JSONDecodeError):
+            metrics = {}
+    stages = metrics.get("stages")
+    if not isinstance(stages, dict):
+        stages = {}
+    entry = stages.get(stage)
+    if not isinstance(entry, dict):
+        entry = {}
+    total = float(entry.get("elapsed_sec") or 0.0) + float(elapsed_sec)
+    count = int(entry.get("count") or 0) + 1
+    entry = {
+        "elapsed_sec": round(total, 3),
+        "count": count,
+        "last_meta": dict(meta or {}),
+    }
+    stages[stage] = entry
+    runs = metrics.get("runs")
+    if not isinstance(runs, list):
+        runs = []
+    runs.append(
+        {
+            "stage": stage,
+            "elapsed_sec": round(float(elapsed_sec), 3),
+            "meta": dict(meta or {}),
+        }
+    )
+    metrics = {"stages": stages, "runs": runs}
+    write_text_atomic(
+        path, json.dumps(metrics, ensure_ascii=False, indent=2) + "\n"
+    )
+    return metrics

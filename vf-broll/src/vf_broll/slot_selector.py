@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from typing import Any
 
 from vf_core.contracts import (
     EditedSentence,
@@ -1209,6 +1210,29 @@ def _drop_screen_slots(
     return kept
 
 
+def _drop_occupancy_slots(
+    slots: list[BrollSlotSuggestion],
+    occupancy: Any,
+) -> list[BrollSlotSuggestion]:
+    """Drop slots overlapping ``v1_camera_fx`` occupancy windows."""
+    if occupancy is None:
+        return slots
+    try:
+        windows = occupancy.intervals(tracks=["v1_camera_fx"])
+    except Exception:  # noqa: BLE001 - occupancy is best-effort
+        return slots
+    if not windows:
+        return slots
+    return [
+        slot
+        for slot in slots
+        if not any(
+            slot.start_sec < end and slot.end_sec > start
+            for start, end in windows
+        )
+    ]
+
+
 def suggest_broll_slots(
     transcript: EditedTranscript,
     *,
@@ -1225,6 +1249,7 @@ def suggest_broll_slots(
     scene_map: SceneMap | None = None,
     avoid_screen_recording: bool = True,
     warnings_out: list[str] | None = None,
+    occupancy: Any = None,
     coverage_mode: str = "sparse",
     slots_per_45s: int = 2,
 ) -> list[BrollSlotSuggestion]:
@@ -1278,6 +1303,7 @@ def suggest_broll_slots(
             avoid_screen_recording=avoid_screen_recording,
             warnings_out=warnings_out,
         )
+        dense_slots = _drop_occupancy_slots(dense_slots, occupancy)
         return _truncate_balanced(dense_slots, max_slots)
     if pair_video_and_image:
         slots = _paired_slots(
@@ -1298,6 +1324,7 @@ def suggest_broll_slots(
             avoid_screen_recording=avoid_screen_recording,
             warnings_out=warnings_out,
         )
+        slots = _drop_occupancy_slots(slots, occupancy)
         return _truncate_balanced(slots, max_slots)
     legacy = _legacy_slots(
         transcript,
@@ -1310,12 +1337,13 @@ def suggest_broll_slots(
         min_slot_duration_sec=min_slot_duration_sec,
         max_slot_duration_sec=max_slot_duration_sec,
     )
-    return _drop_screen_slots(
+    legacy = _drop_screen_slots(
         legacy,
         scene_map,
         avoid_screen_recording=avoid_screen_recording,
         warnings_out=warnings_out,
     )
+    return _drop_occupancy_slots(legacy, occupancy)
 
 
 def _dense_slots(
@@ -1500,19 +1528,20 @@ def _full_cover_slots(
             text = _covered_text(transcript, block_start, block_end)
             terms = _content_terms(text)
             score, signals = 0.5, ["full_cover"]
+        slot = _make_slot(
+            start=block_start,
+            end=block_end,
+            kind=kind,
+            motion=motion,
+            text=text,
+            terms=terms,
+            score=score,
+            signals=signals,
+            anchor_word=anchor_word,
+            anchor_word_sec=anchor_sec,
+            covered_text=covered,
+        )
         slots.append(
-            _make_slot(
-                start=block_start,
-                end=block_end,
-                kind=kind,
-                motion=motion,
-                text=text,
-                terms=terms,
-                score=score,
-                signals=signals,
-                anchor_word=anchor_word,
-                anchor_word_sec=anchor_sec,
-                covered_text=covered,
-            )
+            slot.model_copy(update={"transition": "cut"})
         )
     return slots

@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import threading
+import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
@@ -40,6 +41,7 @@ from vf_core.mcp_common import resolve_job_profile
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.review import build_review_html
 from vf_core.transcript import resolve_transcript
+from vf_core.workspace import ensure_project_layout, record_stage_metric
 
 from .cues import suggest_audio_cues
 from .dialogue import build_normalized_dialogue_wav, measure_dialogue_gain_db
@@ -375,6 +377,7 @@ def apply_audio_project(
     project_name: str = "",
 ) -> AudioApplyResult:
     """Apply dialogue gain, ducked music and SFX to a Kdenlive envelope."""
+    _apply_started = time.perf_counter()
     configure_clean_cli()
     if job_state_path is None and video_path is None:
         raise ValueError("missing_audio_input")
@@ -539,7 +542,15 @@ def apply_audio_project(
         while grid < edited_duration:
             breath_points_sec.append(grid)
             grid += 90.0
-    assets_dir = output / "assets" / "audio"
+    _layout2_audio = int(getattr(job, "layout_version", 1) or 1) >= 2
+    _layout_audio = (
+        ensure_project_layout(output) if _layout2_audio else None
+    )
+    assets_dir = (
+        _layout_audio.audio_dir
+        if _layout_audio is not None
+        else output / "assets" / "audio"
+    )
     assets_dir.mkdir(parents=True, exist_ok=True)
 
     dialogue_wav_path_str = ""
@@ -981,7 +992,11 @@ def apply_audio_project(
             },
         },
     )
-    manifest_path = output / "manifests" / "audio.json"
+    manifest_path = (
+        _layout_audio.manifests_dir / "audio.json"
+        if _layout_audio is not None
+        else output / "manifests" / "audio.json"
+    )
     upsert_stage_manifest(
         job_path,
         manifest,
@@ -1004,6 +1019,18 @@ def apply_audio_project(
     approved_count = sum(
         1 for placement in parsed_music if placement.approved
     ) + sum(1 for placement in parsed_sfx if placement.approved)
+    try:
+        record_stage_metric(
+            output,
+            "audio",
+            time.perf_counter() - _apply_started,
+            {
+                "music_count": len(parsed_music),
+                "sfx_count": len(parsed_sfx),
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - reported in warnings
+        warnings.append(f"run_metrics_failed: {type(exc).__name__}")
     return AudioApplyResult(
         output_dir=str(output.resolve()),
         kdenlive_path=str(kdenlive_path.resolve()),

@@ -1897,3 +1897,35 @@ def test_batch_render_single_browser_launch(
     assert kinds.count("item_started") == 2
     assert kinds.count("item_done") == 2
     assert probes[f"g{0}"].has_video is True
+
+
+def test_suggest_camera_fx_avoids_occupancy_windows() -> None:
+    from vf_core.timeline_occupancy import (
+        OccupancyInterval,
+        TimelineOccupancy,
+    )
+
+    transcript = _fx_transcript(
+        [
+            (0.0, "gancho inicial forte aqui"),
+            (40.0, "mas na verdade o segredo e outro"),
+            (200.0, "fechamento final obrigado a todos"),
+        ],
+        duration=210.0,
+    )
+    occupancy = TimelineOccupancy(
+        windows=[
+            OccupancyInterval(track="V2", start_sec=0.0, end_sec=4.0),
+            OccupancyInterval(
+                track="screen_recording", start_sec=40.0, end_sec=44.0
+            ),
+            OccupancyInterval(track="V3", start_sec=80.0, end_sec=90.0),
+        ]
+    )
+    suggestions = suggest_camera_fx(
+        transcript, occupancy=occupancy, max_effects=10
+    )
+    starts = [round(item.start_sec) for item in suggestions]
+    assert 0 not in starts
+    assert 40 not in starts
+    assert 200 in starts

@@ -903,3 +903,53 @@ def test_export_applies_text_corrections(tmp_path: Path, make_mp4) -> None:
         encoding="utf-8"
     )
     assert "PRIMEIRO" in script
+
+
+def test_export_clean_layout_and_shared_publish(
+    tmp_path: Path,
+    make_mp4,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = make_mp4("layout.mp4", seconds=1.0)
+    work, _plan, _clips = _build_real_work(tmp_path, source)
+    output = tmp_path / "layout_out"
+    monkeypatch.setenv(
+        "VF_STUDIO_VIDEO_CACHE_DIR", str(tmp_path / "sharedcache")
+    )
+    monkeypatch.setattr(
+        mcp_server, "_verify_passed", lambda _plan: True
+    )
+    payload = mcp_server._export_impl(
+        str(work),
+        str(output),
+        ["kdenlive"],
+        False,
+    )
+    assert payload["ok"] is True
+    root_files = {
+        path.name
+        for path in output.iterdir()
+        if path.is_file()
+    }
+    assert root_files
+    assert all(name.endswith(".kdenlive") for name in root_files)
+    job_path = Path(str(payload["job_state_path"]))
+    assert job_path.parent.name == "state"
+    assert job_path.parent.parent.name == "_dados"
+    assert Path(str(payload["edited_script_path"])).parent.name == (
+        "relatorios"
+    )
+    assert payload["shared_cache"]["published"] is True  # type: ignore[index]
+
+    status = mcp_server._reuse_or_status_impl(
+        str(source),
+        output_dir=str(tmp_path / "dark_channel_out"),
+        channel_profile="dark_channel",
+        aggressiveness="balanced",
+    )
+    assert status["hit"] is True
+    cloned_job = read_json_model(
+        Path(str(status["job_state_path"])), JobState
+    )
+    assert cloned_job.hide_v1 is True
+    assert cloned_job.layout_version == 2

@@ -298,7 +298,7 @@ def _dead_silences(
 
 
 VERIFY_INCREMENTAL_MARGIN_SEC = 3.0
-_VERIFY_CHUNKS_CACHE_VERSION = "4.5"
+_VERIFY_CHUNKS_CACHE_VERSION = "4.6"
 _VERIFY_CHUNKS_CACHE_NAME = "verify_chunks_cache.json"
 
 
@@ -335,54 +335,57 @@ def _segment_fingerprints(
     ]
 
 
-def _boundary_secs(
+def _source_cut_secs(
     fingerprints: Sequence[tuple[int, int, int, int]],
 ) -> list[float]:
-    points = {
-        round(sample / VERIFY_SAMPLE_RATE, 6)
-        for fingerprint in fingerprints
-        for sample in fingerprint[:2]
-    }
-    return sorted(points)
+    return sorted(
+        {
+            round(sample / VERIFY_SAMPLE_RATE, 6)
+            for fingerprint in fingerprints
+            for sample in fingerprint[2:]
+        }
+    )
+
+
+def _project_source_cut(
+    sec: float,
+    fingerprints: Sequence[tuple[int, int, int, int]],
+) -> float | None:
+    for position, fingerprint in enumerate(fingerprints):
+        source_in = fingerprint[2] / VERIFY_SAMPLE_RATE
+        source_out = fingerprint[3] / VERIFY_SAMPLE_RATE
+        is_last = position == len(fingerprints) - 1
+        if source_in <= sec < source_out or (
+            is_last and sec == source_out and sec > source_in
+        ):
+            return (
+                fingerprint[0] / VERIFY_SAMPLE_RATE
+                + (sec - source_in)
+            )
+    return None
 
 
 def _changed_edit_windows(
     prev_fingerprints: Sequence[tuple[int, int, int, int]],
     curr_fingerprints: Sequence[tuple[int, int, int, int]],
-    prev_boundaries: Sequence[float],
-    curr_boundaries: Sequence[float],
 ) -> list[tuple[float, float]]:
-    """Edited-time windows (expanded by the margin) that changed."""
-    margin = VERIFY_INCREMENTAL_MARGIN_SEC
-    windows: list[tuple[float, float]] = [
-        (point - margin, point + margin)
-        for point in set(prev_boundaries) ^ set(curr_boundaries)
-    ]
-    count = max(len(prev_fingerprints), len(curr_fingerprints))
-    for index in range(count):
-        prev_fp = (
-            prev_fingerprints[index]
-            if index < len(prev_fingerprints)
-            else None
-        )
-        curr_fp = (
-            curr_fingerprints[index]
-            if index < len(curr_fingerprints)
-            else None
-        )
-        if prev_fp == curr_fp:
-            continue
-        for fingerprint in (prev_fp, curr_fp):
-            if fingerprint is None:
-                continue
-            windows.append(
-                (
-                    fingerprint[0] / VERIFY_SAMPLE_RATE - margin,
-                    fingerprint[1] / VERIFY_SAMPLE_RATE + margin,
-                )
-            )
-    return windows
+    """Dirty edited windows from *source* cut changes (± margin).
 
+    Indexing by source cuts (not edited boundaries) keeps later
+    chunks reusable when an early trim shifts the whole edited
+    timeline: their PCM hash still hits and timestamps rebase.
+    """
+    margin = VERIFY_INCREMENTAL_MARGIN_SEC
+    prev_cuts = set(_source_cut_secs(prev_fingerprints))
+    curr_cuts = set(_source_cut_secs(curr_fingerprints))
+    windows: list[tuple[float, float]] = []
+    for sec in sorted(prev_cuts ^ curr_cuts):
+        edited = _project_source_cut(sec, curr_fingerprints)
+        if edited is None:
+            edited = _project_source_cut(sec, prev_fingerprints)
+        if edited is not None:
+            windows.append((edited - margin, edited + margin))
+    return windows
 
 def _load_verify_chunks_cache(work: Path) -> dict[str, Any]:
     try:
@@ -449,7 +452,7 @@ def _transcribe_stitched(
     chunks = _build_verify_chunks(audio, mapping)
 
     curr_fingerprints = _segment_fingerprints(mapping)
-    curr_boundaries = _boundary_secs(curr_fingerprints)
+    curr_source_cuts = _source_cut_secs(curr_fingerprints)
     cache_valid = False
     cached_chunks: dict[str, Any] = {}
     entries: dict[str, Any] = {}
@@ -480,20 +483,9 @@ def _transcribe_stitched(
                         except (TypeError, ValueError):
                             prev_fingerprints = []
                             break
-                prev_boundaries: list[float] = []
-                for value in raw_cache.get(
-                    "prev_segment_boundaries", []
-                ):
-                    try:
-                        prev_boundaries.append(float(value))
-                    except (TypeError, ValueError):
-                        prev_boundaries = []
-                        break
                 windows = _changed_edit_windows(
                     prev_fingerprints,
                     curr_fingerprints,
-                    prev_boundaries,
-                    curr_boundaries,
                 )
 
     per_chunk: list[tuple[list[dict[str, object]], list[str]] | None] = [
@@ -638,7 +630,7 @@ def _transcribe_stitched(
                 {
                     "version": _VERIFY_CHUNKS_CACHE_VERSION,
                     "asr_key": asr_key,
-                    "prev_segment_boundaries": curr_boundaries,
+                    "prev_source_cuts": curr_source_cuts,
                     "prev_segments": [
                         list(fingerprint)
                         for fingerprint in curr_fingerprints

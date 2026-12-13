@@ -10,7 +10,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from vf_core.setup_local import default_global_config_dirs
+from vf_core.setup_local import SetupError as _CoreSetupError
+from vf_core.setup_local import default_global_config_dirs, register_mcp_package
 from vf_core.workspace import write_text_atomic
 
 from . import __version__
@@ -100,101 +101,36 @@ def run(
     create: bool = False,
     self_check: bool = True,
 ) -> dict[str, Any]:
-    """Register the vf-cut MCP server in ``target_dir/opencode.json``."""
+    """Register the vf-cut MCP server in ``target_dir/opencode.json``.
+
+    Delegates the shared registration mechanics to
+    ``vf_core.setup_local.register_mcp_package`` (global-config
+    refusal, backup, BOM preservation, guide handling), keeping
+    the vf-cut public contract (``vf_cut_guide`` key, command and
+    self-check) intact.
+    """
     target = Path(target_dir).expanduser().resolve()
-    for global_dir in default_global_config_dirs():
-        if target == global_dir or global_dir in target.parents:
-            raise SetupError(
-                "refusing to modify the global OpenCode config; "
-                "choose a local project directory instead"
-            )
-
-    if target.exists() and not target.is_dir():
-        raise SetupError(f"target is not a directory: {target}")
-    if not target.exists():
-        if not create:
-            raise SetupError(
-                f"target directory does not exist: {target}; "
-                "create it first or pass --create"
-            )
-        target.mkdir(parents=True, exist_ok=True)
-
-    config_path = target / "opencode.json"
-    backup_path = target / "opencode.json.bak"
-    warnings: list[str] = []
-    backup: str | None = None
-
-    if config_path.is_file():
-        payload = _read_config(config_path)
-        mcp_config = payload.get("mcp")
-        if mcp_config is None:
-            mcp_config = {}
-            payload["mcp"] = mcp_config
-        if not isinstance(mcp_config, dict):
-            raise SetupError(f"mcp in {config_path} must be a JSON object")
-        shutil.copy2(config_path, backup_path)
-        backup = str(backup_path.resolve())
-    else:
-        payload = {
-            "$schema": "https://opencode.ai/config.json",
-            "mcp": {},
-        }
-        mcp_config = payload["mcp"]
-
-    existing_vf_cut = mcp_config.get("vf-cut")
-    vf_cut_entry: dict[str, Any] = (
-        dict(existing_vf_cut)
-        if isinstance(existing_vf_cut, dict)
-        else {}
-    )
-    environment = vf_cut_entry.get("environment")
-    if isinstance(environment, dict):
-        environment = dict(environment)
-    else:
-        environment = {}
-    environment["PYTHONUTF8"] = "1"
-    environment["PYTHONIOENCODING"] = "utf-8"
-    vf_cut_entry.update(
-        {
-            "type": "local",
-            "command": _mcp_command(),
-            "enabled": True,
-            "environment": environment,
-        }
-    )
-    mcp_config["vf-cut"] = vf_cut_entry
-    _write_config(config_path, payload)
-
-    guide_source = _guide_source()
-    agents_path = target / "AGENTS.md"
-    guide_path = target / "VF_CUT_GUIDE.md"
-    agents_created: str | None = None
-    guide_created: str | None = None
-    if not agents_path.exists():
-        shutil.copyfile(guide_source, agents_path)
-        agents_created = str(agents_path.resolve())
-    else:
-        shutil.copyfile(guide_source, guide_path)
-        guide_created = str(guide_path.resolve())
-        warnings.append(
-            "AGENTS.md already exists; wrote VF_CUT_GUIDE.md instead "
-            "(the existing AGENTS.md was not modified)."
+    if not create and not target.exists():
+        raise SetupError(
+            f"target directory does not exist: {target}; "
+            "create it first or pass --create"
         )
-
-    check = run_self_check() if self_check else None
-    return {
-        "ok": True,
-        "version": __version__,
-        "target_dir": str(target),
-        "opencode_json": str(config_path.resolve()),
-        "backup": backup,
-        "agents_md": agents_created,
-        "vf_cut_guide": guide_created,
-        "mcp": {"vf-cut": mcp_config["vf-cut"]},
-        "warnings": warnings,
-        "self_check": check,
-    }
-
+    try:
+        return register_mcp_package(
+            target_dir,
+            create=create,
+            self_check=self_check,
+            server_name="vf-cut",
+            version=__version__,
+            global_config_dirs_fn=default_global_config_dirs,
+            mcp_command_fn=_mcp_command,
+            guide_source_fn=_guide_source,
+            run_self_check_fn=run_self_check,
+            guide_filename="VF_CUT_GUIDE.md",
+            preserve_bom=False,
+        )
+    except _CoreSetupError as exc:
+        raise SetupError(str(exc)) from exc
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="vf-cut-setup-local")

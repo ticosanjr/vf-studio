@@ -206,6 +206,7 @@ def _build_parser() -> argparse.ArgumentParser:
     export.add_argument("--cleanup-analysis-wav", action="store_true")
     export.add_argument("--channel-profile", default="")
     export.add_argument("--text-corrections", default="")
+    export.add_argument("--intermediate", action="store_true")
 
     locate = subparsers.add_parser("locate-phrase")
     locate.add_argument("work_dir")
@@ -335,6 +336,7 @@ def main(argv: list[str] | None = None) -> int:
                     if args.text_corrections
                     else None
                 ),
+                intermediate=args.intermediate,
             )
     except Exception as exc:
         error_code = (

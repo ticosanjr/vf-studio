@@ -5,6 +5,13 @@ B-roll cobre 100% da timeline. Aceita `.mp4` **ou áudio puro**
 (`.wav`, `.mp3`, `.m4a`, `.flac`, `.ogg`) na pasta raiz — áudio puro
 vira canvas preto no `vf-cut`, sem gerar MP4.
 
+Reuso global (antes de decupar): rode `vf-core cache-status <video>`
+(ou `cut_reuse_or_status`) — havendo decupagem verificada no
+`_vf_cache/` do vídeo, clone direto via `vf-core clone-base-job`
+(**zero re-execução de Whisper**; um Whisper só por vídeo entre
+todos os projetos); só rode o `vf-cut` completo sem cache ou
+para ajuste pedido na decupagem.
+
 ## Ativação
 
 Digite `/dark-channel` ou peça *"monta o vídeo DarkChannel a
@@ -16,16 +23,18 @@ partir do arquivo na pasta raiz"*.
    (`hide_v1=True` gravado no `JobState`), `align_scope="all_kept"`;
    `cut_locate_phrase` para trims e `vf-core script` para leitura.
 2. **B-roll (`vf-broll`)**: modo `full_cover` — blocos contínuos de
-   4–8 s de `0.0` até o fim, misto vídeo+imagem trocando a cada
+   4–8 s de `0.0` até o fim (gap 0, `transition="cut"` entre
+   blocos, sem flash preto), misto vídeo+imagem trocando a cada
    bloco, `source_mode="auto"`, queries visuais de 2–4 palavras;
-   confira o `broll_candidates.html`.
+   confira o `broll_candidates.html` e exija
+   `dark_channel_black_gaps == 0` e
+   `dark_channel_coverage_pct >= 99.0` na validação.
 3. **Áudio (`vf-audio`)**: voz `broadcast` normalizada, música
    ducked contínua e SFX sutis nas trocas de B-roll.
 4. **Legendas (`vf-captions`)**: `smart` a 3 por 45 s
    (`smart_captions_per_min=4.0`, janela 45 s), `editorial_gold`,
    `allow_over_broll=True` e zero piscar; `caption_size="grande"`,
-   `caption_position="lower_third"`; B-rolls colados sem flash
-   preto (`transition="cut"` na emenda).
+   `caption_position="lower_third"`.
 5. **Validação (`vf-core`)**: `validate-project --summary`,
    `qa-sheet` e `dashboard` (a V1 fica vazia de propósito: fundo
    preto sob o B-roll, com a A1 decupada intacta).
@@ -34,3 +43,10 @@ partir do arquivo na pasta raiz"*.
 
 Mostre o `.kdenlive` final único e confirme que nenhuma filmagem
 principal aparece; pergunte pelo render opt-in só no fim.
+
+## Organização final
+
+Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
+vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (apresentador
+centralizado nos Shorts) antes do relatório.

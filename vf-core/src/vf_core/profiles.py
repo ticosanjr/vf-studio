@@ -59,6 +59,22 @@ class ChannelProfile(BaseModel):
         return self
 
 
+_AI_TECH_GLOSSARY = [
+    "IA",
+    "OpenAI",
+    "Anthropic",
+    "Claude",
+    "ChatGPT",
+    "Gemini",
+    "DeepSeek",
+    "n8n",
+    "MCP",
+    "GitHub",
+    "API",
+    "LLM",
+]
+
+
 _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
     "default": ChannelProfile(name="default"),
     "bernardes_ai": ChannelProfile(
@@ -81,6 +97,8 @@ _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
     ),
     "paula_simples": ChannelProfile(
         name="paula_simples",
+        description="Paula Simples — vídeos limpos só com voz e legendas contidas",
+        default_glossary=list(_AI_TECH_GLOSSARY),
         theme="canal_principal",
         caption_preset="opus_punch",
         caption_mode="smart",
@@ -107,6 +125,8 @@ _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
     ),
     "paula_full": ChannelProfile(
         name="paula_full",
+        description="Paula Full — vídeos completos com B-roll denso, música e legendas frequentes",
+        default_glossary=list(_AI_TECH_GLOSSARY),
         theme="canal_principal",
         caption_preset="opus_punch",
         caption_mode="smart",
@@ -137,6 +157,8 @@ _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
     ),
     "dark_channel": ChannelProfile(
         name="dark_channel",
+        description="Dark Channel — narração sem apresentador, B-roll em tela cheia",
+        default_glossary=list(_AI_TECH_GLOSSARY),
         theme="bernardes_ai",
         caption_preset="editorial_gold",
         caption_mode="smart",
@@ -158,6 +180,8 @@ _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
     ),
     "tech_demo": ChannelProfile(
         name="tech_demo",
+        description="Tech Demo — demonstrações técnicas com gráficos de tela",
+        default_glossary=list(_AI_TECH_GLOSSARY),
         theme="bernardes_ai",
         caption_preset="editorial_gold",
         caption_mode="smart",
@@ -178,6 +202,8 @@ _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
     ),
     "news_rapido": ChannelProfile(
         name="news_rapido",
+        description="News Rápido — notícias curtas em ritmo acelerado",
+        default_glossary=list(_AI_TECH_GLOSSARY),
         theme="canal_principal",
         caption_preset="opus_punch",
         caption_mode="smart",
@@ -206,6 +232,8 @@ _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
     ),
     "aula_limpa": ChannelProfile(
         name="aula_limpa",
+        description="Aula Limpa — aulas diretas só com voz, sem distração visual",
+        default_glossary=list(_AI_TECH_GLOSSARY),
         theme="bernardes_ai",
         caption_preset="editorial_gold",
         caption_mode="smart",

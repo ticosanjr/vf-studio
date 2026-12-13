@@ -460,7 +460,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-audio-mcp.exe",
         "taskkill /f /im vf-shorts-mcp.exe",
         "taskkill /f /im vf-motion-mcp.exe",
-        "vf-studio v2.15.0",
+        "vf-studio v3.0.0",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -480,16 +480,16 @@ def test_unified_bats_and_wrappers_contract() -> None:
     assert "pause" in prepared
     assert "--profile" in preparer
     assert "PROFILE" in preparer
-    assert "vf-studio v2.15.0" in preparer
+    assert "vf-studio v3.0.0" in preparer
 
     for package, version, root_bat, root_prepare in (
-        ("vf-core", "v1.13.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-cut", "v4.4.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-captions", "v1.14.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-broll", "v1.14.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-audio", "v1.14.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-shorts", "v1.11.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-motion", "v1.12.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-core", "v1.14.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-cut", "v4.5.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-captions", "v1.15.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-broll", "v1.15.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-audio", "v1.15.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-shorts", "v1.12.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-motion", "v1.13.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
     ):
         install_wrapper = (
             REPO_ROOT / package / f"instalar_{package.replace('-', '_')}.bat"
@@ -505,7 +505,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
-    assert "vf-studio v2.15.0" in preparer
+    assert "vf-studio v3.0.0" in preparer
 
 
 def test_register_recipes_preserve_custom_agents_and_commands(
@@ -957,6 +957,25 @@ def test_recipe_v290_pipeline_order_and_terms() -> None:
     assert not (REPO_ROOT / "PLAN-vf-studio-v2.13.0.md").exists()
     # v2.14.0 consolidation guards.
     assert not list(REPO_ROOT.glob("PLAN-vf-studio-*.md"))
+    # v3.0.0 consolidation guards.
+    repomix_config = REPO_ROOT / "repomix.config.json"
+    assert repomix_config.is_file()
+    _repomix = json.loads(repomix_config.read_text(encoding="utf-8"))
+    _patterns = _repomix.get("ignore", {}).get("customPatterns", [])
+    assert "releases/**" in _patterns
+    assert not any("src" in pattern for pattern in _patterns)
+    for _main_recipe in ("teste_completo.md", "youtube.md"):
+        _recipe_text = (
+            REPO_ROOT / "recipes" / _main_recipe
+        ).read_text(encoding="utf-8")
+        assert "cache-status" in _recipe_text
+        assert "_dados" in _recipe_text
+    for _short_recipe in sorted(
+        (REPO_ROOT / "recipes").glob("short_*.md")
+    ):
+        _short_text = _short_recipe.read_text(encoding="utf-8")
+        assert "centralizada" not in _short_text
+        assert "lower_third" in _short_text
     for fragment in (
         "motion_status",
         "qa_contact_sheet.png",

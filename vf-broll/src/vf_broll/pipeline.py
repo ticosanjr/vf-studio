@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import threading
+import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
@@ -50,6 +51,8 @@ from vf_core.validator import validate_final_project
 from vf_core.workspace import (
     build_project_dashboard_html,
     collect_referenced_media_paths,
+    ensure_project_layout,
+    record_stage_metric,
     refresh_downstream_stages,
 )
 
@@ -1294,6 +1297,7 @@ def apply_broll_project(
     allow_ai_generated: bool = False,
 ) -> BrollApplyResult:
     """Compile B-roll placements into a cumulative Kdenlive project."""
+    _apply_started = time.perf_counter()
     configure_clean_cli()
     if job_state_path is None and video_path is None:
         raise ValueError("missing_broll_input")
@@ -1405,7 +1409,13 @@ def apply_broll_project(
         if not local.is_file():
             raise FileNotFoundError("broll_asset_missing")
         resolved.append((placement, local.resolve()))
-    prepared_dir = output / "assets" / "broll"
+    _layout2 = int(getattr(job, "layout_version", 1) or 1) >= 2
+    _layout = ensure_project_layout(output) if _layout2 else None
+    prepared_dir = (
+        _layout.broll_dir
+        if _layout is not None
+        else output / "assets" / "broll"
+    )
     prepared_dir.mkdir(parents=True, exist_ok=True)
     assets: list[AssetEntry] = []
     review_items: list[ReviewItem] = []
@@ -1591,7 +1601,11 @@ def apply_broll_project(
         kdenlive_path=str(kdenlive_path.resolve()),
         created_at_utc=datetime.now(UTC).isoformat(),
     )
-    manifest_path = output / "manifests" / "broll.json"
+    manifest_path = (
+        _layout.manifests_dir / "broll.json"
+        if _layout is not None
+        else output / "manifests" / "broll.json"
+    )
     upsert_stage_manifest(
         job_path,
         manifest,
@@ -1602,10 +1616,19 @@ def apply_broll_project(
     if stage_path is not None:
         stage_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(kdenlive_path, stage_path)
+    try:
+        record_stage_metric(
+            output,
+            "broll",
+            time.perf_counter() - _apply_started,
+            {"placement_count": len(assets)},
+        )
+    except Exception as exc:  # noqa: BLE001 - reported in warnings
+        warnings.append(f"run_metrics_failed: {type(exc).__name__}")
     review_path: Path | None = None
     if generate_review_html:
         review_path = build_review_html(
-            output,
+            _layout.revisao_dir if _layout is not None else output,
             review_items,
             title="vf-broll — Revisão de B-roll",
         )

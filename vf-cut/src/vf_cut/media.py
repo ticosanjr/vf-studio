@@ -5,8 +5,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -20,6 +18,18 @@ from typing import Literal
 from uuid import uuid4
 
 import numpy as np
+from vf_core.audio import measure_loudness as _core_measure_loudness
+from vf_core.audio import (
+    normalize_loudness_2pass as _core_normalize_loudness_2pass,
+)
+from vf_core.ffmpeg import CoreMediaError
+from vf_core.ffmpeg import _with_stdin_guards as _core_with_stdin_guards
+from vf_core.ffmpeg import find_ffmpeg as _core_find_ffmpeg
+from vf_core.ffmpeg import find_ffprobe as _core_find_ffprobe
+from vf_core.ffmpeg import kill_process_tree as _core_kill_process_tree
+from vf_core.nvenc import NvencProbe as _CoreNvencProbe
+from vf_core.nvenc import nvenc_args as _core_nvenc_args
+from vf_core.nvenc import probe_nvenc as _core_probe_nvenc
 from vf_core.workspace import write_text_atomic
 
 from .acoustic import find_valley_midpoint
@@ -87,18 +97,28 @@ _DLL_DIRECTORY_HANDLES: list[object] = []
 _REGISTERED_DLL_DIRS: set[str] = set()
 
 
+def _translate_core_error(exc: CoreMediaError) -> MediaError:
+    """Map a ``vf_core`` media error onto the vf-cut public type."""
+    return MediaError(
+        str(exc),
+        code=getattr(exc, "code", "media_error"),
+        command_preview=getattr(exc, "command", ""),
+        stderr_tail=getattr(exc, "stderr_tail", ""),
+    )
+
+
 def find_ffmpeg() -> str:
-    path = shutil.which("ffmpeg")
-    if path is None:
-        raise MediaError(FFMPEG_INSTALL_HINT)
-    return path
+    try:
+        return _core_find_ffmpeg()
+    except CoreMediaError as exc:
+        raise _translate_core_error(exc) from exc
 
 
 def find_ffprobe() -> str:
-    path = shutil.which("ffprobe")
-    if path is None:
-        raise MediaError(FFMPEG_INSTALL_HINT.replace("ffmpeg", "ffprobe"))
-    return path
+    try:
+        return _core_find_ffprobe()
+    except CoreMediaError as exc:
+        raise _translate_core_error(exc) from exc
 
 
 def _command_preview(argv: list[str], limit: int = 500) -> str:
@@ -113,36 +133,14 @@ def _stderr_tail(text: str, lines: int = 15) -> str:
 
 
 def _with_stdin_guards(argv: list[str]) -> list[str]:
-    if not argv:
-        raise MediaError("empty command", code="validation_error")
-    command = list(argv)
-    executable = Path(command[0]).name.lower()
-    guards = ["-nostdin", "-hide_banner", "-nostats"]
-    if "ffprobe" in executable:
-        guards = ["-hide_banner"]
-    missing = [guard for guard in guards if guard not in command]
-    return [command[0], *missing, *command[1:]]
+    try:
+        return _core_with_stdin_guards(argv)
+    except CoreMediaError as exc:
+        raise _translate_core_error(exc) from exc
 
 
 def _kill_process_tree(process: subprocess.Popen[str]) -> None:
-    if sys.platform == "win32":
-        subprocess.run(
-            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-            check=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    else:
-        try:
-            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-    try:
-        process.kill()
-    except (ProcessLookupError, OSError):
-        pass
+    _core_kill_process_tree(process)
 
 
 def _communicate_after_kill(
@@ -877,49 +875,16 @@ def _short_reason(error: BaseException, limit: int = 300) -> str:
 
 
 def probe_nvenc() -> NvencProbe:
-    ffmpeg = find_ffmpeg()
-    base = [
-        ffmpeg,
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-f",
-        "lavfi",
-        "-i",
-        "color=c=black:s=256x144:d=0.2",
-        "-frames:v",
-        "2",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:v",
-        "h264_nvenc",
-    ]
-
     try:
-        _run(base + ["-spatial-aq", "1", "-f", "null", "-"], timeout=30)
-        return NvencProbe(
-            available=True,
-            encoder="h264_nvenc",
-            aq=True,
-            reason="NVENC available with -spatial-aq",
-        )
-    except MediaError as spatial_error:
-        try:
-            _run(base + ["-f", "null", "-"], timeout=30)
-            return NvencProbe(
-                available=True,
-                encoder="h264_nvenc",
-                aq=False,
-                reason="NVENC available without spatial AQ",
-            )
-        except MediaError as plain_error:
-            return NvencProbe(
-                available=False,
-                encoder="libx264",
-                aq=False,
-                reason=_short_reason(plain_error or spatial_error),
-            )
+        core_probe = _core_probe_nvenc()
+    except CoreMediaError as exc:
+        raise _translate_core_error(exc) from exc
+    return NvencProbe(
+        available=core_probe.available,
+        encoder=core_probe.encoder,
+        aq=core_probe.aq,
+        reason=core_probe.reason,
+    )
 
 
 def nvenc_args(
@@ -929,38 +894,18 @@ def nvenc_args(
     preset: str | None = None,
     cq: int | None = None,
 ) -> list[str]:
-    if probe.available:
-        args = [
-            "-c:v",
-            "h264_nvenc",
-            "-preset",
-            preset or ("p5" if quality == "preview" else "p7"),
-            "-cq",
-            str(cq if quality == "preview" and cq is not None else (
-                23 if quality == "preview" else 16
-            )),
-            "-b:v",
-            "0",
-            "-pix_fmt",
-            "yuv420p",
-        ]
-        if probe.aq:
-            args.extend(["-spatial-aq", "1"])
-        return args
-
-    crf = cq if quality == "preview" and cq is not None else (
-        20 if quality == "preview" else 14
+    core_probe = _CoreNvencProbe(
+        available=probe.available,
+        encoder=probe.encoder,
+        aq=probe.aq,
+        reason=probe.reason,
     )
-    return [
-        "-c:v",
-        "libx264",
-        "-preset",
-        "medium" if quality == "preview" else "slow",
-        "-crf",
-        str(crf),
-        "-pix_fmt",
-        "yuv420p",
-    ]
+    return _core_nvenc_args(
+        core_probe,
+        quality=quality,
+        preset=preset or "",
+        cq=cq if quality == "preview" else None,
+    )
 
 
 def _extract_last_json(text: str) -> dict[str, object]:
@@ -1028,13 +973,11 @@ def measure_loudness(
     true_peak: float = -1.5,
     lra: float = 9.0,
 ) -> float:
-    integrated, _ = measure_loudness_details(
-        path,
-        target_lufs=target_lufs,
-        true_peak=true_peak,
-        lra=lra,
-    )
-    return integrated
+    try:
+        integrated, _tp = _core_measure_loudness(Path(path))
+    except CoreMediaError as exc:
+        raise _translate_core_error(exc) from exc
+    return float(integrated)
 
 
 def normalize_analysis_wav_linear(
@@ -1199,93 +1142,22 @@ def normalize_loudness_2pass(
     if not source.is_file():
         raise MediaError(f"source wav not found: {source}")
     output.parent.mkdir(parents=True, exist_ok=True)
-
-    first = _measure_loudness_payload(
-        source,
-        target_lufs=target_lufs,
-        true_peak=true_peak,
-        lra=lra,
-    )
-    required = {
-        "input_i",
-        "input_tp",
-        "input_lra",
-        "input_thresh",
-        "target_offset",
-    }
-    missing = required.difference(first)
-    if missing:
-        raise MediaError(f"loudnorm payload missing keys: {sorted(missing)}")
-
-    ffmpeg = find_ffmpeg()
-    corrected_path: Path | None = None
     try:
-        temporary = output.with_name(f".{output.stem}.{uuid4().hex}.tmp.wav")
-        filter_graph = (
-            f"loudnorm=I={target_lufs}:TP={true_peak}:LRA={lra}:"
-            f"measured_I={first['input_i']}:measured_TP={first['input_tp']}:"
-            f"measured_LRA={first['input_lra']}:measured_thresh={first['input_thresh']}:"
-            f"offset={first['target_offset']}:linear=true,aresample=48000"
-        )
-        _run(
-            [
-                ffmpeg,
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-i",
-                str(source),
-                "-af",
-                filter_graph,
-                "-c:a",
-                "pcm_s24le",
-                "-ar",
-                "48000",
-                str(temporary),
-            ]
-        )
-
-        measured = measure_loudness(
-            temporary,
+        result = _core_normalize_loudness_2pass(
+            source,
+            output,
             target_lufs=target_lufs,
-            true_peak=true_peak,
-            lra=lra,
+            true_peak_dbtp=true_peak,
+            sample_rate=48000,
         )
-        correction = target_lufs - measured
-        if abs(correction) > 0.7:
-            corrected = output.with_name(f".{output.stem}.{uuid4().hex}.corrected.wav")
-            corrected_path = corrected
-            _run(
-                [
-                    ffmpeg,
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-i",
-                    str(temporary),
-                    "-af",
-                    f"volume={correction:.3f}dB,aresample=48000",
-                    "-c:a",
-                    "pcm_s24le",
-                    "-ar",
-                    "48000",
-                    str(corrected),
-                ]
-            )
-            temporary.unlink(missing_ok=True)
-            temporary = corrected
+        measured = float(result["output_lufs"])
+        if abs(target_lufs - measured) > 0.7:
             measured = measure_loudness(
-                temporary,
+                output,
                 target_lufs=target_lufs,
                 true_peak=true_peak,
                 lra=lra,
             )
-
-        temporary.replace(output)
-        return measured
-    finally:
-        temporary.unlink(missing_ok=True)
-        if corrected_path is not None:
-            corrected_path.unlink(missing_ok=True)
+    except CoreMediaError as exc:
+        raise _translate_core_error(exc) from exc
+    return measured

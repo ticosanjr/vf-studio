@@ -981,7 +981,7 @@ def test_export_final_suffix_not_duplicated_and_aligned_path(
     assert final.is_file()
     assert not (output / "video_final_final.kdenlive").exists()
     assert payload["kdenlive_final_path"] == str(final)
-    job_files = list(output.glob("*_job_state.json"))
+    job_files = list((output / "_dados" / "state").glob("*_job_state.json"))
     assert len(job_files) == 1
     job_payload = json.loads(job_files[0].read_text(encoding="utf-8"))
     assert job_payload["cut_aligned_words_path"] == str(
@@ -1801,7 +1801,10 @@ def test_glossary_candidates_skip_common_and_existing() -> None:
 
 
 def _three_chunk_verify_plan(
-    tmp_path: Path, *, altered: bool = False
+    tmp_path: Path,
+    *,
+    altered: bool = False,
+    altered_first: bool = False,
 ) -> models.CutPlan:
     def _segment(
         start_sec: float, end_sec: float, timeline_sec: float
@@ -1840,11 +1843,18 @@ def _three_chunk_verify_plan(
         clips=[_word_clip(1, "fala inicial aqui", 0.0, 4.0)],
         rms_db_10ms=np.full(400, -20.0, dtype=np.float64),
     )
-    segments = [
-        _segment(0.0, 25.0, 0.0),
-        _segment(25.0, 50.0, 25.0),
-        _segment(52.0 if altered else 50.0, 75.0, 50.0),
-    ]
+    if altered_first:
+        segments = [
+            _segment(1.0, 25.0, 0.0),
+            _segment(25.0, 50.0, 24.0),
+            _segment(50.0, 75.0, 49.0),
+        ]
+    else:
+        segments = [
+            _segment(0.0, 25.0, 0.0),
+            _segment(25.0, 50.0, 25.0),
+            _segment(52.0 if altered else 50.0, 75.0, 50.0),
+        ]
     return base_plan.model_copy(update={"segments": segments})
 
 
@@ -1951,3 +1961,124 @@ def test_verify_incremental_reuses_unchanged_chunks(
     assert recovered.incremental_chunks_reused == 0
     assert recovered.incremental_chunks_transcribed == 3
     assert model.calls == 14
+
+
+def test_verify_incremental_reuses_after_first_chunk_trim(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        verify, "detect_cuda_available", lambda: False
+    )
+    model = _CountingVerifyModel()
+    factory = lambda *args, **kwargs: model  # noqa: E731
+    audio = np.full(75 * 16000, 0.05, dtype=np.float32)
+    work = tmp_path / "verify source work"
+    first = verify.run_read_only_verify(
+        _three_chunk_verify_plan(tmp_path),
+        [],
+        audio,
+        work,
+        model_factory=factory,
+    )
+    assert first.incremental_chunks_transcribed == 3
+    assert model.calls == 3
+
+    trimmed = _three_chunk_verify_plan(tmp_path, altered_first=True)
+    second = verify.run_read_only_verify(
+        trimmed, [], audio, work, model_factory=factory
+    )
+    # Trimming 1s at the first source cut shifts every edited
+    # boundary, but source-indexed chunks 2 and 3 keep their PCM.
+    assert second.incremental_chunks_reused == 2
+    assert second.incremental_chunks_transcribed == 1
+    assert model.calls == 4
+
+
+def test_analyze_impl_reuses_shared_video_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setenv(
+        "VF_STUDIO_VIDEO_CACHE_DIR", str(tmp_path / "shared")
+    )
+    info = _fake_media(tmp_path)
+    clips = [_word_clip(1, "frase qualquer", 0.0, 1.0)]
+    calls = {"count": 0}
+
+    def counting_transcribe(*_args, **_kwargs):
+        calls["count"] += 1
+        return SimpleNamespace(
+            clips=clips,
+            language="pt",
+            language_probability=1.0,
+            duration_sec=4.0,
+            model_size="large-v3",
+            model_used="large-v3",
+            device_used="cpu",
+            device_requested="auto",
+            cuda_fallback_reason="",
+            compute_type="int8",
+            editorial_counts={},
+        )
+
+    def make_assets(work: Path):
+        def _ensure(*_args, **_kwargs):
+            return SimpleNamespace(
+                media=info,
+                wav_path=work / "analysis_16k.wav",
+                rms_path=work / "rms_10ms.npy",
+                analysis_json=work / "analysis.json",
+                input_lufs=-16.0,
+                applied_gain_db=0.0,
+                output_lufs=-16.0,
+            )
+
+        return _ensure
+
+    import wave as _wav
+
+    work1 = tmp_path / "work_one"
+    _write_work_files(work1, info, clips)
+    (work1 / "analysis.json").write_text("{}", encoding="utf-8")
+    with _wav.open(str(work1 / "analysis_16k.wav"), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(bytes([0, 0]) * 16000)
+    monkeypatch.setattr(mcp_server, "transcribe_clips", counting_transcribe)
+    monkeypatch.setattr(
+        mcp_server, "ensure_analysis_assets", make_assets(work1)
+    )
+    first = mcp_server._analyze_impl(
+        str(Path(info.path)), str(work1), "pt", "large-v3", True
+    )
+    assert first["ok"] is True
+    assert first["reused_from_shared_cache"] is False
+    assert calls["count"] == 1
+
+    def exploding_transcribe(*_args, **_kwargs):
+        raise AssertionError("transcribe must not run on shared hit")
+
+    work2 = tmp_path / "work_two"
+    work2.mkdir()
+    with _wav.open(str(work2 / "analysis_16k.wav"), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(bytes([0, 0]) * 16000)
+    monkeypatch.setattr(
+        mcp_server, "transcribe_clips", exploding_transcribe
+    )
+    monkeypatch.setattr(
+        mcp_server, "ensure_analysis_assets", make_assets(work2)
+    )
+    second = mcp_server._analyze_impl(
+        str(Path(info.path)), str(work2), "pt", "large-v3", False
+    )
+    assert second["ok"] is True
+    assert second["cached"] is True
+    assert second["reused_from_shared_cache"] is True
+    assert calls["count"] == 1

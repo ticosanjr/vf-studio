@@ -3,6 +3,13 @@
 Aula direta sobre a filmagem: cortes suaves, voz broadcast,
 legendas esparsas e capítulos prontos para publicar.
 
+Reuso global (antes de decupar): rode `vf-core cache-status <video>`
+(ou `cut_reuse_or_status`) — havendo decupagem verificada no
+`_vf_cache/` do vídeo, clone direto via `vf-core clone-base-job`
+(**zero re-execução de Whisper**; um Whisper só por vídeo entre
+todos os projetos); só rode o `vf-cut` completo sem cache ou
+para ajuste pedido na decupagem.
+
 ## Ativação
 
 Digite `/aula-limpa` ou peça *"monta a aula limpa a partir do
@@ -17,7 +24,7 @@ vídeo na pasta raiz"*.
    `-16 LUFS` — o perfil desliga música e SFX
    (`music_enabled=False`, `sfx_enabled=False`); não busque cama
    nem efeitos.
-3. **Motion (`vf-motion`)**: `camera_fx` semântico na V1 (só
+3. **Motion (`vf-motion`)**: `camera_fx` semântico na V1 (`motion_apply(..., background=True)` + polling `motion_status`; só
    ênfases reais) + `lower_third`/`bullet_checklist` nos tópicos,
    ancorados por frase.
 4. **Legendas (`vf-captions`)**: `smart` a 1–2/min, zero piscar,
@@ -30,3 +37,10 @@ vídeo na pasta raiz"*.
 
 Mostre o `.kdenlive` final e o `YOUTUBE_UPLOAD.md` com capítulos;
 render só sob pedido explícito.
+
+## Organização final
+
+Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
+vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (apresentador
+centralizado nos Shorts) antes do relatório.

@@ -7,13 +7,13 @@ sem exportadores para outros editores):
 
 | Componente | Versão | Papel |
 | --- | --- | --- |
-| [`vf-core`](vf-core/README.md) | 1.13.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
-| [`vf-cut`](vf-cut/README.md) | 4.4.1 | Motor standalone de decupagem com MCP, planner e export Kdenlive-first |
-| [`vf-captions`](vf-captions/README.md) | 1.14.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
-| [`vf-broll`](vf-broll/README.md) | 1.14.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
-| [`vf-audio`](vf-audio/README.md) | 1.14.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
-| [`vf-shorts`](vf-shorts/README.md) | 1.11.0 | Shorts 9:16 com face tracking, full-face, split-screen e screen_speaker_split |
-| [`vf-motion`](vf-motion/README.md) | 1.12.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
+| [`vf-core`](vf-core/README.md) | 1.14.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
+| [`vf-cut`](vf-cut/README.md) | 4.5.0 | Motor standalone de decupagem com MCP, planner e export Kdenlive-first |
+| [`vf-captions`](vf-captions/README.md) | 1.15.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
+| [`vf-broll`](vf-broll/README.md) | 1.15.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
+| [`vf-audio`](vf-audio/README.md) | 1.15.0 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
+| [`vf-shorts`](vf-shorts/README.md) | 1.12.0 | Shorts 9:16 com face tracking, full-face, split-screen e screen_speaker_split |
+| [`vf-motion`](vf-motion/README.md) | 1.13.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
 
 ## Origem
 
@@ -46,8 +46,35 @@ vf-studio/
 ├── recipes/                        # /teste-completo, /decupar, /youtube, /shorts
 ├── docs/MIDIA_APROVADA.md          # biblioteca local de mídia aprovada
 ├── .env.example                    # modelo de chaves gratuitas opcionais
-└── releases/                       # uma pasta por versão, no máximo 3
+├── _vf_cache/                      # cache compartilhado por vídeo (1x Whisper)
+├── _dados/ (nos projetos)         # estado/manifestos/assets/legendas/revisão
+├── releases/                       # uma pasta por versão, no máximo 3
 ```
+
+## Novidades v3.0.0
+
+Versão definitiva consolidada sobre a v2.15.0:
+
+- **Cache compartilhado por vídeo** (`_vf_cache/`): Whisper,
+  decupagem, scene-map e diálogo normalizado rodam **1 única vez
+  por vídeo** entre todos os projetos/formatos (fingerprint
+  SHA-256; edição do arquivo invalida automaticamente).
+- **Pasta limpa** (`_dados/`): raiz do projeto só com
+  `.kdenlive`/`.mp4` finais; estado, manifestos, assets,
+  legendas, revisão e relatórios em `_dados/` (+ `run_metrics.json`).
+- **Shorts centrados**: fim do duplo-crop `avfilter.crop` +
+  `qtblend` (crop único exato no `full_face`), tracking
+  multi-frame com mediana robusta e `AudioEnvelope` fatiado.
+- **`vf-cut` 4.5.0**: descongelado e deduplicado contra o
+  `vf-core`, `targets=["kdenlive"]` default, verify incremental
+  por intervalos de *source* e auto-apply em lote com
+  realinhamento CTC.
+- **`dark_channel` sem tela preta**: `full_cover` contíguo sem
+  teto de slots, gaps fechados no envelope, ocupação
+  `v1_camera_fx` respeitada e ducking anti-pumping unificado.
+- **Coordenação entre camadas**: `camera_fx` evita V2/V3/V4/tela,
+  cascata pós-review (`refresh_downstream_stages`) em broll e
+  motion, e legendas smart com 3 tamanhos × 3 posições.
 
 ## Novidades v2.15.0
 
@@ -462,8 +489,8 @@ são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe o bundle único `vf-studio-v2.15.0-windows.zip` em
-   [`releases/v2.15.0/`](releases/v2.15.0/) e extraia.
+1. Baixe o bundle único `vf-studio-v3.0.0-windows.zip` em
+   [`releases/v3.0.0/`](releases/v3.0.0/) e extraia.
 2. Execute **`instalar_vf_studio.bat`** uma única vez.
    Ele instala `vf-core[asr]`, `vf-cut[align]`, `vf-captions[asr,align]`,
    `vf-broll`, `vf-audio`, `vf-shorts` e `vf-motion[matte]`, valida
@@ -496,13 +523,13 @@ API ficam no modelo `.env.example` (nunca commite valores reais).
 ### Python wheels
 
 ```bash
-uv pip install vf_core-1.13.0-py3-none-any.whl
-uv pip install vf_cut-4.4.1-py3-none-any.whl
-uv pip install vf_captions-1.14.0-py3-none-any.whl
-uv pip install vf_broll-1.14.0-py3-none-any.whl
-uv pip install vf_audio-1.14.0-py3-none-any.whl
-uv pip install vf_shorts-1.11.0-py3-none-any.whl
-uv pip install vf_motion-1.12.0-py3-none-any.whl
+uv pip install vf_core-1.14.0-py3-none-any.whl
+uv pip install vf_cut-4.5.0-py3-none-any.whl
+uv pip install vf_captions-1.15.0-py3-none-any.whl
+uv pip install vf_broll-1.15.0-py3-none-any.whl
+uv pip install vf_audio-1.15.0-py3-none-any.whl
+uv pip install vf_shorts-1.12.0-py3-none-any.whl
+uv pip install vf_motion-1.13.0-py3-none-any.whl
 vf-core health
 vf-cut health
 vf-captions health
@@ -523,14 +550,15 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v2.15.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v2.15.0):
-**vf-studio v2.15.0 — legendas em 3 tamanhos e 3 posições,
-verify incremental e cascata pós-review**, com
-`vf-core` 1.13.0, `vf-cut` 4.4.1, `vf-captions` 1.14.0,
-`vf-broll` 1.14.0, `vf-audio` 1.14.0, `vf-shorts` 1.11.0 e
-`vf-motion` 1.12.0. Assets e checksums em
-[`releases/v2.15.0/`](releases/v2.15.0/); o histórico fica nas pastas
-por versão em [`releases/`](releases/). O `v2.14.0` destravou o
+O release atual é [`v3.0.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v3.0.0):
+**vf-studio v3.0.0 — versão definitiva: cache por vídeo, pasta
+limpa, Shorts centrados e cascata pós-review**, com
+`vf-core` 1.14.0, `vf-cut` 4.5.0, `vf-captions` 1.15.0,
+`vf-broll` 1.15.0, `vf-audio` 1.15.0, `vf-shorts` 1.12.0 e
+`vf-motion` 1.13.0. Assets e checksums em
+[`releases/v3.0.0/`](releases/v3.0.0/); o histórico fica nas pastas
+por versão em [`releases/`](releases/). O `v2.15.0` trouxe legendas
+em 3 tamanhos; o `v2.14.0` destravou o
 motion; o `v2.13.0` zerou o piscar
 das legendas; o `v2.12.1` fechou a
 completude da v2.12.0; o `v2.12.0` trouxe o

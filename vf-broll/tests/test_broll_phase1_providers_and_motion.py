@@ -2640,3 +2640,95 @@ def test_search_low_relevance_filtered(tmp_path: Path) -> None:
     )
     assert candidates == []
     assert "broll_low_relevance_filtered" in warnings
+
+
+def _slots_transcript(duration: float, step: float):
+    from vf_core.contracts import (
+        EditedSentence,
+        EditedTranscript,
+        EditedWord,
+    )
+
+    sentences = []
+    cursor = 0.0
+    index = 0
+    while cursor < duration - 1e-9:
+        end = min(duration, cursor + step)
+        words = [
+            EditedWord(
+                word=f"palavra{index}",
+                edited_start_sec=cursor + frac * (end - cursor) / 3,
+                edited_end_sec=cursor + (frac + 1) * (end - cursor) / 3,
+                source_start_sec=cursor + frac * (end - cursor) / 3,
+                source_end_sec=cursor + (frac + 1) * (end - cursor) / 3,
+            )
+            for frac in range(3)
+        ]
+        sentences.append(
+            EditedSentence(
+                id=index,
+                edited_start_sec=cursor,
+                edited_end_sec=end,
+                source_start_sec=cursor,
+                source_end_sec=end,
+                text=f"frase calma numero {index} aqui",
+                words=words,
+            )
+        )
+        cursor = end
+        index += 1
+    return EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=duration,
+        sentences=sentences,
+    )
+
+
+def test_full_cover_slots_contiguous_no_cap() -> None:
+    from vf_broll.slot_selector import suggest_broll_slots
+
+    transcript = _slots_transcript(660.0, 8.0)
+    slots = suggest_broll_slots(
+        transcript,
+        coverage_mode="full_cover",
+        min_slot_duration_sec=4.0,
+        max_slot_duration_sec=8.0,
+    )
+    assert slots[0].start_sec == 0.0
+    assert slots[-1].end_sec == 660.0
+    assert len(slots) > 80
+    for previous, following in zip(slots, slots[1:], strict=False):
+        assert following.start_sec == previous.end_sec
+    assert all(slot.transition == "cut" for slot in slots)
+
+
+def test_sparse_slots_avoid_v1_camera_fx_windows() -> None:
+    from vf_core.timeline_occupancy import (
+        OccupancyInterval,
+        TimelineOccupancy,
+    )
+
+    from vf_broll.slot_selector import suggest_broll_slots
+
+    transcript = _slots_transcript(60.0, 4.0)
+    occupancy = TimelineOccupancy(
+        windows=[
+            OccupancyInterval(
+                track="v1_camera_fx", start_sec=10.0, end_sec=20.0
+            )
+        ]
+    )
+    slots = suggest_broll_slots(
+        transcript,
+        coverage_mode="sparse",
+        occupancy=occupancy,
+    )
+    assert slots
+    assert all(
+        slot.end_sec <= 10.0 or slot.start_sec >= 20.0
+        for slot in slots
+    )

@@ -1,4 +1,4 @@
-# vf-motion v1.12.0 — Web Animation Kdenlive-first
+# vf-motion v1.13.0 — Web Animation Kdenlive-first
 
 Você opera o `vf-motion` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -25,7 +25,7 @@ local para perspectiva.
    `motion_capture_web_scroll`: capture uma página rolando para MP4.
    `motion_suggest_camera_fx`: sugira efeitos de câmera na V1 só em
    ênfases semânticas reais (hook, pivô, métrica com unidade, pergunta,
-   fechamento), desviando de B-roll e WebMs aprovados.
+   fechamento), desviando de B-roll, WebMs, gráficos V3/V4 e tela (ocupação total).
 4. `motion_apply` (`background=True` + polling `motion_status`/`motion_cancel` para lotes longos; progresso por item no `motion_apply_result.json`): aplique os itens ao envelope cumulativo:
    - `kind="graphic"`: Web Animation transparente (`z_hint=20`, sobre V1;
      `screen_zone` + anticolisão com legendas via `--vf-bottom-safe`; renders idênticos reusam cache por hash SHA-256 (`assets/motion/.<id>.hash`, `meta["cached"]`) sem re-renderizar;

@@ -4,6 +4,13 @@ Vídeo longo limpo, só voz e presença: decupagem enxuta, câmera com
 movimento híbrido e legendas smart contidas, em um único
 `.kdenlive`, sem MP4 automático.
 
+Reuso global (antes de decupar): rode `vf-core cache-status <video>`
+(ou `cut_reuse_or_status`) — havendo decupagem verificada no
+`_vf_cache/` do vídeo, clone direto via `vf-core clone-base-job`
+(**zero re-execução de Whisper**; um Whisper só por vídeo entre
+todos os projetos); só rode o `vf-cut` completo sem cache ou
+para ajuste pedido na decupagem.
+
 ## Ativação
 
 Digite `/paula-simples` ou peça *"monta o vídeo no formato Paula
@@ -40,3 +47,10 @@ Simples a partir do vídeo na pasta raiz"*.
 Mostre o `.kdenlive` final único, os caminhos de
 `final_validation_report.json`/`CREDITS.md` e só então pergunte se
 quer o render opt-in via `motion_render`.
+
+## Organização final
+
+Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
+vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (apresentador
+centralizado nos Shorts) antes do relatório.

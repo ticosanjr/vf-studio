@@ -3,6 +3,15 @@
 Receita enxuta de decupagem (somente `vf-cut`), em modo `2b` Kdenlive-first
 e sem MP4 automático.
 
+Reuso global (antes de decupar): rode `vf-core cache-status <video>`
+(ou `cut_reuse_or_status`) — havendo decupagem verificada no
+`_vf_cache/` do vídeo, clone direto via `vf-core clone-base-job`
+(**zero re-execução de Whisper**; um Whisper só por vídeo entre
+todos os projetos); só rode o `vf-cut` completo sem cache ou
+para ajuste pedido na decupagem.
+
+Depois do export, gere o roteiro com `vf-core script <job_state>`.
+
 ## Ativação
 
 Digite `/decupar` ou peça *"decupa o vídeo na pasta raiz"*.
@@ -14,7 +23,8 @@ Digite `/decupar` ou peça *"decupa o vídeo na pasta raiz"*.
 2. `cut_health` → `cut_analyze` (auto-glossário `sample_only=True` se o
    usuário não passou glossário — já devolve `post_glossary_candidates`;
    **no máximo 2 passadas de ASR**) → `cut_transcript` (ler 100%) →
-   `cut_plan` (resolver gates + `verify_audio=True` até
+   `cut_plan(..., auto_apply_safe_actions=True)` (resolver gates +
+   `verify_audio=True` até
    `verify_passed == true`; com `align_scope="all_kept"` no plano
    final; `update_mode="replace"` para lista
    completa, `"merge"` apenas com `add_*` / `verify_audio=True`) →
@@ -32,3 +42,9 @@ Mostre o `job_state_path`, os caminhos dos arquivos da Etapa 2 e pergunte
 somente no final se o usuário quer render opt-in via `cut_export`/render
 do MCP. As etapas seguintes (`/youtube`, `/shorts`, `/teste-completo`)
 continuam a partir deste job.
+
+## Organização final
+
+Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
+vive em `_dados/`.

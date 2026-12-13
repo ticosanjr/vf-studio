@@ -1578,3 +1578,37 @@ def test_replay_captions_project_recalculates_collision(
     from vf_captions.cli import main as cli_main
 
     assert cli_main(["replay", str(bare_job)]) == 1
+
+
+def test_pipeline_layout2_writes_dados_legendas(
+    tmp_path: Path,
+) -> None:
+    from vf_core.kdenlive import validate_kdenlive_file
+    transcript = _transcript_from_texts(
+        ["um dois tres quatro cinco seis sete"],
+        sentence_sec=3.5,
+        duration_sec=10.0,
+    )
+    job_path = _pipeline_case(tmp_path, transcript, name="jobdados")
+    job = read_json_model(job_path, JobState).model_copy(
+        update={"layout_version": 2}
+    )
+    write_json_atomic(job_path, job)
+    output = job_path.parent
+    result = generate_captions_project(
+        output_dir=output,
+        job_state_path=job_path,
+        caption_mode="full",
+    )
+    assert Path(result.ass_path).parent.name == "legendas"
+    assert Path(result.ass_path).is_file()
+    assert Path(result.srt_path).parent.name == "legendas"
+    assert Path(result.caption_plan_path).parent.name == "legendas"
+    assert Path(result.manifest_path).parent.name == "manifests"
+    assert Path(result.manifest_path).parent.parent.name == "_dados"
+    assert Path(result.kdenlive_path).parent == output
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    assert report["subtitle_file"] == Path(
+        result.ass_path
+    ).resolve().as_posix()

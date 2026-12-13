@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.13.0"
+    assert vf_core.__version__ == "1.14.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -1197,3 +1197,137 @@ def test_refresh_downstream_stages_replays_and_clears(
     assert not imported.intersection(
         {"vf_audio", "vf_captions", "vf_broll", "vf_cut", "vf_shorts", "vf_motion"}
     )
+
+
+def test_video_fingerprint_and_clone_cached_base_job(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time as _time
+
+    from vf_core.video_cache import (
+        clone_cached_base_job,
+        compute_video_fingerprint,
+        record_base_export,
+        resolve_video_cache_dir,
+    )
+
+    monkeypatch.setenv(
+        "VF_STUDIO_VIDEO_CACHE_DIR", str(tmp_path / "shared")
+    )
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"x" * 200_000)
+    first = compute_video_fingerprint(video)
+    assert len(first) == 64
+    assert compute_video_fingerprint(video) == first
+    with video.open("ab") as handle:
+        handle.write(b"y")
+    changed = compute_video_fingerprint(video)
+    assert changed != first
+
+    cache_dir = resolve_video_cache_dir(video)
+    base_export = cache_dir / "base_export"
+    base_export.mkdir(parents=True)
+    for name in (
+        "base_timeline.json",
+        "edited_transcript.json",
+        "source_transcript.json",
+        "edited_audio_envelope.json",
+        "scene_map.json",
+    ):
+        (base_export / name).write_text("{}", encoding="utf-8")
+    (base_export / "edited_script.txt").write_text(
+        "roteiro editado", encoding="utf-8"
+    )
+    record_base_export(
+        cache_dir,
+        video_fingerprint=changed,
+        aggressiveness="tight",
+        cut_mode="hard",
+        verify_passed=True,
+        base_export_dir=base_export,
+    )
+    output = tmp_path / "dark_out"
+    started = _time.perf_counter()
+    result = clone_cached_base_job(
+        video, output, channel_profile="dark_channel"
+    )
+    elapsed = _time.perf_counter() - started
+    assert result["hit"] is True
+    assert result["ok"] is True
+    assert elapsed < 0.5
+    job_path = output / "_dados" / "state" / "source_job_state.json"
+    assert job_path.is_file()
+    from vf_core.contracts import JobState as _JobState
+    from vf_core.contracts import read_json_model as _read_model
+
+    job = _read_model(job_path, _JobState)
+    assert job.channel_profile == "dark_channel"
+    assert job.hide_v1 is True
+    assert job.layout_version == 2
+    assert job.video_fingerprint == changed
+    assert (
+        output / "_dados" / "state" / "base_timeline.json"
+    ).is_file()
+    assert (
+        output / "_dados" / "relatorios" / "edited_script.txt"
+    ).is_file()
+
+    miss = clone_cached_base_job(
+        video,
+        tmp_path / "other_out",
+        channel_profile="dark_channel",
+        aggressiveness="balanced",
+    )
+    assert miss["hit"] is False
+    assert miss["reason"] == "cache_miss"
+
+
+def test_tidy_project_output_and_record_stage_metric(
+    tmp_path: Path,
+) -> None:
+    from vf_core.workspace import (
+        record_stage_metric,
+        tidy_project_output,
+    )
+
+    out = tmp_path / "proj"
+    out.mkdir()
+    (out / "teste_final.kdenlive").write_text(
+        "<mlt/>", encoding="utf-8"
+    )
+    (out / "extra.kdenlive").write_text("<mlt/>", encoding="utf-8")
+    (out / "job_state.json").write_text("{}", encoding="utf-8")
+    (out / "review.html").write_text("<html/>", encoding="utf-8")
+    (out / "qa_contact_sheet.png").write_bytes(b"png")
+    (out / "CREDITS.md").write_text("# créditos", encoding="utf-8")
+    short_dir = out / "short_01"
+    short_dir.mkdir()
+    (short_dir / "short_01.kdenlive").write_text(
+        "<mlt/>", encoding="utf-8"
+    )
+    result = tidy_project_output(out)
+    assert result["ok"] is True
+    root_files = {
+        path.name for path in out.iterdir() if path.is_file()
+    }
+    assert root_files == {"teste_final.kdenlive"}
+    assert (short_dir / "short_01.kdenlive").is_file()
+    assert (out / "_dados" / "state" / "job_state.json").is_file()
+    assert (out / "_dados" / "revisao" / "review.html").is_file()
+    assert (
+        out / "_dados" / "revisao" / "qa_contact_sheet.png"
+    ).is_file()
+    assert (out / "_dados" / "relatorios" / "CREDITS.md").is_file()
+    assert (out / "_dados" / "intermediarios" / "extra.kdenlive").is_file()
+
+    record_stage_metric(out, "cut", 1.5)
+    metrics = record_stage_metric(out, "cut", 2.5)
+    assert metrics["stages"]["cut"]["elapsed_sec"] == 4.0
+    assert metrics["stages"]["cut"]["count"] == 2
+    on_disk = json.loads(
+        (out / "_dados" / "state" / "run_metrics.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert on_disk["stages"]["cut"]["count"] == 2

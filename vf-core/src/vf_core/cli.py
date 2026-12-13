@@ -24,11 +24,18 @@ from .scene_map import build_scene_map
 from .themes import list_brand_themes
 from .transcript import locate_phrase, resolve_transcript
 from .validator import validate_final_project
+from .video_cache import (
+    clone_cached_base_job,
+    compute_video_fingerprint,
+    read_video_cache_index,
+    resolve_video_cache_dir,
+)
 from .workspace import (
     build_project_dashboard_html,
     build_youtube_upload_md,
     clean_project_cache,
     refresh_downstream_stages,
+    tidy_project_output,
 )
 
 
@@ -233,6 +240,15 @@ def _validate_project(args: argparse.Namespace) -> int:
             "cross_stage_duplicate_sources": (
                 payload.get("editorial_checks") or {}
             ).get("cross_stage_duplicate_sources"),
+            "dark_channel_coverage_pct": (
+                payload.get("editorial_checks") or {}
+            ).get("dark_channel_coverage_pct"),
+            "dark_channel_black_gaps": (
+                payload.get("editorial_checks") or {}
+            ).get("dark_channel_black_gaps"),
+            "short_double_crop_detected": (
+                payload.get("editorial_checks") or {}
+            ).get("short_double_crop_detected"),
             "report_path": payload.get("report_path"),
             "credits_path": payload.get("credits_path"),
         }
@@ -291,6 +307,68 @@ def _clean_cache(args: argparse.Namespace) -> int:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 
+
+
+def _cache_status(args: argparse.Namespace) -> int:
+    video = Path(args.video)
+    try:
+        cache_dir = resolve_video_cache_dir(video)
+        fingerprint = compute_video_fingerprint(video)
+    except FileNotFoundError as exc:
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error_code": "video_not_found",
+                    "error": str(exc),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 1
+    index = read_video_cache_index(cache_dir)
+    bases = index.get("bases") if isinstance(index, dict) else []
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "video_fingerprint": fingerprint,
+                "cache_dir": str(cache_dir),
+                "bases": bases if isinstance(bases, list) else [],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _clone_base_job(args: argparse.Namespace) -> int:
+    try:
+        payload = clone_cached_base_job(
+            Path(args.video),
+            Path(args.output_dir),
+            channel_profile=args.channel_profile,
+            hide_v1=args.hide_v1,
+            aggressiveness=args.aggressiveness,
+            cut_mode=args.cut_mode,
+        )
+    except FileNotFoundError as exc:
+        payload = {
+            "ok": False,
+            "hit": False,
+            "reason": "video_not_found",
+            "error": str(exc),
+        }
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if payload.get("ok") else 1
+
+
+def _organize_output(args: argparse.Namespace) -> int:
+    payload = tidy_project_output(Path(args.output_dir))
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0 if payload.get("ok") else 1
 
 
 def _refresh_downstream(args: argparse.Namespace) -> int:
@@ -521,6 +599,20 @@ def main(argv: list[str] | None = None) -> int:
     refresh_parser = subparsers.add_parser("refresh-downstream")
     refresh_parser.add_argument("job_state")
 
+    cache_status_parser = subparsers.add_parser("cache-status")
+    cache_status_parser.add_argument("video")
+
+    clone_parser = subparsers.add_parser("clone-base-job")
+    clone_parser.add_argument("video")
+    clone_parser.add_argument("output_dir")
+    clone_parser.add_argument("--channel-profile", default="default")
+    clone_parser.add_argument("--hide-v1", action="store_true", default=None)
+    clone_parser.add_argument("--aggressiveness", default="tight")
+    clone_parser.add_argument("--cut-mode", default="hard")
+
+    organize_parser = subparsers.add_parser("organize-output")
+    organize_parser.add_argument("output_dir")
+
     locate_parser = subparsers.add_parser("locate-phrase")
     locate_parser.add_argument("source")
     locate_parser.add_argument("query")
@@ -577,6 +669,12 @@ def main(argv: list[str] | None = None) -> int:
         return _dashboard(args)
     if args.command == "clean-cache":
         return _clean_cache(args)
+    if args.command == "cache-status":
+        return _cache_status(args)
+    if args.command == "clone-base-job":
+        return _clone_base_job(args)
+    if args.command == "organize-output":
+        return _organize_output(args)
     if args.command == "refresh-downstream":
         return _refresh_downstream(args)
     if args.command == "qa-sheet":

@@ -149,8 +149,8 @@ def _speech_intervals_from_envelope(
             merged[-1] = (merged[-1][0], max(merged[-1][1], seg_end))
         else:
             merged.append((seg_start, seg_end))
-    if merged and 0.0 < clip_end_sec - merged[-1][1] < 0.40:
-        # No rise into base gain in the last 0.40 s (fadeout zone).
+    if merged and 0.0 < clip_end_sec - merged[-1][1] < 0.50:
+        # No rise into base gain in the last 0.50 s (fadeout zone).
         merged[-1] = (merged[-1][0], float(clip_end_sec))
     return merged
 
@@ -196,18 +196,21 @@ def build_ducking_keyframes(
         relative,
         clip_duration_sec=clip_duration_sec,
     )
-    if ducking_mode == "tight_adaptive":
-        # Short breaths between phrases must not pump the bed back
-        # to base gain: merge intervals separated by < 0.55 s into
-        # one continuous ducked span.
-        merged_tight: list[tuple[float, float]] = []
-        for start, end in intervals:
-            if merged_tight and start - merged_tight[-1][1] < 0.55:
-                prev_start, prev_end = merged_tight[-1]
-                merged_tight[-1] = (prev_start, max(prev_end, end))
-            else:
-                merged_tight.append((start, end))
-        intervals = merged_tight
+    # Unified anti-pumping (envelope and sentence paths alike):
+    # pauses shorter than 0.90 s stay ducked, so the bed only
+    # returns to base gain after a real >= 0.90 s pause (leaving a
+    # >= 0.25 s plateau after the ramps).
+    merged_unified: list[tuple[float, float]] = []
+    for start, end in intervals:
+        if merged_unified and start - merged_unified[-1][1] < 0.90:
+            prev_start, prev_end = merged_unified[-1]
+            merged_unified[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged_unified.append((start, end))
+    intervals = merged_unified
+    if intervals and clip_duration_sec - intervals[-1][1] < 0.50:
+        # Never rise inside the final 0.50 s (fadeout zone).
+        intervals[-1] = (intervals[-1][0], clip_duration_sec)
     points: list[tuple[float, float]] = []
 
     envelope_lo = min(float(base_gain_db), float(duck_gain_db))

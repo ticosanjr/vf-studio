@@ -594,7 +594,7 @@ def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
 
 
 def test_public_phase5_api() -> None:
-    assert vf_core.__version__ == "1.13.0"
+    assert vf_core.__version__ == "1.14.0"
     assert callable(vf_core.configure_clean_cli)
     assert callable(vf_core.map_edited_window_to_source)
     assert callable(vf_core.canonical_final_kdenlive_path)
@@ -1721,3 +1721,103 @@ def test_validate_cross_stage_duplicate_sources(
     checks = result["editorial_checks"]
     assert checks["cross_stage_duplicate_sources"]
     assert "cross_stage_duplicate_source" in result["warnings"]
+
+
+def test_validator_dark_channel_black_gaps(tmp_path: Path) -> None:
+    kdenlive, job_path, _out_dir = _project(tmp_path)
+    job_payload = json.loads(job_path.read_text(encoding="utf-8"))
+    job_payload["hide_v1"] = True
+    job_path.write_text(
+        json.dumps(job_payload), encoding="utf-8"
+    )
+    result = validate_final_project(kdenlive, job_path)
+    checks = result["editorial_checks"]
+    assert checks["dark_channel_coverage_pct"] < 99.0
+    assert checks["dark_channel_black_gaps"] >= 1
+    assert "dark_channel_black_gaps" in result["warnings"]
+
+
+def test_validator_detects_short_double_crop(tmp_path: Path) -> None:
+    kdenlive = tmp_path / "double.kdenlive"
+    kdenlive.write_text(
+        "\n".join(
+            [
+                '<mlt><profile width="1080" height="1920"/>',
+                '<playlist id="playlist0">',
+                '<entry producer="chain0">',
+                '<filter id="filter0">'
+                '<property name="mlt_service">avfilter.crop</property>'
+                "</filter>",
+                '<filter id="filter1">'
+                '<property name="mlt_service">qtblend</property>'
+                '<property name="rect">'
+                "00:00:00.000=-1571 0 3413 1920 1.000000"
+                "</property></filter>",
+                "</entry></playlist></mlt>",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    job_path = tmp_path / "job_state.json"
+    job_path.write_text(
+        json.dumps(
+            {
+                "job_id": "double-crop",
+                "project_dir": str(tmp_path),
+                "source_video": "/tmp/source.mp4",
+                "manifests": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = validate_final_project(
+        kdenlive, job_path, write_reports=False
+    )
+    assert (
+        result["editorial_checks"]["short_double_crop_detected"]
+        is True
+    )
+    assert result["ok"] is False
+
+
+def test_timeline_occupancy_loads_v1_camera_fx(
+    tmp_path: Path,
+) -> None:
+    from vf_core.timeline_occupancy import load_timeline_occupancy
+
+    manifests_dir = tmp_path / "manifests"
+    manifests_dir.mkdir()
+    motion_path = manifests_dir / "motion.json"
+    motion_path.write_text(
+        json.dumps(
+            {
+                "stage": "motion",
+                "base_video": "/tmp/source.mp4",
+                "assets": [],
+                "kdenlive_path": "",
+                "created_at_utc": "2026-12-10T00:00:00Z",
+                "meta": {
+                    "v1_camera_fx": [
+                        {"start_sec": 5.0, "end_sec": 9.0}
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    job_path = tmp_path / "job_state.json"
+    job_path.write_text(
+        json.dumps(
+            {
+                "job_id": "occ-fx",
+                "project_dir": str(tmp_path),
+                "source_video": "/tmp/source.mp4",
+                "manifests": {"motion": str(motion_path)},
+            }
+        ),
+        encoding="utf-8",
+    )
+    occupancy = load_timeline_occupancy(job_path)
+    assert occupancy.intervals(tracks=["v1_camera_fx"]) == [
+        (5.0, 9.0)
+    ]

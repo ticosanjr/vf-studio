@@ -278,7 +278,9 @@ def test_full_face_short_project_and_melt(tmp_path: Path) -> None:
         _xml_property(item, "mlt_service")
         for item in root.findall(".//playlist/entry/filter")
     }
-    assert "qtblend" in services
+    # full_face is a single avfilter.crop (no qtblend at all).
+    assert "avfilter.crop" in services
+    assert "qtblend" not in services
 
     if find_melt() is None:
         return
@@ -920,7 +922,7 @@ def test_aligned_words_propagated_to_short_job(tmp_path: Path) -> None:
     propagated = Path(job.cut_aligned_words_path)
     assert propagated.is_file()
     assert propagated.parent == (
-        tmp_path / "shorts out" / "short_aligned"
+        tmp_path / "shorts out" / "short_aligned" / "_dados" / "state"
     )
     payload = json.loads(propagated.read_text(encoding="utf-8"))
     texts = [
@@ -1370,3 +1372,218 @@ def test_split_screen_excessive_loop_warns_and_locks(
     )
     assert speaker.recommended_caption_size == "media"
     assert speaker.recommended_caption_position == "lower_third"
+
+
+def _make_offset_subject_video(path: Path) -> Path:
+    ffmpeg = find_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=1920x1080:d=8:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=8",
+            "-filter_complex",
+            "[0:v]drawbox=x=1302:y=340:w=200:h=400:color=white:t=fill[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "1:a",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="shorts_e2e_offset_subject",
+    )
+    return path
+
+
+def test_full_face_single_crop_centers_offset_subject(
+    tmp_path: Path,
+) -> None:
+    from vf_core.validator import validate_final_project
+
+    video = _make_offset_subject_video(tmp_path / "offset.mp4")
+    # Job fixture with true 1920x1080 asset geometry (the shared
+    # _job helper declares 1280x720).
+    work = tmp_path / "job1080"
+    work.mkdir(parents=True, exist_ok=True)
+    clip = KdenliveClipItem(
+        asset_id="source",
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=240,
+        av_group_key="cut-1",
+    )
+    base1080 = BaseTimeline(
+        source_video=str(video.resolve()),
+        edited_duration_sec=8.0,
+        profile=KdenliveProfile(
+            width=1920, height=1080, fps_num=30, fps_den=1
+        ),
+        assets=[
+            KdenliveAsset(
+                asset_id="source",
+                path=str(video.resolve()),
+                kind="video",
+                duration_frames=240,
+                width=1920,
+                height=1080,
+                fps_num=30,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(name="A1", kind="audio", clips=[clip]),
+            KdenliveTrackSpec(name="V1", kind="video", clips=[clip]),
+        ],
+    )
+    base_path = work / "base_timeline.json"
+    write_json_atomic(base_path, base1080)
+    transcript_path = work / "edited_transcript.json"
+    write_json_atomic(transcript_path, _transcript(video))
+    job1080 = JobState(
+        job_id="shorts-job-1080",
+        project_dir=str(work),
+        source_video=str(video.resolve()),
+        base_timeline_path=str(base_path.resolve()),
+        edited_transcript_path=str(transcript_path.resolve()),
+        completed_stages=["cut"],
+        manifests={},
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job1080)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=0.0,
+        end_sec=6.0,
+        job_state_path=job_path,
+        layout="full_face",
+        speaker_x_hint=0.73,
+        track_face=False,
+        short_name="centered_short",
+        target_width=1080,
+        target_height=1920,
+    )
+    short_dir = tmp_path / "shorts out" / "centered_short"
+    root_files = sorted(
+        path.name for path in short_dir.iterdir() if path.is_file()
+    )
+    assert root_files == ["centered_short.kdenlive"]
+    raw = Path(result.kdenlive_path).read_text(encoding="utf-8")
+    assert "3413" not in raw
+    report = validate_final_project(
+        Path(result.kdenlive_path),
+        Path(result.job_state_path),
+        write_reports=False,
+    )
+    assert (
+        report["editorial_checks"]["short_double_crop_detected"]
+        is False
+    )
+    if find_melt() is None:
+        return
+    rendered = render_short_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "centered_preview.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_frame(
+        Path(rendered.output_path),
+        3.0,
+        width=1080,
+        height=1920,
+        tmp_path=tmp_path,
+    )
+    mask = (
+        (frame[:, :, 0] > 200)
+        & (frame[:, :, 1] > 200)
+        & (frame[:, :, 2] > 200)
+    )
+    columns = np.where(mask.any(axis=0))[0]
+    assert columns.size > 0
+    centroid_x = float(columns.mean())
+    assert 540 - 110 <= centroid_x <= 540 + 110
+
+
+def test_split_screen_presenter_single_crop_no_double(
+    tmp_path: Path,
+) -> None:
+
+    video = _make_offset_subject_video(tmp_path / "offset2.mp4")
+    green = _make_video(
+        tmp_path / "green.mp4", color="green", seconds=6.0
+    )
+    job_path = _job(tmp_path, video)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=0.0,
+        end_sec=6.0,
+        job_state_path=job_path,
+        layout="split_screen",
+        bottom_media_path=str(green),
+        speaker_x_hint=0.73,
+        track_face=False,
+        short_name="split_centered",
+        target_width=1080,
+        target_height=1920,
+    )
+    raw = Path(result.kdenlive_path).read_text(encoding="utf-8")
+    assert "3413" not in raw
+    assert "avfilter.crop" in raw
+
+
+def test_short_slices_parent_audio_envelope(tmp_path: Path) -> None:
+    from vf_core.contracts import AudioEnvelope
+
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    job_path = _job(tmp_path, video)
+    envelope_path = tmp_path / "job" / "edited_audio_envelope.json"
+    envelope = AudioEnvelope(
+        rms_db_10ms=[(index / 1000.0) - 40.0 for index in range(800)]
+    )
+    write_json_atomic(envelope_path, envelope)
+    job = read_json_model(job_path, JobState).model_copy(
+        update={"audio_envelope_path": str(envelope_path)}
+    )
+    write_json_atomic(job_path, job)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=2.0,
+        end_sec=6.0,
+        job_state_path=job_path,
+        layout="full_face",
+        track_face=False,
+        short_name="env_short",
+        target_width=720,
+        target_height=1280,
+    )
+    short_job = read_json_model(
+        Path(result.job_state_path), JobState
+    )
+    assert short_job.audio_envelope_path
+    sliced = read_json_model(
+        Path(short_job.audio_envelope_path), AudioEnvelope
+    )
+    assert len(sliced.rms_db_10ms) == 400
+    assert sliced.rms_db_10ms[0] == pytest.approx(-39.8)
+    assert (
+        Path(short_job.audio_envelope_path).parent.name == "state"
+    )

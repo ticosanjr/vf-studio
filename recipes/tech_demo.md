@@ -3,6 +3,13 @@
 Vídeo técnico com gráficos de código/terminal e câmera semântica:
 denso em informação visual, sem tapar gravações de tela.
 
+Reuso global (antes de decupar): rode `vf-core cache-status <video>`
+(ou `cut_reuse_or_status`) — havendo decupagem verificada no
+`_vf_cache/` do vídeo, clone direto via `vf-core clone-base-job`
+(**zero re-execução de Whisper**; um Whisper só por vídeo entre
+todos os projetos); só rode o `vf-cut` completo sem cache ou
+para ajuste pedido na decupagem.
+
 ## Ativação
 
 Digite `/tech-demo` ou peça *"monta a demo técnica a partir do
@@ -20,7 +27,7 @@ vídeo na pasta raiz"*.
 3. **Motion (`vf-motion`)**: 4–6 gráficos técnicos
    (`code_block`, `terminal_command`, `architecture_flow`,
    `prompt_card`) ancorados por frase (`anchor_text` via
-   `motion_locate_phrase`) + `camera_fx` semântico na V1.
+   `motion_locate_phrase`) + `camera_fx` semântico na V1; `motion_apply(..., background=True)` + polling `motion_status`.
 4. **Áudio (`vf-audio`)**: voz `broadcast`, cama ducked e SFX
    sutis nos gráficos.
 5. **Legendas (`vf-captions`)**: `smart` a 2–3/min, zero piscar,
@@ -32,3 +39,10 @@ vídeo na pasta raiz"*.
 
 Mostre o `.kdenlive` final, as thumbnails e o relatório de
 validação; render só se o usuário pedir.
+
+## Organização final
+
+Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
+vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (apresentador
+centralizado nos Shorts) antes do relatório.

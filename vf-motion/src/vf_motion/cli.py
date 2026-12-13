@@ -13,6 +13,7 @@ configure_clean_cli()
 
 from .mcp_server import (  # noqa: E402
     motion_apply_impl,
+    motion_apply_review_impl,
     motion_cancel_impl,
     motion_capture_web_scroll_impl,
     motion_health_impl,
@@ -123,6 +124,16 @@ def main(argv: list[str] | None = None) -> int:
     apply_parser.add_argument("--background", action="store_true")
     apply_parser.add_argument(
         "--per-item-timeout", type=float, default=120.0
+    )
+
+    review_parser = subparsers.add_parser("apply-review")
+    review_parser.add_argument("job_state")
+    review_parser.add_argument("overrides")
+    review_parser.add_argument("output_dir")
+    review_parser.add_argument(
+        "--no-refresh-downstream",
+        action="store_true",
+        dest="no_refresh_downstream",
     )
 
     status_parser = subparsers.add_parser("status")
@@ -262,6 +273,15 @@ def main(argv: list[str] | None = None) -> int:
                 allow_matte_download=args.allow_matte_download,
                 background=args.background,
                 per_item_timeout_sec=args.per_item_timeout,
+            )
+        )
+    if args.command == "apply-review":
+        return _print(
+            motion_apply_review_impl(
+                job_state_path=args.job_state,
+                overrides_path=args.overrides,
+                output_dir=args.output_dir,
+                refresh_downstream=not args.no_refresh_downstream,
             )
         )
     if args.command == "status":

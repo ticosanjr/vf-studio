@@ -590,20 +590,19 @@ def build_cut_plan(
         }
     )
     if auto_apply_safe_actions:
-        build = planner_build._auto_apply_safe_actions(
+        build = planner_build._auto_apply_and_realign(
             build,
             build_kwargs=_build_kwargs,
             base_drop=list(base_drop),
             base_trims=list(base_trims),
+            planning_clips=planning_clips,
+            work=work,
+            verify_language=verify_language,
+            dry_run=dry_run,
+            aligner_error=aligner_error,
+            skipped_tokenless=list(skipped_tokenless),
         )
-        build.plan = build.plan.model_copy(
-            update={
-                "aligner_error": aligner_error,
-                "skipped_tokenless_clip_ids": list(
-                    skipped_tokenless
-                ),
-            }
-        )
+        planning_clips = build.clips or planning_clips
     if inspect_long_gaps:
         build.plan = _probe_long_silent_gaps(
             build.plan,

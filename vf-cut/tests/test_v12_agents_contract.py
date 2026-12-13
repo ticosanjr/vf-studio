@@ -76,5 +76,5 @@ def test_agents_playbook_is_short_and_complete() -> None:
     assert "Fillers (`né`, `gente`)" not in text
     assert "Proibido `confirm_drop_clip_ids`" not in text
     assert "Não faça perguntas depois do início" in text
-    assert "v4.4" in text
+    assert "v4.5" in text
     assert text.index("cut_health") < text.index("cut_export")

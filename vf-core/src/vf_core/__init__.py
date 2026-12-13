@@ -1,6 +1,6 @@
 """vf-core: shared media, transcript and review primitives."""
 
-__version__ = "1.13.0"
+__version__ = "1.14.0"
 
 from .approved_media import (
     ApprovedKind,
@@ -83,14 +83,27 @@ from .transcript import (
     sanitize_transcript_text,
 )
 from .validator import validate_final_project
+from .video_cache import (
+    audio_cache_path,
+    clone_cached_base_job,
+    compute_video_fingerprint,
+    read_video_cache_index,
+    resolve_video_cache_dir,
+    update_video_cache_index,
+)
 from .workspace import (
+    ProjectLayout,
     SearchCache,
     build_project_dashboard_html,
     build_youtube_upload_md,
     clean_project_cache,
     collect_referenced_media_paths,
+    ensure_project_layout,
+    find_project_file,
+    record_stage_metric,
     refresh_downstream_stages,
     resolve_shared_cache_dir,
+    tidy_project_output,
     write_text_atomic,
 )
 
@@ -125,6 +138,17 @@ __all__ = [
     "hex_to_ass_color",
     "clean_project_cache",
     "refresh_downstream_stages",
+    "ProjectLayout",
+    "ensure_project_layout",
+    "find_project_file",
+    "tidy_project_output",
+    "record_stage_metric",
+    "compute_video_fingerprint",
+    "resolve_video_cache_dir",
+    "read_video_cache_index",
+    "update_video_cache_index",
+    "clone_cached_base_job",
+    "audio_cache_path",
     "CaptionSize",
     "CaptionPosition",
     "build_project_dashboard_html",

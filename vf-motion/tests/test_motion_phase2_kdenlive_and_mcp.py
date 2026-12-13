@@ -476,6 +476,7 @@ def test_mcp_tools_templates_render_and_errors(tmp_path: Path) -> None:
                 "motion_locate_phrase",
                 "motion_status",
                 "motion_cancel",
+                "motion_apply_review",
             }
             templates = await client.call_tool("motion_templates", {})
             unknown = await client.call_tool(
@@ -602,7 +603,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.12.0"
+    assert health_payload["version"] == "1.13.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -688,7 +689,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.12.0" in wrapper
+        assert "v1.13.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -2235,3 +2236,108 @@ def test_apply_background_completes(tmp_path: Path) -> None:
         _time.sleep(0.3)
     assert final.get("status") == "completed"
     assert len(final.get("items_status") or []) == 1
+
+
+def test_text_behind_missing_matte_warns_fetch_hint(
+    tmp_path: Path,
+) -> None:
+    from vf_motion.subject_matte import matte_model_cached
+
+    if matte_model_cached():
+        pytest.skip("matte model cached in this environment")
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    result = apply_motion_project(
+        output_dir=tmp_path / "behind matte warn out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "behind_warn",
+                "kind": "text_behind",
+                "start_sec": 4.5,
+                "end_sec": 6.0,
+                "text": "SINAL QUE FICA",
+            }
+        ],
+        fallback_on_matte_error=True,
+    )
+    assert (
+        "text_behind_matte_missing_run_baixar_assets_fetch_matte"
+        in result.warnings
+    )
+
+
+def test_motion_apply_review_refreshes_downstream(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_motion import pipeline as motion_pipeline
+    from vf_motion.pipeline import apply_motion_review
+
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    work = job_path.parent
+    manifests = work / "manifests"
+    manifests.mkdir(exist_ok=True)
+    extra: dict[str, str] = {}
+    for stage in ("audio", "captions"):
+        path = manifests / f"{stage}.json"
+        write_json_atomic(
+            path,
+            StageManifest(
+                stage=stage,  # type: ignore[arg-type]
+                base_video=str(video.resolve()),
+                assets=[],
+                created_at_utc=datetime.now(UTC).isoformat(),
+            ),
+        )
+        extra[stage] = str(path)
+    job = read_json_model(job_path, JobState).model_copy(
+        update={"manifests": extra}
+    )
+    write_json_atomic(job_path, job)
+    overrides = tmp_path / "motion_overrides.json"
+    overrides.write_text(
+        json.dumps(
+            {
+                "items": [
+                    {
+                        "kind": "camera_fx",
+                        "effect": "zoom_in",
+                        "start_sec": 1.0,
+                        "end_sec": 3.0,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    seen_stale: list[list[str]] = []
+
+    def fake_refresh(path: Path) -> dict:
+        current = read_json_model(Path(path), JobState)
+        seen_stale.append(list(current.stale_stages or []))
+        return {
+            "ok": True,
+            "refreshed": list(current.stale_stages or []),
+            "skipped": [],
+            "remaining_stale": [],
+        }
+
+    monkeypatch.setattr(
+        motion_pipeline, "refresh_downstream_stages", fake_refresh
+    )
+    outcome = apply_motion_review(
+        job_path,
+        overrides,
+        tmp_path / "review out",
+        refresh_downstream=True,
+    )
+    assert outcome["ok"] is True
+    assert seen_stale == [["audio", "captions"]]
+    assert outcome["downstream_refresh"]["refreshed"] == [
+        "audio",
+        "captions",
+    ]

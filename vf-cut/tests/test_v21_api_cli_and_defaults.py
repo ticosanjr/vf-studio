@@ -149,5 +149,5 @@ def test_cli_health_returns_json_with_code_mtime() -> None:
     assert result.returncode == 0
     payload = json.loads(result.stdout)
     assert payload["ok"] is True
-    assert payload["package_version"] == "4.4.1"
+    assert payload["package_version"] == "4.5.0"
     assert payload["code_mtime"]

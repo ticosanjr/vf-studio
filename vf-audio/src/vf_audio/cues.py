@@ -266,6 +266,7 @@ def suggest_audio_cues(
     min_sfx_gap_sec: float = 6.0,
     basic_only: bool = True,
     occupancy: TimelineOccupancy | None = None,
+    hide_v1: bool = False,
 ) -> list[AudioCueSuggestion]:
     """Suggest one music bed plus spaced SFX cues from timeline signals.
 
@@ -295,7 +296,23 @@ def suggest_audio_cues(
         category="ambience",
         gain_db=-18.0,
     )
-    if max_sfx <= 0:
+    effective_max_sfx = max_sfx
+    last_broll_end: float | None = None
+    if hide_v1:
+        proportional = max(4, min(16, int(duration // 45)))
+        effective_max_sfx = (
+            min(max_sfx, proportional) if max_sfx > 0 else proportional
+        )
+        if broll_manifest is not None:
+            ends = [
+                float(asset.end_sec)
+                for asset in broll_manifest.assets
+                if asset.approved
+            ]
+            last_broll_end = max(ends) if ends else None
+    if max_sfx <= 0 and not hide_v1:
+        return [music]
+    if hide_v1 and effective_max_sfx <= 0:
         return [music]
 
     anchors: list[tuple[float, float, SfxCategory, str, list[str]]] = []
@@ -440,14 +457,14 @@ def suggest_audio_cues(
         if basic_only
         else ("whoosh", "click", "ding", "hit")
     )
-    for bucket in range(max_sfx):
-        bucket_start = duration * bucket / max_sfx
-        bucket_end = duration * (bucket + 1) / max_sfx
+    for bucket in range(effective_max_sfx):
+        bucket_start = duration * bucket / effective_max_sfx
+        bucket_end = duration * (bucket + 1) / effective_max_sfx
         in_bucket = [
             anchor
             for anchor in valid_anchors
             if bucket_start <= anchor[0] < bucket_end
-            or (bucket == max_sfx - 1 and anchor[0] == bucket_end)
+            or (bucket == effective_max_sfx - 1 and anchor[0] == bucket_end)
         ]
         def _bucket_rank(item: tuple) -> int:
             reason = str(item[3])
@@ -509,4 +526,8 @@ def suggest_audio_cues(
             key=lambda item: item[0],
         )
     ]
+    if hide_v1 and last_broll_end is not None:
+        sfx_cues = [
+            cue for cue in sfx_cues if cue.start_sec <= last_broll_end
+        ]
     return [music, *sfx_cues]

@@ -35,7 +35,18 @@ from vf_core.profiles import load_channel_profile
 from vf_core.progress import TaskProgress
 from vf_core.transcript import locate_phrase as _core_locate_phrase
 from vf_core.transcript import render_compact_script
-from vf_core.workspace import write_text_atomic
+from vf_core.video_cache import (
+    clone_cached_base_job,
+    compute_video_fingerprint,
+    read_video_cache_index,
+    record_base_export,
+    resolve_video_cache_dir,
+)
+from vf_core.workspace import (
+    ensure_project_layout,
+    record_stage_metric,
+    write_text_atomic,
+)
 
 from . import (  # noqa: F401
     __version__,
@@ -80,6 +91,8 @@ CutMode = Literal["hard", "j_cut", "l_cut"]
 ExportTarget = Literal[
     "preview", "final", "resolve", "premiere", "kdenlive", "recut"
 ]
+
+DEFAULT_EXPORT_TARGETS: tuple[ExportTarget, ...] = ("kdenlive",)
 
 EXPORT_TARGETS: tuple[ExportTarget, ...] = (
     "preview",
@@ -663,12 +676,106 @@ def _canvas_for_audio(source: Path, work: Path) -> Path:
     return wrap_audio_to_black_mkv(source, canvas)
 
 
-def _analyze_impl(
-    video_path: str,
-    work_dir: str,
+def _shared_cache_enabled() -> bool:
+    return os.environ.get("VF_STUDIO_DISABLE_SHARED_CACHE", "") != "1"
+
+
+def _shared_cut_work(video: Path) -> Path:
+    return resolve_video_cache_dir(video) / "cut_work"
+
+
+_SHARED_CUT_FILES = (
+    "transcript.json",
+    "clips.json",
+    "analysis.json",
+    "manifest.json",
+    "media.json",
+    "analysis_16k.wav",
+    "rms_10ms.npy",
+)
+
+
+def _hydrate_shared_cut_cache(
+    work: Path,
+    video: Path,
+    *,
     language: str,
     model_size: str,
-    force: bool,
+    asr_backend: str,
+) -> bool:
+    """Copy a matching shared-cache analysis into ``work`` (no Whisper)."""
+    if not _shared_cache_enabled():
+        return False
+    shared = _shared_cut_work(video)
+    if shared.resolve() == work.resolve():
+        return False
+    meta_path = shared / "cut_cache_meta.json"
+    if not meta_path.is_file():
+        return False
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False
+    if not isinstance(meta, dict):
+        return False
+    if (
+        meta.get("video_fingerprint")
+        != compute_video_fingerprint(video)
+        or meta.get("language") != language
+        or meta.get("model_size") != model_size
+        or meta.get("asr_backend") != asr_backend
+    ):
+        return False
+    if not all((shared / name).is_file() for name in _SHARED_CUT_FILES):
+        return False
+    work.mkdir(parents=True, exist_ok=True)
+    for name in _SHARED_CUT_FILES:
+        shutil.copy2(shared / name, work / name)
+    return True
+
+
+def _mirror_cut_cache_to_shared(
+    work: Path,
+    video: Path,
+    *,
+    language: str,
+    model_size: str,
+    asr_backend: str,
+) -> None:
+    """Mirror a finished work-dir analysis into the shared cache."""
+    if not _shared_cache_enabled():
+        return
+    shared = _shared_cut_work(video)
+    if shared.resolve() == work.resolve():
+        shared.mkdir(parents=True, exist_ok=True)
+    else:
+        shared.mkdir(parents=True, exist_ok=True)
+        for name in _SHARED_CUT_FILES:
+            source = work / name
+            if source.is_file():
+                shutil.copy2(source, shared / name)
+    write_text_atomic(
+        shared / "cut_cache_meta.json",
+        json.dumps(
+            {
+                "video_fingerprint": compute_video_fingerprint(video),
+                "language": language,
+                "model_size": model_size,
+                "asr_backend": asr_backend,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+    )
+
+
+def _analyze_impl(
+    video_path: str,
+    work_dir: str = "",
+    language: str = "pt",
+    model_size: str = "large-v3",
+    force: bool = False,
     initial_prompt: str = "",
     glossary: list[str] | None = None,
     topic: str = "",
@@ -685,7 +792,15 @@ def _analyze_impl(
     video = Path(video_path).resolve()
     if not video.is_file():
         raise FileNotFoundError(f"video not found: {video}")
-    work = Path(work_dir).resolve()
+    if str(work_dir).strip():
+        work = Path(work_dir).resolve()
+    elif _shared_cache_enabled():
+        work = _shared_cut_work(video)
+    else:
+        work = (Path.cwd() / "cut_work").resolve()
+    _is_shared_work = _shared_cache_enabled() and work == _shared_cut_work(
+        video
+    )
     work.mkdir(parents=True, exist_ok=True)
     glossary_terms = [term for term in (glossary or []) if term.strip()]
     if channel_profile:
@@ -768,6 +883,15 @@ def _analyze_impl(
             **sample,
         }
 
+    reused_shared = False
+    if not force:
+        reused_shared = _hydrate_shared_cut_cache(
+            work,
+            video,
+            language=language,
+            model_size=model_size,
+            asr_backend=asr_backend,
+        )
     if not force and _manifest_matches(
         work,
         video,
@@ -815,8 +939,18 @@ def _analyze_impl(
         )
         _emit_progress(work, "analyze", 3, 3, progress_cb)
         task_progress.update(3, "analyze")
+        _mirror_cut_cache_to_shared(
+            work,
+            video,
+            language=language,
+            model_size=model_size,
+            asr_backend=asr_backend,
+        )
         return {
             "ok": True,
+            "reused_from_shared_cache": bool(
+                reused_shared or _is_shared_work
+            ),
             "cached": True,
             "post_glossary_candidates": post_candidates,
             "work_dir": str(work),
@@ -1013,8 +1147,16 @@ def _analyze_impl(
         },
     )
 
+    _mirror_cut_cache_to_shared(
+        work,
+        video,
+        language=language,
+        model_size=model_size,
+        asr_backend=asr_backend,
+    )
     return {
         "ok": True,
+        "reused_from_shared_cache": False,
         "cached": False,
         "post_glossary_candidates": (
             extract_post_transcript_glossary_candidates(
@@ -1053,6 +1195,54 @@ def _analyze_impl(
         "applied_gain_db": assets.applied_gain_db,
         "output_lufs": assets.output_lufs,
     }
+
+
+def _reuse_or_status_impl(
+    video_path: str,
+    output_dir: str = "",
+    channel_profile: str = "",
+    aggressiveness: str = "tight",
+    cut_mode: str = "hard",
+) -> dict[str, object]:
+    """Report shared-cache status; optionally clone a verified base."""
+    video = Path(video_path).expanduser().resolve()
+    if not video.is_file():
+        raise FileNotFoundError(f"video not found: {video}")
+    fingerprint = compute_video_fingerprint(video)
+    cache_dir = resolve_video_cache_dir(video)
+    index = read_video_cache_index(cache_dir)
+    bases = index.get("bases") if isinstance(index, dict) else []
+    if not isinstance(bases, list):
+        bases = []
+    hit = any(
+        isinstance(entry, dict)
+        and entry.get("video_fingerprint") == fingerprint
+        and entry.get("aggressiveness") == aggressiveness
+        and entry.get("cut_mode") == cut_mode
+        and entry.get("verify_passed") is True
+        for entry in bases
+    )
+    payload: dict[str, object] = {
+        "ok": True,
+        "video_fingerprint": fingerprint,
+        "cache_dir": str(cache_dir),
+        "bases": bases,
+        "hit": hit,
+    }
+    if output_dir:
+        cloned = clone_cached_base_job(
+            video,
+            Path(output_dir),
+            channel_profile=channel_profile or "default",
+            aggressiveness=aggressiveness,
+            cut_mode=cut_mode,
+        )
+        payload["clone"] = cloned
+        payload["hit"] = bool(cloned.get("hit"))
+        payload["job_state_path"] = str(
+            cloned.get("job_state_path") or ""
+        )
+    return payload
 
 
 def _compact_clip_words(clip: dict[str, object]) -> list[dict[str, object]]:
@@ -1881,9 +2071,10 @@ def _bridge_export_artifacts(
     else:
         artifact_stem = Path(plan.source_path).stem
 
+    layout = ensure_project_layout(output)
     base_timeline = nle.build_base_timeline(plan)
     work_base = work / "base_timeline.json"
-    out_base = output / f"{artifact_stem}_base_timeline.json"
+    out_base = layout.state_dir / f"{artifact_stem}_base_timeline.json"
     write_json_atomic(work_base, base_timeline)
     write_json_atomic(out_base, base_timeline)
 
@@ -1903,10 +2094,10 @@ def _bridge_export_artifacts(
     )
     write_json_atomic(work_transcript, transcript)
     out_transcript = (
-        output / f"{artifact_stem}_edited_transcript.json"
+        layout.state_dir / f"{artifact_stem}_edited_transcript.json"
     )
     write_json_atomic(out_transcript, transcript)
-    out_script = output / f"{artifact_stem}_edited_script.txt"
+    out_script = layout.relatorios_dir / f"{artifact_stem}_edited_script.txt"
     write_text_atomic(
         out_script, render_compact_script(transcript) + "\n"
     )
@@ -1916,7 +2107,7 @@ def _bridge_export_artifacts(
     )
 
     bus = _bridge_bus_artifacts(
-        work, output, plan, artifact_stem
+        work, output, plan, artifact_stem, layout=layout
     )
     effective_profile = channel_profile or bus["channel_profile"]
     aligned_words_path = work / "aligned_words.json"
@@ -1939,9 +2130,17 @@ def _bridge_export_artifacts(
             else ""
         ),
         kdenlive_path=kdenlive_path,
+        layout_version=2,
+        video_fingerprint=(
+            compute_video_fingerprint(
+                Path(plan.source_path).expanduser()
+            )
+            if Path(plan.source_path).is_file()
+            else ""
+        ),
         completed_stages=["cut"],
     )
-    job_path = output / f"{artifact_stem}_job_state.json"
+    job_path = layout.state_dir / f"{artifact_stem}_job_state.json"
     write_json_atomic(job_path, job)
     write_json_atomic(work / "job_state.json", job)
     result["edited_transcript_path"] = str(out_transcript.resolve())
@@ -1981,6 +2180,8 @@ def _bridge_bus_artifacts(
     output: Path,
     plan: CutPlan,
     artifact_stem: str,
+    *,
+    layout: Any = None,
 ) -> dict[str, object]:
     """Write source transcript + edited audio envelope artifacts."""
     bus: dict[str, object] = {
@@ -2009,13 +2210,14 @@ def _bridge_bus_artifacts(
                     for item in raw_glossary
                     if isinstance(item, str) and item
                 ]
+    _state_dir = layout.state_dir if layout is not None else output
     clips = _load_work_clips(work)
     if clips:
         source_transcript = planner_reports.build_source_transcript(
             plan, clips
         )
         out_source = (
-            output / f"{artifact_stem}_source_transcript.json"
+            _state_dir / f"{artifact_stem}_source_transcript.json"
         )
         write_json_atomic(out_source, source_transcript)
         write_json_atomic(
@@ -2033,7 +2235,7 @@ def _bridge_bus_artifacts(
                 plan, rms
             )
             out_envelope = (
-                output / f"{artifact_stem}_audio_envelope.json"
+                _state_dir / f"{artifact_stem}_audio_envelope.json"
             )
             write_json_atomic(out_envelope, envelope)
             write_json_atomic(
@@ -2161,6 +2363,58 @@ def _locate_phrase_impl(
 
 
 
+def _publish_shared_base(
+    work: Path, plan: CutPlan, bridge: dict[str, str]
+) -> dict[str, object]:
+    """Publish a verified export as the shared ``base_export/``."""
+    if not _shared_cache_enabled():
+        return {"published": False, "reason": "shared_cache_disabled"}
+    source = Path(plan.source_path).expanduser()
+    if not source.is_file():
+        return {"published": False, "reason": "source_missing"}
+    try:
+        cache_dir = resolve_video_cache_dir(source)
+        base_export = cache_dir / "base_export"
+        base_export.mkdir(parents=True, exist_ok=True)
+        copies = {
+            "base_timeline.json": bridge.get("base_timeline_path", ""),
+            "edited_transcript.json": bridge.get(
+                "edited_transcript_path", ""
+            ),
+        }
+        for name in (
+            "source_transcript.json",
+            "edited_audio_envelope.json",
+            "scene_map.json",
+            "edited_script.txt",
+        ):
+            copies[name] = str(work / name)
+        for name, raw in copies.items():
+            candidate = Path(str(raw)) if raw else None
+            if candidate is not None and candidate.is_file():
+                shutil.copy2(candidate, base_export / name)
+        verify_ok = _verify_passed(plan)
+        record_base_export(
+            cache_dir,
+            video_fingerprint=compute_video_fingerprint(source),
+            aggressiveness=str(plan.aggressiveness),
+            cut_mode=str(plan.cut_mode),
+            verify_passed=bool(verify_ok),
+            base_export_dir=base_export,
+        )
+        return {
+            "published": True,
+            "cache_dir": str(cache_dir),
+            "base_export": str(base_export),
+            "verify_passed": bool(verify_ok),
+        }
+    except Exception as exc:  # noqa: BLE001 - reported in payload
+        return {
+            "published": False,
+            "reason": f"{type(exc).__name__}: {exc}",
+        }
+
+
 def _export_impl(
     work_dir: str,
     output_dir: str,
@@ -2181,7 +2435,9 @@ def _export_impl(
     progress_cb: ProgressCallback | None = None,
     channel_profile: str = "",
     text_corrections: dict[str, str] | None = None,
+    intermediate: bool = False,
 ) -> dict[str, object]:
+    _export_started = time.perf_counter()
     work = Path(work_dir).resolve()
     plan = _load_plan(work)
     stem = Path(plan.source_path).stem
@@ -2212,7 +2468,7 @@ def _export_impl(
             return verify_gate
     if not 1 <= preview_fps <= 120:
         raise ValueError("preview_fps must be in 1..120")
-    selected = list(dict.fromkeys(targets or EXPORT_TARGETS))
+    selected = list(dict.fromkeys(targets or DEFAULT_EXPORT_TARGETS))
     unknown = set(selected).difference(EXPORT_TARGETS)
     if unknown:
         raise ValueError(f"unknown export targets: {sorted(unknown)}")
@@ -2504,6 +2760,27 @@ def _export_impl(
         ),
         None,
     )
+    if intermediate and kdenlive_output is not None:
+        _stage_raw = str(kdenlive_output.get("stage_path") or "")
+        _stage_path = Path(_stage_raw) if _stage_raw else None
+        if _stage_path is not None and _stage_path.is_file():
+            _layout = ensure_project_layout(output)
+            _dest = _layout.intermediarios_dir / _stage_path.name
+            shutil.move(str(_stage_path), str(_dest))
+            kdenlive_output["stage_path"] = str(_dest)
+    shared_cache = _publish_shared_base(work, plan, bridge)
+    try:
+        record_stage_metric(
+            output,
+            "cut",
+            time.perf_counter() - _export_started,
+            {"targets": list(selected)},
+        )
+    except Exception as exc:  # noqa: BLE001 - reported in payload
+        shared_cache = {
+            **shared_cache,
+            "metrics_error": f"{type(exc).__name__}: {exc}",
+        }
     if cleanup_analysis_wav:
         (work / "analysis_16k.wav").unlink(missing_ok=True)
     return {
@@ -2517,6 +2794,7 @@ def _export_impl(
         "kdenlive_final_path": str(
             (kdenlive_output or {}).get("final_path", "")
         ),
+        "shared_cache": shared_cache,
         **bridge,
     }
 
@@ -2841,7 +3119,7 @@ def run_self_check() -> dict[str, object]:
 @tool_guard
 async def cut_analyze(
     video_path: str,
-    work_dir: str,
+    work_dir: str = "",
     language: str = "pt",
     model_size: str = "large-v3",
     force: bool = False,
@@ -2878,6 +3156,30 @@ async def cut_analyze(
         vad_threshold=vad_threshold,
         sample_only=sample_only,
         channel_profile=channel_profile,
+    )
+
+
+@mcp.tool
+@tool_guard
+def cut_reuse_or_status(
+    video_path: str,
+    output_dir: str = "",
+    channel_profile: str = "",
+    aggressiveness: str = "tight",
+    cut_mode: str = "hard",
+) -> dict[str, object]:
+    """Report the shared video cache; clone a verified base if asked.
+
+    With ``output_dir`` set and a verified base cached, clones it
+    into the clean ``_dados/`` layout without running Whisper,
+    planning or verification again.
+    """
+    return _reuse_or_status_impl(
+        video_path,
+        output_dir=output_dir,
+        channel_profile=channel_profile,
+        aggressiveness=aggressiveness,
+        cut_mode=cut_mode,
     )
 
 
@@ -3023,6 +3325,7 @@ async def cut_export(
     cleanup_analysis_wav: bool = False,
     channel_profile: str = "",
     text_corrections: dict[str, str] | None = None,
+    intermediate: bool = False,
     ctx: Context | None = None,
 ) -> dict[str, object]:
     """Render MP4s and write/validate Resolve, Premiere, Kdenlive and Recut."""
@@ -3046,6 +3349,7 @@ async def cut_export(
         cleanup_analysis_wav=cleanup_analysis_wav,
         channel_profile=channel_profile,
         text_corrections=text_corrections,
+        intermediate=intermediate,
     )
 
 

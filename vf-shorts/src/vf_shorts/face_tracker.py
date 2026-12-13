@@ -377,6 +377,13 @@ def _track_points_in_range(
         0.0,
         float(source_end_sec) - float(source_start_sec),
     )
+    if range_duration > 0:
+        # At least 3 sampled frames per segment (20/50/80% alike):
+        # short segments get a denser effective sampling rate.
+        sample_fps = max(
+            float(sample_fps),
+            min(10.0, 3.0 / range_duration),
+        )
     budget = (
         float(timeout_sec)
         if timeout_sec is not None
@@ -501,18 +508,25 @@ def _track_points_in_range(
                     1.0, max(0.0, (rect_y + rect_h / 2.0) / height)
                 )
                 point_bw = min(1.0, rect_w / width)
-                point = FaceTrackPoint(
-                    time_sec=edited_start_sec + index / sample_fps,
-                    cx=point_cx,
-                    cy=point_cy,
-                    bw=point_bw,
-                    bh=min(1.0, rect_h / height),
-                    in_corner=_is_corner_position(
-                        point_cx, point_cy, point_bw
-                    ),
-                    detected=True,
-                )
-                counts[stage] += 1
+                if point_bw < 0.04 and not _is_corner_position(
+                    point_cx, point_cy, point_bw
+                ):
+                    # Tiny false positive: skip rect/point and let
+                    # motion/skin fallbacks below take over.
+                    point = None
+                else:
+                    point = FaceTrackPoint(
+                        time_sec=edited_start_sec + index / sample_fps,
+                        cx=point_cx,
+                        cy=point_cy,
+                        bw=point_bw,
+                        bh=min(1.0, rect_h / height),
+                        in_corner=_is_corner_position(
+                            point_cx, point_cy, point_bw
+                        ),
+                        detected=True,
+                    )
+                    counts[stage] += 1
             elif previous_gray is not None:
                 centroid = _motion_centroid(previous_gray, gray)
                 if centroid is not None:
@@ -817,6 +831,32 @@ def track_speaker_from_segments_detailed(
             }
         )
         edited_cursor = edited_start + seg_duration
+    # Fallback segments inherit the Short-wide robust face median
+    # instead of jumping to the 0.5 center.
+    face_points = [
+        point for point in points if point.detected and point.bw > 0
+    ]
+    if face_points:
+        global_cx = float(
+            statistics.median(point.cx for point in face_points)
+        )
+        global_cy = float(
+            statistics.median(point.cy for point in face_points)
+        )
+        for entry in segment_tracking:
+            if entry.get("tracking_method") != TRACKING_CENTERED:
+                continue
+            entry["suggested_speaker_x_hint"] = round(global_cx, 3)
+            seg_start_t = float(entry.get("start_sec") or 0.0)
+            seg_end_t = float(entry.get("end_sec") or 0.0)
+            replaced = False
+            for point_index, point in enumerate(points):
+                if seg_start_t <= point.time_sec < seg_end_t:
+                    points[point_index] = point.model_copy(
+                        update={"cx": global_cx, "cy": global_cy}
+                    )
+                    replaced = True
+            _ = replaced
     points.sort(key=lambda point: point.time_sec)
     return points, _method_from_counts(total_counts), segment_tracking
 

@@ -3,6 +3,13 @@
 Vídeo de notícias ágil: cortes secos, câmera híbrida constante,
 identidade de notícia e legendas frequentes.
 
+Reuso global (antes de decupar): rode `vf-core cache-status <video>`
+(ou `cut_reuse_or_status`) — havendo decupagem verificada no
+`_vf_cache/` do vídeo, clone direto via `vf-core clone-base-job`
+(**zero re-execução de Whisper**; um Whisper só por vídeo entre
+todos os projetos); só rode o `vf-cut` completo sem cache ou
+para ajuste pedido na decupagem.
+
 ## Ativação
 
 Digite `/news-rapido` ou peça *"monta o vídeo de notícias rápido
@@ -17,7 +24,7 @@ a partir do vídeo na pasta raiz"*.
 2. **B-roll (`vf-broll`)**: modo `sparse`, 1–2 slots a cada 45 s
    nas viradas de tema, `source_mode="auto"`, queries visuais de
    2–4 palavras (confira o `broll_candidates.html`).
-3. **Motion (`vf-motion`)**: os 6 `camera_fx` em modo `hybrid`
+3. **Motion (`vf-motion`)**: os 6 `camera_fx` em modo `hybrid` (`motion_apply(..., background=True)` + polling `motion_status`)
    (`zoom_in`, `zoom_out`, `drop_in`, `drop_out`,
    `drop_in_slow_zoom_out`, `slow_zoom_in_drop_out`) + cards de
    identidade (`lower_third`, `quote_card`, `kpi_counter`).
@@ -33,3 +40,10 @@ a partir do vídeo na pasta raiz"*.
 
 Mostre o `.kdenlive` final único e o relatório de validação;
 render opt-in só se pedirem.
+
+## Organização final
+
+Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
+vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (apresentador
+centralizado nos Shorts) antes do relatório.

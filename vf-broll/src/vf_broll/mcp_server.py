@@ -307,6 +307,7 @@ def broll_suggest_slots_impl(
         else profile.broll_max_duration_sec
     )
     scene_map = None
+    occupancy = None
     job: JobState | None = None
     if job_state_path:
         try:
@@ -317,6 +318,16 @@ def broll_suggest_slots_impl(
             job = None
     if job is not None:
         scene_map = load_scene_map(job)
+        try:
+            from vf_core.timeline_occupancy import (
+                load_timeline_occupancy,
+            )
+
+            occupancy = load_timeline_occupancy(
+                Path(job_state_path).expanduser()
+            )
+        except Exception:  # noqa: BLE001 - occupancy is best-effort
+            occupancy = None
     _slot_warnings: list[str] = []
     slots = suggest_broll_slots(
         transcript,
@@ -331,6 +342,7 @@ def broll_suggest_slots_impl(
         max_slot_duration_sec=effective_max,
         scene_map=scene_map,
         avoid_screen_recording=avoid_screen_recording,
+        occupancy=occupancy,
         coverage_mode=coverage_mode or profile.broll_coverage_mode,
         slots_per_45s=(
             int(slots_per_45s)

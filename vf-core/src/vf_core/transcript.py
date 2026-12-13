@@ -42,6 +42,11 @@ def discover_transcript_path(
     candidates = (
         video.with_name(f"{video.stem}_edited_transcript.json"),
         video.with_name("edited_transcript.json"),
+        video.parent
+        / "_dados"
+        / "state"
+        / f"{video.stem}_edited_transcript.json",
+        video.parent / "_dados" / "state" / "edited_transcript.json",
         video.parent / "work" / "edited_transcript.json",
     )
     for candidate in candidates:

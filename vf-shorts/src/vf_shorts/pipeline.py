@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import statistics
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -14,6 +15,7 @@ from PIL import Image, ImageEnhance, ImageFilter, ImageOps, UnidentifiedImageErr
 from pydantic import ValidationError
 from vf_core.contracts import (
     AssetEntry,
+    AudioEnvelope,
     EditedTranscript,
     EditedWord,
     JobState,
@@ -47,9 +49,17 @@ from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.qa_sheet import generate_qa_contact_sheet
 from vf_core.scene_map import SceneMap, load_scene_map
 from vf_core.transcript import resolve_transcript
+from vf_core.video_cache import (
+    clone_cached_base_job,
+    compute_video_fingerprint,
+)
+from vf_core.workspace import (
+    ensure_project_layout,
+    find_project_file,
+    record_stage_metric,
+)
 
 from .face_tracker import (
-    build_smoothed_crop_keyframes,
     compute_safe_face_crop,
     track_speaker_from_segments_detailed,
 )
@@ -489,6 +499,77 @@ def _screen_area_crop_spec(
             "right": int(source_width) - int(left) - crop_w,
         }
     )
+
+
+def _exact_aspect_crop_spec(
+    *,
+    source_width: int,
+    source_height: int,
+    cx_frac: float,
+    aspect_w: int,
+    aspect_h: int,
+) -> KdenliveCropSpec:
+    """Single exact cover crop (full source height), centered at cx."""
+    crop_w = int(round(source_height * aspect_w / max(1, aspect_h)))
+    if crop_w % 2:
+        crop_w += 1
+    crop_w = max(2, min(int(source_width), crop_w))
+    cx = min(1.0, max(0.0, float(cx_frac)))
+    left = int(round(cx * source_width - crop_w / 2.0))
+    left = max(0, min(int(source_width) - crop_w, left))
+    return KdenliveCropSpec(
+        left=left,
+        right=int(source_width) - left - crop_w,
+        top=0,
+        bottom=0,
+    )
+
+
+def _slice_audio_envelope(
+    original_job: JobState | None,
+    original_job_dir: Path | None,
+    start_sec: float,
+    end_sec: float,
+    state_dir: Path,
+) -> str:
+    """Slice the parent job's AudioEnvelope to the Short window."""
+    if original_job is None or original_job_dir is None:
+        return ""
+    candidates: list[Path] = []
+    if original_job.audio_envelope_path:
+        candidates.append(
+            _resolve_path(
+                original_job_dir, original_job.audio_envelope_path
+            )
+        )
+    candidates.append(
+        find_project_file(
+            original_job_dir, "state", "edited_audio_envelope.json"
+        )
+    )
+    candidates.append(original_job_dir / "edited_audio_envelope.json")
+    source_path = next(
+        (candidate for candidate in candidates if candidate.is_file()),
+        None,
+    )
+    if source_path is None:
+        return ""
+    try:
+        envelope = read_json_model(source_path, AudioEnvelope)
+    except Exception:  # noqa: BLE001 - envelope is optional media
+        return ""
+    hop_ms = int(envelope.hop_ms or 10)
+    start_bin = int(round(float(start_sec) * 1000.0 / hop_ms))
+    end_bin = int(round(float(end_sec) * 1000.0 / hop_ms))
+    sliced = envelope.model_copy(
+        update={
+            "rms_db_10ms": envelope.rms_db_10ms[start_bin:end_bin]
+        }
+    )
+    dest = state_dir / "edited_audio_envelope.json"
+    write_json_atomic(dest, sliced)
+    return str(dest.resolve())
+
 
 
 _ALIGNED_SAMPLE_RATE = 48000
@@ -999,7 +1080,9 @@ def _prepare_rotating_asset(
             path,
             output
             / clean_name
+            / "_dados"
             / "assets"
+            / "broll"
             / f"{clean_name}_bottom{index}.png",
             width=int(target_width),
             height=int(bottom_h),
@@ -1039,7 +1122,9 @@ def _prepare_rotating_asset(
             path,
             output
             / clean_name
+            / "_dados"
             / "assets"
+            / "broll"
             / f"{clean_name}_bottom{index}.mkv",
             width=int(target_width),
             height=int(bottom_h),
@@ -1113,6 +1198,7 @@ def create_short_project(
     target_height: int = 1920,
 ) -> ShortCreateResult:
     """Create a 9:16 Short envelope project without generating MP4."""
+    _create_started = time.perf_counter()
     configure_clean_cli()
     if job_state_path is None and video_path is None:
         raise ValueError("missing_short_input")
@@ -1150,6 +1236,26 @@ def create_short_project(
             raise FileNotFoundError("subtitle_not_found")
         subtitle_path = subtitle_path.resolve()
 
+    if job_state_path is not None:
+        _candidate = Path(job_state_path).expanduser()
+        if _candidate.is_file() and _candidate.suffix.lower() not in {
+            ".json"
+        }:
+            _cloned: dict[str, Any] = {}
+            try:
+                _cloned = clone_cached_base_job(
+                    _candidate.resolve(),
+                    output / "_shared_clone",
+                )
+            except Exception:  # noqa: BLE001 - cache is best-effort
+                _cloned = {}
+            if _cloned.get("hit") and _cloned.get("job_state_path"):
+                job_state_path = Path(
+                    str(_cloned["job_state_path"])
+                )
+            elif _candidate.suffix.lower() in _VIDEO_EXTENSIONS:
+                video_path = str(_candidate)
+                job_state_path = None
     transcript: EditedTranscript
     base: BaseTimeline
     source_video: Path
@@ -1351,47 +1457,51 @@ def create_short_project(
             }
         )
     elif layout == "full_face":
-        global_keyframes = build_smoothed_crop_keyframes(
-            points,
-            duration_sec=short_duration,
-            fps_num=sliced_base.profile.fps_num,
-            fps_den=sliced_base.profile.fps_den,
-            source_width=source_width,
-            source_height=source_height,
-            target_width=int(target_width),
-            target_height=int(target_height),
-        )
-        safe_crop = _safe_face_crop_spec(
-            points,
-            source_width=source_width,
-            source_height=source_height,
-            target_width=int(target_width),
-            target_height=int(target_height),
+        # Single exact avfilter.crop per clip (no qtblend at all):
+        # camera_fx zoom rects added later by the envelope compose
+        # on the cropped frame without any jump.
+        _fps_ff = sliced_base.profile.fps_num / max(
+            1, sliced_base.profile.fps_den
         )
         new_tracks: list[KdenliveTrackSpec] = []
         for track in sliced_base.tracks:
             if track.kind != "video":
                 new_tracks.append(track)
                 continue
-            clips = [
-                clip.model_copy(
-                    update={
-                        **(
-                            {"crop": safe_crop}
-                            if safe_crop is not None
-                            else {}
-                        ),
-                        "transform_keyframes": [
-                            KdenliveTransformKeyframe.model_validate(kf)
-                            for kf in _keyframes_for_clip(
-                                global_keyframes,
-                                clip,
-                            )
-                        ],
-                    }
+            clips = []
+            for clip in track.clips:
+                _clip_start = clip.timeline_in_frame / _fps_ff
+                _clip_end = (
+                    clip.timeline_in_frame + clip.duration_frames
+                ) / _fps_ff
+                _seg_points = [
+                    pt
+                    for pt in points
+                    if _clip_start <= pt.time_sec < _clip_end
+                ] or points
+                _cx = (
+                    float(
+                        statistics.median(
+                            pt.cx for pt in _seg_points
+                        )
+                    )
+                    if _seg_points
+                    else speaker_cx_median
                 )
-                for clip in track.clips
-            ]
+                clips.append(
+                    clip.model_copy(
+                        update={
+                            "crop": _exact_aspect_crop_spec(
+                                source_width=source_width,
+                                source_height=source_height,
+                                cx_frac=_cx,
+                                aspect_w=int(target_width),
+                                aspect_h=int(target_height),
+                            ),
+                            "transform_keyframes": [],
+                        }
+                    )
+                )
             new_tracks.append(
                 track.model_copy(update={"clips": clips})
             )
@@ -1439,6 +1549,10 @@ def create_short_project(
                 center_x_frac=center_x,
                 center_y_frac=center_y,
             )
+        # Cover rect (not a static rect): MLT's avfilter.crop does
+        # not propagate cropped geometry to a following qtblend, so
+        # the rect must frame the uncropped producer to cover the
+        # top area in every MLT build (Kdenlive included).
         top_rect = _cover_area_rect(
             source_width=source_width,
             source_height=source_height,
@@ -1566,7 +1680,9 @@ def create_short_project(
                     bottom_path,
                     output
                     / clean_name
-                    / "assets"
+                    / "_dados"
+            / "assets"
+            / "broll"
                     / f"{clean_name}_bottom.png",
                     width=int(target_width),
                     height=bottom_h,
@@ -1611,7 +1727,9 @@ def create_short_project(
                         bottom_path,
                         output
                         / clean_name
-                        / "assets"
+                        / "_dados"
+            / "assets"
+            / "broll"
                         / f"{clean_name}_bottom_blur.mkv",
                         width=int(target_width),
                         height=bottom_h,
@@ -1843,9 +1961,12 @@ def create_short_project(
     clean_name = _sanitize_name(short_name)
     short_dir = output / clean_name
     short_dir.mkdir(parents=True, exist_ok=True)
-    base_path = short_dir / f"{clean_name}_base_timeline.json"
-    transcript_out = short_dir / f"{clean_name}_edited_transcript.json"
-    job_path_out = short_dir / f"{clean_name}_job_state.json"
+    layout_dados = ensure_project_layout(short_dir)
+    base_path = layout_dados.state_dir / f"{clean_name}_base_timeline.json"
+    transcript_out = (
+        layout_dados.state_dir / f"{clean_name}_edited_transcript.json"
+    )
+    job_path_out = layout_dados.state_dir / f"{clean_name}_job_state.json"
     kdenlive_path = short_dir / f"{clean_name}.kdenlive"
     write_json_atomic(base_path, sliced_base)
     write_json_atomic(transcript_out, sliced_transcript)
@@ -1872,7 +1993,7 @@ def create_short_project(
             kdenlive_path=str(kdenlive_path.resolve()),
             created_at_utc=datetime.now(UTC).isoformat(),
         )
-        captions_path = short_dir / "manifests" / "captions.json"
+        captions_path = layout_dados.manifests_dir / "captions.json"
         write_json_atomic(captions_path, captions_manifest)
         manifests["captions"] = str(captions_path.resolve())
         completed.append("captions")
@@ -1880,10 +2001,21 @@ def create_short_project(
     aligned_words_path = _propagate_aligned_words(
         original_job,
         original_job_dir,
-        short_dir,
+        layout_dados.state_dir,
         float(start_sec),
         float(end_sec),
     )
+    envelope_path = _slice_audio_envelope(
+        original_job,
+        original_job_dir,
+        float(start_sec),
+        float(end_sec),
+        layout_dados.state_dir,
+    )
+    try:
+        _video_fingerprint = compute_video_fingerprint(source_video)
+    except Exception:  # noqa: BLE001 - fingerprint is best-effort
+        _video_fingerprint = ""
     job = JobState(
         job_id=clean_name,
         project_dir=str(short_dir.resolve()),
@@ -1901,12 +2033,15 @@ def create_short_project(
         or bool(
             original_job is not None and original_job.hide_v1
         ),
+        audio_envelope_path=envelope_path,
+        layout_version=2,
+        video_fingerprint=_video_fingerprint,
         completed_stages=completed,
         manifests=manifests,
     )
     write_json_atomic(job_path_out, job)
     upload_md_path = _write_shorts_upload_md(
-        short_dir,
+        layout_dados.relatorios_dir,
         short_name=clean_name,
         layout=layout,
         start_sec=float(start_sec),
@@ -1919,7 +2054,7 @@ def create_short_project(
     if generate_qa_sheet:
         qa_payload = generate_qa_contact_sheet(
             kdenlive_path,
-            short_dir,
+            layout_dados.revisao_dir,
             timestamps_sec=[
                 0.2 * short_duration,
                 0.5 * short_duration,
@@ -1935,6 +2070,17 @@ def create_short_project(
                 "qa_sheet_failed: "
                 + str(qa_payload.get("error_code") or "unknown")
             )
+    try:
+        record_stage_metric(
+            short_dir,
+            "shorts",
+            time.perf_counter() - _create_started,
+            {"layout": layout, "short_name": clean_name},
+        )
+    except Exception as exc:  # noqa: BLE001 - reported in warnings
+        short_warnings.append(
+            f"run_metrics_failed: {type(exc).__name__}"
+        )
     return ShortCreateResult(
         short_name=clean_name,
         output_dir=str(short_dir.resolve()),
