@@ -1074,3 +1074,93 @@ def test_read_frames_cv2_in_memory_without_png_fallback(
         bool(getattr(capture, "released", False)) for capture in opened
     )
     assert not list(tmp_path.rglob("*.png"))
+
+
+def test_suggest_hooks_scene_map_ratios_and_pip_penalty() -> None:
+    from vf_core.scene_map import SceneMap, SceneSegment
+
+    sentences = [
+        _sentence(
+            index,
+            index * 10.0,
+            index * 10.0 + 10.0,
+            f"linha calma numero {index} aqui agora",
+        )
+        for index in range(12)
+    ]
+    transcript = _transcript(sentences, duration=120.0)
+    scene_map = SceneMap(
+        source_video="/tmp/source.mp4",
+        segments=[
+            SceneSegment(
+                start_sec=0.0,
+                end_sec=30.0,
+                cx=0.25,
+                has_face=True,
+                in_corner=True,
+            ),
+            SceneSegment(
+                start_sec=30.0,
+                end_sec=60.0,
+                cx=0.5,
+                has_face=True,
+            ),
+            SceneSegment(
+                start_sec=60.0,
+                end_sec=90.0,
+                has_face=False,
+                is_screen_recording=True,
+            ),
+            SceneSegment(
+                start_sec=90.0,
+                end_sec=120.0,
+                cx=0.5,
+                has_face=True,
+            ),
+        ],
+    )
+    top = suggest_short_hooks(
+        transcript, max_hooks=1, scene_map=scene_map
+    )
+    assert len(top) == 1
+    # The PiP-corner window at 0s is penalized below the
+    # centralized-presenter window starting at 30s.
+    assert top[0].start_sec >= 30.0
+    assert top[0].framing_warning == ""
+
+    hooks = suggest_short_hooks(
+        transcript, max_hooks=5, scene_map=scene_map
+    )
+    assert hooks
+    for hook in hooks:
+        assert hook.has_face_ratio is not None
+        assert hook.pip_corner_ratio is not None
+        assert hook.screen_recording_ratio is not None
+        assert 0.0 <= hook.has_face_ratio <= 1.0
+        assert 0.0 <= hook.pip_corner_ratio <= 1.0
+        assert 0.0 <= hook.screen_recording_ratio <= 1.0
+    corner_hooks = [
+        hook
+        for hook in hooks
+        if hook.framing_warning
+        == "pip_corner_risk_avoid_full_face_or_split"
+    ]
+    assert corner_hooks
+    assert all(
+        hook.pip_corner_ratio and hook.pip_corner_ratio > 0.0
+        for hook in corner_hooks
+    )
+    assert any(
+        hook.recommended_layout == "screen_speaker_split"
+        and hook.screen_recording_ratio is not None
+        and hook.screen_recording_ratio >= 0.5
+        for hook in hooks
+    )
+
+    plain = suggest_short_hooks(transcript, max_hooks=2)
+    assert plain
+    for hook in plain:
+        assert hook.has_face_ratio is None
+        assert hook.pip_corner_ratio is None
+        assert hook.screen_recording_ratio is None
+        assert hook.framing_warning == ""

@@ -568,6 +568,18 @@ def apply_audio_project(
     warnings: list[str] = []
     if not target_reached:
         warnings.append("dialogue_lufs_target_not_reached")
+    _sfx_file_counts: dict[str, int] = {}
+    _sfx_file_labels: dict[str, str] = {}
+    for _placement, _local in resolved_sfx:
+        _key = os.path.normcase(str(_local.resolve()))
+        _sfx_file_counts[_key] = _sfx_file_counts.get(_key, 0) + 1
+        _sfx_file_labels.setdefault(_key, Path(_local).name)
+    for _key, _count in _sfx_file_counts.items():
+        if _count >= 3:
+            warnings.append(
+                "audio_sfx_repeated_same_file:"
+                f"{_sfx_file_labels[_key]}:{_count}x"
+            )
 
     entries: list[AssetEntry] = []
     review_items: list[ReviewItem] = []
@@ -1048,6 +1060,58 @@ def _load_stage_manifest(
         return None
 
 
+def _sfx_file_key(placement: SfxPlacement) -> str:
+    if placement.local_path:
+        return os.path.normcase(
+            str(Path(placement.local_path).expanduser().resolve())
+        )
+    return f"candidate:{placement.candidate_id}"
+
+
+def _remap_replay_sfx(
+    spec_sfx: Sequence[SfxPlacement],
+    fresh_cues: Sequence[Any],
+) -> list[SfxPlacement]:
+    """Remap replay SFX onto fresh cues, rotating files per category.
+
+    The same-category candidate whose file differs from the last
+    file used in that category is preferred, so the same sound is
+    never repeated consecutively when an alternative exists.
+    """
+    unused = list(spec_sfx)
+    remapped: list[SfxPlacement] = []
+    last_file_by_category: dict[str, str] = {}
+    for cue in fresh_cues:
+        same_category = [
+            item for item in unused if item.category == cue.category
+        ]
+        candidates = same_category or unused
+        if not candidates:
+            break
+        last_file = last_file_by_category.get(cue.category)
+        pick = next(
+            (
+                item
+                for item in candidates
+                if _sfx_file_key(item) != last_file
+            ),
+            candidates[0],
+        )
+        unused.remove(pick)
+        last_file_by_category[cue.category] = _sfx_file_key(pick)
+        remapped.append(
+            pick.model_copy(
+                update={
+                    "at_sec": cue.start_sec,
+                    "gain_db": cue.gain_db,
+                    "category": cue.category,
+                    "reason": cue.reason or pick.reason,
+                }
+            )
+        )
+    return remapped
+
+
 def replay_audio_project(
     job_state_path: Path | str,
 ) -> AudioApplyResult:
@@ -1086,31 +1150,7 @@ def replay_audio_project(
         )
         fresh = [cue for cue in cues if cue.kind == "sfx"]
         if fresh:
-            unused = list(spec_sfx)
-            remapped: list[SfxPlacement] = []
-            for cue in fresh:
-                pick = next(
-                    (
-                        item
-                        for item in unused
-                        if item.category == cue.category
-                    ),
-                    unused[0] if unused else None,
-                )
-                if pick is None:
-                    break
-                unused.remove(pick)
-                remapped.append(
-                    pick.model_copy(
-                        update={
-                            "at_sec": cue.start_sec,
-                            "gain_db": cue.gain_db,
-                            "category": cue.category,
-                            "reason": cue.reason or pick.reason,
-                        }
-                    )
-                )
-            replay_sfx = remapped
+            replay_sfx = _remap_replay_sfx(spec_sfx, fresh)
     return apply_audio_project(
         output_dir=output_dir,
         job_state_path=job_path,

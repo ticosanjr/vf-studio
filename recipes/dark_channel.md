@@ -26,7 +26,7 @@ partir do arquivo na pasta raiz"*.
    4–8 s de `0.0` até o fim (gap 0, `transition="cut"` entre
    blocos, sem flash preto), misto vídeo+imagem trocando a cada
    bloco, `source_mode="auto"`, queries visuais de 2–4 palavras;
-   confira o `broll_candidates.html` e exija
+   confira o `_dados/revisao/broll_candidates.html` e exija
    `dark_channel_black_gaps == 0` e
    `dark_channel_coverage_pct >= 99.0` na validação.
 3. **Áudio (`vf-audio`)**: voz `broadcast` normalizada, música
@@ -47,8 +47,9 @@ principal aparece; pergunte pelo render opt-in só no fim.
 ## Organização final
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
-apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (confirme
+apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
+`.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
+(nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (confirme
 zero frames pretos e B-roll 100% preenchido) antes do relatório.
  Validação bloqueante: `vf-core validate-project --summary` retorna `ok=false` se `dark_channel_black_gaps > 0` ou a cobertura ficar abaixo de 99% — corrija os gaps antes de entregar. No modo `smart`, `smart_captions_per_min=4.0` do perfil persegue o alvo de ~3 momentos por 45 s (densidade real, não teto).
 

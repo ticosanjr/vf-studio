@@ -44,7 +44,7 @@ pasta raiz"*.
    `broll_search_batch` em lote (`shared_cache_dir` persistente +
     `source_mode="auto"`: aprovados de `~/.vf-studio/approved/broll`
     primeiro, completa online só o necessário; guias preservam
-    `query`/`provider`; confira o `broll_candidates.html` do lote
+    `query`/`provider`; confira o `_dados/revisao/broll_candidates.html` do lote
     e posicione por frase com `anchor_phrase` + `duration_sec`
     quando preferir não calcular tempos) →
    busque/aplique pelo menos 1 vídeo e 1 imagem para cada 45 segundos
@@ -145,8 +145,9 @@ licenças; e só então pergunte se quer render opt-in via `motion_render`.
 ## Organização final
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
-apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (apresentador
+apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
+`.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
+(nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (apresentador
 centralizado nos Shorts) antes do relatório. Para o cache compartilhado,
 `vf-cut reuse-or-status <video>` e `vf-core cache-status <video>` mostram o
 reuso sem rodar Whisper de novo; rode `vf-core cache-prune <dir-do-cache>`

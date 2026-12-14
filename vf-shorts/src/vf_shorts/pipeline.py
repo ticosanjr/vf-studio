@@ -1011,6 +1011,7 @@ def _rotating_bottom_clips(
     window_sec: float | None,
     fit_mode: str,
     bottom_media_start_sec: float,
+    warnings_out: list[str] | None = None,
 ) -> tuple[list[Any], list[KdenliveClipItem], list[Path]]:
     """Rotate bottom media items every ``window_sec`` (cover/blur).
 
@@ -1055,6 +1056,7 @@ def _rotating_bottom_clips(
                 bottom_h=int(bottom_h),
                 fit_mode=fit_mode,
                 short_frames=short_frames,
+                warnings_out=warnings_out,
             )
             assets.append(prepared[path_idx])
         entry = prepared[path_idx]
@@ -1110,6 +1112,68 @@ def _rotating_bottom_clips(
     return final_assets, clips, unused_paths
 
 
+def _screen_fraction(
+    scene_map: SceneMap | None,
+    start_sec: float,
+    end_sec: float,
+) -> float:
+    """Fraction of ``[start, end]`` covered by screen recording."""
+    if scene_map is None or end_sec <= start_sec:
+        return 0.0
+    covered = 0.0
+    for segment in scene_map.segments:
+        if not segment.is_screen_recording:
+            continue
+        covered += max(
+            0.0,
+            min(end_sec, float(segment.end_sec))
+            - max(start_sec, float(segment.start_sec)),
+        )
+    return min(1.0, covered / (end_sec - start_sec))
+
+
+def _normalize_rotated_bottom(
+    source: Path,
+    dest: Path,
+    *,
+    target_width: int,
+    bottom_h: int,
+) -> Path:
+    """Re-encode a rotated bottom video upright, cover-cropped."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    width = int(target_width)
+    height = int(bottom_h)
+    graph = (
+        f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+        f"crop={width}:{height},format=yuv420p"
+    )
+    run_ffmpeg_safe(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-i",
+            str(source),
+            "-vf",
+            graph,
+            "-an",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-metadata:s:v:0",
+            "rotate=0",
+            str(dest),
+        ],
+        timeout=360.0,
+        stage="short_bottom_autorotate",
+    )
+    return dest.resolve()
+
+
 def _prepare_rotating_asset(
     path: Path,
     *,
@@ -1121,6 +1185,7 @@ def _prepare_rotating_asset(
     bottom_h: int,
     fit_mode: str,
     short_frames: int,
+    warnings_out: list[str] | None = None,
 ) -> dict[str, Any]:
     """Prepare one rotating bottom item (image or video)."""
     from vf_core.ffmpeg import probe_media as _probe_media
@@ -1169,6 +1234,24 @@ def _prepare_rotating_asset(
         raise ValueError("invalid_bottom_media") from exc
     if not probe.has_video or float(probe.duration_sec) < 0.2:
         raise ValueError("invalid_bottom_media")
+    if int(getattr(probe, "rotation", 0) or 0) % 360 != 0:
+        _original_name = path.name
+        path = _normalize_rotated_bottom(
+            path,
+            output
+            / clean_name
+            / "_dados"
+            / "assets"
+            / "broll"
+            / f"{asset_id}_upright.mkv",
+            target_width=int(target_width),
+            bottom_h=int(bottom_h),
+        )
+        if warnings_out is not None:
+            warnings_out.append(
+                f"short_bottom_media_autorotated:{_original_name}"
+            )
+        probe = _probe_media(path)
     crop = _cover_crop_spec(
         source_width=int(probe.width),
         source_height=int(probe.height),
@@ -1693,6 +1776,32 @@ def create_short_project(
         _fps = (
             sliced_base.profile.fps_num / sliced_base.profile.fps_den
         )
+        _seg_is_screen: dict[tuple[int, int], bool] = {}
+        _seg_full_face: set[tuple[int, int]] = set()
+        if is_speaker_split and scene_map_obj is not None:
+            for _track in sliced_base.tracks:
+                if _track.kind != "video":
+                    continue
+                for _clip in _track.clips:
+                    _abs_start = float(start_sec) + (
+                        _clip.timeline_in_frame / _fps
+                    )
+                    _abs_end = _abs_start + (
+                        _clip.duration_frames / _fps
+                    )
+                    _key = (
+                        _clip.timeline_in_frame,
+                        _clip.duration_frames,
+                    )
+                    if (
+                        _screen_fraction(
+                            scene_map_obj, _abs_start, _abs_end
+                        )
+                        >= 0.35
+                    ):
+                        _seg_is_screen[_key] = True
+                    else:
+                        _seg_full_face.add(_key)
         for track in sliced_base.tracks:
             if track.kind != "video":
                 new_tracks.append(track)
@@ -1742,6 +1851,25 @@ def create_short_project(
                         center_x_frac=_seg_cx,
                         center_y_frac=_seg_cy,
                     )
+                    _seg_key = (
+                        clip.timeline_in_frame,
+                        clip.duration_frames,
+                    )
+                    if _seg_key in _seg_full_face:
+                        # Full-presenter segment: cover the whole
+                        # 9:16 frame instead of duplicating the
+                        # presenter mirrored in the bottom half.
+                        _seg_crop = None
+                        _seg_rect = _cover_area_rect(
+                            source_width=source_width,
+                            source_height=source_height,
+                            area_width=int(target_width),
+                            area_height=int(target_height),
+                            origin_x=0,
+                            origin_y=0,
+                            center_x_frac=_seg_cx,
+                            center_y_frac=_seg_cy,
+                        )
                 else:
                     _seg_crop = presenter_crop
                     _seg_rect = top_rect
@@ -1780,6 +1908,7 @@ def create_short_project(
                 bottom_media_start_sec=float(
                     bottom_media_start_sec
                 ),
+                warnings_out=short_warnings,
             )
             if _unused2:
                 short_warnings.append(
@@ -1835,6 +1964,26 @@ def create_short_project(
                     raise ValueError("invalid_bottom_media")
                 if float(probe.duration_sec) < 0.2:
                     raise ValueError("short_bottom_media_too_short")
+                if int(getattr(probe, "rotation", 0) or 0) % 360 != 0:
+                    _original_name = bottom_path.name
+                    bottom_path = _normalize_rotated_bottom(
+                        bottom_path,
+                        output
+                        / clean_name
+                        / "_dados"
+                        / "assets"
+                        / "broll"
+                        / f"{clean_name}_bottom_upright.mkv",
+                        target_width=int(target_width),
+                        bottom_h=bottom_h,
+                    )
+                    short_warnings.append(
+                        "short_bottom_media_autorotated:"
+                        f"{_original_name}"
+                    )
+                    probe = probe_media(bottom_path)
+                    if not probe.has_video:
+                        raise ValueError("invalid_bottom_media")
                 available_frames = int(
                     probe.total_frames
                     or _frame_at(
@@ -2030,9 +2179,32 @@ def create_short_project(
                     center_y_frac=center_y,
                 )
             if is_speaker_split and video_tracks and video_tracks[0].clips:
-                # Mirror every decupated V1 segment exactly (same
+                # Mirror decupated V1 segments exactly (same
                 # timeline/source frames) so screen and presenter
-                # stay in sync across cuts.
+                # stay in sync across cuts. With a scene_map, only
+                # screen segments are mirrored; full-presenter
+                # segments already cover the full frame in V1.
+                _mirror_clips = list(video_tracks[0].clips)
+                if scene_map_obj is not None:
+                    _mirror_clips = [
+                        seg_clip
+                        for seg_clip in _mirror_clips
+                        if (
+                            seg_clip.timeline_in_frame,
+                            seg_clip.duration_frames,
+                        )
+                        in _seg_is_screen
+                    ]
+                    if not _mirror_clips:
+                        short_warnings.append(
+                            "screen_speaker_split_no_screen_segments_"
+                            "used_full_face"
+                        )
+                    elif _seg_full_face:
+                        short_warnings.append(
+                            "screen_speaker_split_adapted_non_screen_"
+                            "segments"
+                        )
                 bottom_clips = [
                     KdenliveClipItem(
                         asset_id=seg_clip.asset_id,
@@ -2047,7 +2219,7 @@ def create_short_project(
                             )
                         ],
                     )
-                    for seg_clip in video_tracks[0].clips
+                    for seg_clip in _mirror_clips
                 ]
             else:
                 bottom_clips = [

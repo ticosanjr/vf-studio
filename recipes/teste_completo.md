@@ -116,7 +116,7 @@ em `broll_pool/` (nada de mídia solta na raiz da saída).
 não referenciados só acontece no fim (Etapa 7, após os Shorts), para
 não apagar originais que o `review.html` pode querer trocar.
 
-Confira o `broll_candidates.html` do lote (top-3 por query com
+Confira o `_dados/revisao/broll_candidates.html` do lote (top-3 por query com
 preview, resolução e licença) para curadoria visual rápida, e o
 `review.html` (com a `anchor_word` destacada, as
 palavras cobertas e o seletor de mídia alternativa por card; clipes
@@ -140,8 +140,8 @@ real; com `matte_ok=false` e `text_behind` no projeto, rode
 pivô, métrica com unidade, pergunta, fechamento — desviando de
 B-roll/WebMs e com snap às bordas reais da `V1`) →
 `motion_apply` direto, de preferência `background=True` +
-polling `motion_status(output_dir)` a cada 10–15 s (~1–2 min
-com browser persistente; progresso/ETA incremental em
+polling `motion_status(output_dir)` a cada 10–15 s (~12–15 s/gráfico,
+~3–5 min no lote completo com browser persistente; progresso/ETA incremental em
 `motion_apply_result.json`) (**pelo menos 5 animações HTML distintas**
 distribuídas ao longo do vídeo inteiro — `lower_third`,
 `kpi_counter`, `line_chart` ou `bar_chart`, `comparison_table`,
@@ -161,6 +161,14 @@ polido (PNG emoldurado + `qtblend` suave, `polish=True`) e
 (se `[matte]` disponível) `1` efeito `text_behind` sincronizado pelos
 segmentos-fonte da decupagem, com `fallback_on_matte_error=True` para
 o letreiro nunca travar o fluxo.
+
+**Pré-voo `scene_map` (obrigatório)**: antes de escolher a janela
+do `text_behind`, confira o `scene_map.json` do job e só use
+janelas com `has_face && !is_screen_recording && !in_corner`
+(nunca sobre gravação de tela nem PiP de canto — o pipeline emite
+`text_behind_segment_not_presenter_face` e força o letreiro para
+baixo/canto nesses casos). Os gráficos dockam face-safe
+(`dock="auto"` nunca cobre o rosto; `center` só explícito).
 
 Isto atualiza **1 único arquivo `.kdenlive` final**
 (`teste_completo_out/<stem>_final.kdenlive`, estágios em
@@ -198,7 +206,9 @@ free/keyless/local, zero síntese procedural) → `audio_apply` com o
 `generate_review_html=True`, referenciando música e SFX por
 `candidate_id` do `audio_catalog.json` (downloads em `audio_pool/`;
 itens SFX com schema `at_sec`/`max_duration_sec`/`category`/`gain_db`
-e `align_peak=True` (pico alinhado ao corte);
+e `align_peak=True` (pico alinhado ao corte); varie os arquivos
+de SFX por categoria — nunca repita o mesmo clique 3× seguidos
+(o apply emite `audio_sfx_repeated_same_file`);
 a limpeza `audio_cleanup_unused` só roda no fim, na Etapa 7).
 Os ganhos e o loop da cama vão
 **dentro do item de música** (`loop`, `base_gain_db` e `duck_gain_db`
@@ -315,7 +325,9 @@ mais `editorial_checks.motion_alpha_ok == true`,
 de validação, a geração de
 `final_validation_report.json` e **`CREDITS.md`** (tabela de
 atribuições pronta para a descrição), além das imagens da contact
-sheet de QA visual.
+sheet de QA visual. Inspecione visualmente
+`_dados/relatorios/thumbnails/thumbnails_sheet.png` e leia
+`_dados/relatorios/YOUTUBE_UPLOAD.md` antes do relatório final.
 
 ## Etapa 8 — Relatório final (zero `.mp4` automático)
 
@@ -355,8 +367,9 @@ afetadas e siga com o restante.
 ## Organização final
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
-apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (apresentador
+apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
+`.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
+(nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (apresentador
 centralizado nos Shorts) antes do relatório. Para o cache compartilhado,
 `vf-cut reuse-or-status <video>` e `vf-core cache-status <video>` mostram o
 reuso sem rodar Whisper de novo; rode `vf-core cache-prune <dir-do-cache>`

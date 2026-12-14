@@ -1048,6 +1048,11 @@ def generate_captions_project(
         job_path,
         kdenlive_path,
     )
+    sidecar_ass = kdenlive_path.with_name(
+        f"{kdenlive_path.name}.ass"
+    )
+    if not sidecar_ass.is_file():
+        raise ValueError("ass_sidecar_missing")
     if stage_path is not None:
         stage_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(kdenlive_path, stage_path)

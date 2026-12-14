@@ -1079,6 +1079,34 @@ def _ordered_token_match_count(
     return matched
 
 
+def _tail_echo_action(
+    left_clip: AtomicClip | None,
+    echo_token_count: int,
+    *,
+    fallback: dict[str, object],
+) -> dict[str, object]:
+    """Trim suggestion for a short tail echo on a long left clip.
+
+    Long clip (>= 8 words) whose repeated tail is < 50% of its
+    words: suggest trimming before the first echoed word instead
+    of dropping the whole clip. Falls back to ``fallback`` (drop)
+    when the clip has no words or the echo is not a short tail.
+    """
+    words = list(getattr(left_clip, "words", None) or [])
+    if (
+        left_clip is not None
+        and len(words) >= 8
+        and 0 < echo_token_count < len(words) * 0.5
+    ):
+        cut_word = words[len(words) - echo_token_count]
+        return {
+            "clip_id": left_clip.clip_id,
+            "trim_end_before_word_index": cut_word.index,
+            "expected_end_before_word": cut_word.text,
+        }
+    return fallback
+
+
 def _junction_text_repetitions(
     clips: Sequence[AtomicClip],
     mapping: Sequence[dict[str, object]],
@@ -1121,6 +1149,7 @@ def _junction_text_repetitions(
         )
         numbered = _numbered_words_for_ids(pair_ids, by_id)
         action = {"drop_clip_ids": [left_ids[-1]]}
+        left_clip = by_id.get(left_ids[-1])
 
         if len(left_tokens) >= 5:
             left_content = [
@@ -1158,10 +1187,11 @@ def _junction_text_repetitions(
             token for token in right_tokens[:24]
             if _is_content_word(token)
         ]
-        if _ordered_token_match_count(
+        _overlap_matched = _ordered_token_match_count(
             left_content,
             right_content,
-        ) >= 3:
+        )
+        if _overlap_matched >= 3:
             phrase = " ".join(right_text.split()[:24])
             items.append(
                 {
@@ -1171,7 +1201,11 @@ def _junction_text_repetitions(
                     "edit_sec": round(edit_sec, 3),
                     "clip_ids": pair_ids,
                     "numbered_words": numbered,
-                    "suggested_action": action,
+                    "suggested_action": _tail_echo_action(
+                        left_clip,
+                        _overlap_matched,
+                        fallback=action,
+                    ),
                 }
             )
             continue
@@ -1191,7 +1225,11 @@ def _junction_text_repetitions(
                     "edit_sec": round(edit_sec, 3),
                     "clip_ids": pair_ids,
                     "numbered_words": numbered,
-                    "suggested_action": action,
+                    "suggested_action": _tail_echo_action(
+                        left_clip,
+                        len(left_tokens),
+                        fallback=action,
+                    ),
                 }
             )
             continue
@@ -1224,7 +1262,11 @@ def _junction_text_repetitions(
                         "edit_sec": round(edit_sec, 3),
                         "clip_ids": pair_ids,
                         "numbered_words": numbered,
-                        "suggested_action": action,
+                        "suggested_action": _tail_echo_action(
+                            left_clip,
+                            len(left_tokens),
+                            fallback=action,
+                        ),
                     }
                 )
                 matched_subsequence = True
@@ -1250,7 +1292,9 @@ def _junction_text_repetitions(
                     "edit_sec": round(edit_sec, 3),
                     "clip_ids": pair_ids,
                     "numbered_words": numbered,
-                    "suggested_action": action,
+                    "suggested_action": _tail_echo_action(
+                        left_clip, 2, fallback=action
+                    ),
                 }
             )
             continue
@@ -1286,7 +1330,9 @@ def _junction_text_repetitions(
                     "edit_sec": round(edit_sec, 3),
                     "clip_ids": pair_ids,
                     "numbered_words": numbered,
-                    "suggested_action": action,
+                    "suggested_action": _tail_echo_action(
+                        left_clip, best, fallback=action
+                    ),
                 }
             )
     return items

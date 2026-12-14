@@ -19,7 +19,7 @@ from vf_captions.ass_writer import (
     validate_ass_file,
     write_captions_files,
 )
-from vf_captions.chunker import build_caption_chunks
+from vf_captions.chunker import _merge_hyphen_tokens, build_caption_chunks
 from vf_captions.models import (
     CaptionRange,
     CaptionWordTiming,
@@ -232,6 +232,11 @@ def test_active_word_events_are_sequential_and_kdenlive_ready() -> None:
     rows = _dialogue_rows(ass_text)
     assert len(rows) == 3
     assert "[Kdenlive Extradata]" in ass_text
+    assert "Style: Default," in ass_text
+    assert "Style: yt_clean," in ass_text
+    assert "ScaledBorderAndShadow: yes" in ass_text
+    assert "ScriptType: v4.00+" in ass_text
+    assert "WrapStyle: 0" in ass_text
     assert "DefaultStyles: yt_clean" in ass_text
     assert "PlayResX: 1920" in ass_text
     assert "PlayResY: 1080" in ass_text
@@ -608,12 +613,13 @@ def test_render_ass_emits_distinct_styles_per_size() -> None:
         line for line in document.splitlines()
         if line.startswith("Style:")
     ]
-    assert len(style_lines) == 3
+    assert len(style_lines) == 4
     names = {
         line.split(",", 1)[0].removeprefix("Style: ")
         for line in style_lines
     }
     assert names == {
+        "Default",
         "editorial_gold",
         "editorial_gold_media_bottom",
         "editorial_gold_grande_bottom",
@@ -623,4 +629,35 @@ def test_render_ass_emits_distinct_styles_per_size() -> None:
         for row in document.splitlines()
         if row.startswith("Dialogue:")
     }
-    assert dialogue_styles == names
+    assert dialogue_styles == names - {"Default"}
+
+
+def test_ass_written_utf8_without_bom(tmp_path: Path) -> None:
+    transcript = _transcript([("olá", 0.0, 0.5), ("mundo", 0.6, 1.0)])
+    chunks = build_caption_chunks(transcript, preset="yt_clean")
+    ass_path = tmp_path / "sem_bom.ass"
+    srt_path = tmp_path / "sem_bom.srt"
+    write_captions_files(chunks, ass_path, srt_path)
+    raw = ass_path.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8")
+    assert "Style: Default," in text
+    assert "olá" in text
+
+
+def test_merge_hyphen_tokens_joins_dash_prefixed_word() -> None:
+    merged = _merge_hyphen_tokens(
+        [("ex", 1.0, 1.2), ("-diretores", 1.2, 1.6)]
+    )
+    assert merged == [("ex-diretores", 1.0, 1.6)]
+
+
+def test_merge_hyphen_tokens_keeps_negative_numbers_apart() -> None:
+    merged = _merge_hyphen_tokens(
+        [("menos", 1.0, 1.2), ("-16", 1.2, 1.6), ("-5%", 1.6, 1.9)]
+    )
+    assert merged == [
+        ("menos", 1.0, 1.2),
+        ("-16", 1.2, 1.6),
+        ("-5%", 1.6, 1.9),
+    ]

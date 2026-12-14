@@ -24,7 +24,12 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
    reutiliza as medições de rosto/tela sem re-rodar OpenCV.
 2. `shorts_health` → `shorts_suggest_hooks(max_hooks=5)` e escolha
    **3 ganchos distintos** (se o vídeo for curto demais para 3 janelas sem
-   sobreposição, avise explicitamente e gere quantas couberem).
+   sobreposição, avise explicitamente e gere quantas couberem). Com
+   `scene_map.json` no job, os hooks expõem `has_face_ratio`,
+   `pip_corner_ratio` e `screen_recording_ratio`: evite hooks com
+   `pip_corner_risk_avoid_full_face_or_split` (PiP de canto) —
+   prefira apresentador centralizado (`full_face`) ou trecho de
+   tela (`screen_speaker_split`).
 3. Crie os três projetos com `shorts_create` usando
    `generate_qa_sheet=True` (cada Short gera seu
    `qa_contact_sheet.png` vertical 9:16):
@@ -38,9 +43,12 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
      inferior: mesma fonte recortada longe da facecam de canto ou
      `bottom_media_path`; `bottom_fit_mode="blur_bg"` compõe fundo
      desfocado quando a mídia inferior não for 16:9). Sem
-   `bottom_media_path`, a V2 espelha **cada segmento decupado** da
-   V1 (sincronia tela/apresentador mantida após cada corte) e o
-   crop do apresentador é por segmento.
+   `bottom_media_path` e sem `scene_map`, a V2 espelha **cada
+   segmento decupado** da V1; com `scene_map`, só segmentos de
+   tela (`screen_frac >= 0.35`) são espelhados e os segmentos de
+   apresentador full viram `full_face` em tela cheia na V1 (sem
+   duplicar a apresentadora em cima e embaixo). O crop do
+   apresentador é por segmento.
    Os três layouts (`full_face`, `split_screen`,
    `screen_speaker_split`) usam `compute_safe_face_crop`: 100% da
    caixa facial (`bw`/`bh`) dentro do crop, sem corte na borda.
@@ -61,7 +69,8 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
    <pasta-do-short> --job-state <job_state_path>` (grid multi-frame
    9:16 com legendas e enquadramento em
    `_dados/relatorios/qa_contact_sheet.png`) e inspecione
-   visualmente antes do relatório.
+   visualmente antes do relatório, conferindo 6+ quadros cobrindo
+   início, meio e fim do Short (não só os primeiros segundos).
 
 ## Entrega
 
@@ -75,8 +84,9 @@ layout e janela de cada um, e só então pergunte se quer render opt-in via
 ## Organização final
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
-apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (apresentador
+apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
+`.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
+(nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (apresentador
 centralizado nos Shorts) antes do relatório. Para o cache compartilhado,
 `vf-cut reuse-or-status <video>` e `vf-core cache-status <video>` mostram o
 reuso sem rodar Whisper de novo; rode `vf-core cache-prune <dir-do-cache>`

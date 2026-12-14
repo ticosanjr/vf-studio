@@ -20,7 +20,7 @@ B-rolls do vídeo na pasta raiz"*.
 1. **Ganchos**: `shorts_suggest_hooks(max_hooks=5)`.
 2. **B-roll (`vf-broll`)**: selecione 4–8 mídias verticais (ou
    cortáveis em `cover`) coerentes com o tema e confira o
-   `broll_candidates.html`; queries visuais de 2–4 palavras.
+   `_dados/revisao/broll_candidates.html`; queries visuais de 2–4 palavras.
 3. **Short (`vf-shorts`)**:
    `shorts_create(layout="split_screen",
    bottom_media_paths=[...])` — a metade inferior roda as mídias
@@ -47,8 +47,9 @@ Mostre o `short_XX.kdenlive`, a contact sheet e o
 ## Organização final
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
-apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (confirme apresentador centralizado sem duplo-crop).
+apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
+`.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
+(nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (confirme apresentador centralizado sem duplo-crop).
 
 `audio_apply`, `broll_apply`, `motion_apply` e `captions_generate` herdam automaticamente o `short_XX.kdenlive` do `JobState` do Short (sem exigir `project_name`). A rotação de `bottom_media_paths` é proporcional automática (janela de 4–6 s; cada mídia é preparada uma vez e reutilizada nos loops; mídia não exibida gera o warning `short_bottom_media_unused`).
 

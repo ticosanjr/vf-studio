@@ -26,7 +26,7 @@ Paula Full a partir do vídeo na pasta raiz"*.
 2. **B-roll (`vf-broll`)**: modo `dense` do perfil — 2–3 slots de
    4–8 s a cada 45 s, misto vídeo+imagem, `source_mode="auto"`,
    queries visuais de 2–4 palavras em inglês sem termos genéricos
-   (confira o `broll_candidates.html`); posicione por frase com
+   (confira o `_dados/revisao/broll_candidates.html`); posicione por frase com
    `anchor_phrase` quando ajudar.
 3. **Motion (`vf-motion`)**: somente os 6 `camera_fx` na `V1` em
    `mode="hybrid"` (gatilhos semânticos + cadência nos trechos
@@ -48,8 +48,9 @@ Mostre o `.kdenlive` final, `final_validation_report.json`,
 ## Organização final
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
-apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (confirme
+apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
+`.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
+(nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (confirme
 enquadramento, B-roll, gráficos e legibilidade das legendas) antes do relatório.
 
 ## Cache compartilhado

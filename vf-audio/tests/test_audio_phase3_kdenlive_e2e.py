@@ -459,7 +459,9 @@ def test_apply_audio_cumulative_envelope_no_mp4(
     assert report["ok"] is True
     assert report["audio_tracks"] == 3
     assert report["video_tracks"] == 2
-    assert report["subtitle_file"] == ass_path.resolve().as_posix()
+    assert report["subtitle_file"] == (
+        f"{Path(result.kdenlive_path).name}.ass"
+    )
 
     root = ET.parse(result.kdenlive_path).getroot()
     gain_levels = {
@@ -1455,3 +1457,58 @@ def test_cleanup_unused_audio_in_dados_layout(
     assert used.is_file()
     assert catalog.is_file()
     assert not unused.exists()
+
+
+def test_apply_sfx_repeated_same_file_warns(tmp_path: Path) -> None:
+    video = _make_video(tmp_path / "base.mp4", speech=True)
+    tone = _make_tone_wav(tmp_path / "click.wav", seconds=1.5, freq=880)
+    job_path, _ass = _job(tmp_path, video, with_layers=False)
+    result = apply_audio_project(
+        output_dir=tmp_path / "sfx repeat out",
+        job_state_path=job_path,
+        sfx=[
+            {
+                "asset_id": f"s{index}",
+                "local_path": str(tone),
+                "at_sec": at_sec,
+            }
+            for index, at_sec in enumerate((0.5, 2.0, 3.5))
+        ],
+        normalize_dialogue=False,
+    )
+    assert (
+        "audio_sfx_repeated_same_file:click.wav:3x"
+        in result.warnings
+    )
+
+
+def test_replay_sfx_remap_rotates_files_per_category() -> None:
+    from types import SimpleNamespace
+
+    from vf_audio.models import SfxPlacement
+    from vf_audio.pipeline import _remap_replay_sfx
+
+    spec = [
+        SfxPlacement(
+            asset_id=f"s{index}",
+            local_path=f"/tmp/{name}.wav",
+            at_sec=float(index),
+            category="click",
+        )
+        for index, name in enumerate(("a", "a", "b", "a"))
+    ]
+    cues = [
+        SimpleNamespace(
+            category="click",
+            start_sec=float(index * 2),
+            gain_db=-18.0,
+            reason="",
+        )
+        for index in range(4)
+    ]
+    remapped = _remap_replay_sfx(spec, cues)
+    files = [Path(item.local_path).name for item in remapped]
+    assert files[0] == "a.wav"
+    assert files[1] == "b.wav"
+    assert files[2] == "a.wav"
+    assert [item.at_sec for item in remapped] == [0.0, 2.0, 4.0, 6.0]

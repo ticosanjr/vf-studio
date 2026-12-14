@@ -168,7 +168,7 @@ def test_mcp_tools_registered_and_generate(
 
     health, presets, generated = asyncio.run(_run())
     assert health["ok"] is True
-    assert health["version"] == "1.16.0"
+    assert health["version"] == "1.17.0"
     assert "aligner" in health
     assert isinstance(health["aligner"]["ok"], bool)
     assert health["vf_core_version"]
@@ -186,9 +186,9 @@ def test_mcp_tools_registered_and_generate(
     report = validate_kdenlive_file(
         Path(generated["kdenlive_path"])
     )
-    assert report["subtitle_file"] == Path(
-        generated["ass_path"]
-    ).resolve().as_posix()
+    assert report["subtitle_file"] == (
+        f"{Path(generated['kdenlive_path']).name}.ass"
+    )
 
 
 def test_mcp_generate_structured_error(
@@ -381,7 +381,7 @@ def test_cli_health_subprocess() -> None:
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["ok"] is True
-    assert payload["version"] == "1.16.0"
+    assert payload["version"] == "1.17.0"
     assert "aligner" in payload
     assert "melt_ok" in payload
     assert "preset_fonts_status" in payload
@@ -467,7 +467,7 @@ def test_bat_installers_and_agents_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.16.0" in wrapper
+        assert "v1.17.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()

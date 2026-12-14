@@ -269,7 +269,12 @@ def dialogue_count(
     return sum(len(chunk.words) for chunk in chunks)
 
 
-def _style_line(chunk: CaptionChunk, highlight_mode: HighlightMode) -> str:
+def _style_line(
+    chunk: CaptionChunk,
+    highlight_mode: HighlightMode,
+    *,
+    style_name: str | None = None,
+) -> str:
     preset = chunk.preset
     if highlight_mode == "karaoke_fill":
         primary = preset.active_ass_color
@@ -280,7 +285,9 @@ def _style_line(chunk: CaptionChunk, highlight_mode: HighlightMode) -> str:
     bold = "-1" if preset.bold else "0"
     font_name = resolve_installed_font(preset)
     return (
-        f"Style: {preset.name},{font_name},{preset.font_size},"
+        f"Style: {style_name or preset.name},{font_name},"
+        f"{preset.font_size},"
+
         f"{primary},{secondary},{preset.outline_ass_color},"
         f"{preset.back_ass_color},"
         f"{bold},0,0,0,100,100,0,0,{preset.border_style},"
@@ -315,9 +322,19 @@ def render_ass(
             seen.add(chunk.preset.name)
             presets.append(chunk)
     canvas = chunks[0].preset
-    styles = "\n".join(
+    style_lines = [
         _style_line(chunk, highlight_mode) for chunk in presets
-    )
+    ]
+    # Kdenlive 26.08.2 SubtitleModel requires a native ``Default``
+    # style; clone the first preset when none is named Default.
+    if "Default" not in seen:
+        style_lines.insert(
+            0,
+            _style_line(
+                presets[0], highlight_mode, style_name="Default"
+            ),
+        )
+    styles = "\n".join(style_lines)
     default_styles = ",".join(chunk.preset.name for chunk in presets)
     dialogues = "\n".join(
         f"Dialogue: 0,{format_ass_time(start)},{format_ass_time(end)},"

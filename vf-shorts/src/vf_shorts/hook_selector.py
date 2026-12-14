@@ -5,9 +5,10 @@ from __future__ import annotations
 import re
 
 from vf_core.contracts import EditedSentence, EditedTranscript
+from vf_core.scene_map import SceneMap
 from vf_core.transcript import fold_text
 
-from .models import ShortHookCandidate
+from .models import ShortHookCandidate, ShortLayout
 
 _NUMBER_RE = re.compile(r"\d")
 
@@ -190,23 +191,69 @@ def _score_window(
     return score, signals, screen
 
 
+def _scene_ratios(
+    scene_map: SceneMap,
+    start_sec: float,
+    end_sec: float,
+) -> tuple[float, float, float]:
+    """Overlap-weighted (face, PiP-corner, screen) ratios."""
+    total = max(0.0, end_sec - start_sec)
+    if total <= 0:
+        return 0.0, 0.0, 0.0
+    face = pip = screen = 0.0
+    for segment in scene_map.segments:
+        overlap = max(
+            0.0,
+            min(end_sec, float(segment.end_sec))
+            - max(start_sec, float(segment.start_sec)),
+        )
+        if overlap <= 0:
+            continue
+        if segment.has_face:
+            face += overlap
+        if segment.in_corner:
+            pip += overlap
+        if segment.is_screen_recording:
+            screen += overlap
+    return face / total, pip / total, screen / total
+
+
 def _candidate(
     *,
     start_sec: float,
     end_sec: float,
     text: str,
+    scene_map: SceneMap | None = None,
 ) -> ShortHookCandidate:
     score, signals, screen = _score_window(text, start_sec=start_sec)
+    layout: ShortLayout = (
+        "screen_speaker_split" if screen else "full_face"
+    )
+    ratios: tuple[float, float, float] | None = None
+    framing_warning = ""
+    if scene_map is not None:
+        ratios = _scene_ratios(scene_map, start_sec, end_sec)
+        _face_ratio, pip_ratio, screen_ratio = ratios
+        if pip_ratio > 0.0:
+            score -= 1.0 + 3.0 * pip_ratio
+            signals.append("pip_corner_penalty")
+            framing_warning = (
+                "pip_corner_risk_avoid_full_face_or_split"
+            )
+        if screen_ratio >= 0.5:
+            layout = "screen_speaker_split"
     return ShortHookCandidate(
         start_sec=start_sec,
         end_sec=end_sec,
         duration_sec=end_sec - start_sec,
         score=score,
         text=text,
-        recommended_layout=(
-            "screen_speaker_split" if screen else "full_face"
-        ),
+        recommended_layout=layout,
         signals=signals,
+        has_face_ratio=ratios[0] if ratios else None,
+        pip_corner_ratio=ratios[1] if ratios else None,
+        screen_recording_ratio=ratios[2] if ratios else None,
+        framing_warning=framing_warning,
     )
 
 
@@ -217,6 +264,7 @@ def suggest_short_hooks(
     min_duration_sec: float = 25.0,
     max_duration_sec: float = 55.0,
     min_separation_sec: float = 15.0,
+    scene_map: SceneMap | None = None,
 ) -> list[ShortHookCandidate]:
     """Suggest non-overlapping viral hook windows of whole sentences."""
     if max_hooks <= 0:
@@ -258,6 +306,7 @@ def suggest_short_hooks(
                 start_sec=0.0,
                 end_sec=float(kept[-1].edited_end_sec),
                 text=text,
+                scene_map=scene_map,
             )
         ]
     candidates: list[ShortHookCandidate] = []
@@ -292,6 +341,7 @@ def suggest_short_hooks(
                     start_sec=start_sec,
                     end_sec=end_sec,
                     text=text,
+                    scene_map=scene_map,
                 )
             )
     ranked = sorted(

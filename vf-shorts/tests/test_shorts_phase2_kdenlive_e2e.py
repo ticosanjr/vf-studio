@@ -17,7 +17,7 @@ from vf_core.contracts import (
     write_json_atomic,
 )
 from vf_core.envelope import BaseTimeline
-from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
+from vf_core.ffmpeg import find_ffmpeg, probe_media, run_ffmpeg_safe
 from vf_core.kdenlive import (
     KdenliveAsset,
     KdenliveClipItem,
@@ -326,7 +326,14 @@ def test_split_screen_short_project_and_melt(tmp_path: Path) -> None:
     report = validate_kdenlive_file(Path(result.kdenlive_path))
     assert report["ok"] is True
     assert report["video_tracks"] == 2
-    assert report["subtitle_file"] == ass.resolve().as_posix()
+    assert report["subtitle_file"] == (
+        f"{Path(result.kdenlive_path).name}.ass"
+    )
+    assert (
+        Path(result.kdenlive_path).with_name(
+            f"{Path(result.kdenlive_path).name}.ass"
+        )
+    ).is_file()
 
     root = ET.parse(result.kdenlive_path).getroot()
     rects = [
@@ -1912,3 +1919,142 @@ def test_split_screen_rotating_bottom_warns_unused(
         warning.startswith("short_bottom_media_unused")
         for warning in result.warnings
     )
+
+
+def _with_scene_map(
+    job_path: Path,
+    segments: list,
+    video: Path,
+) -> Path:
+    from vf_core.scene_map import SceneMap
+
+    scene_map = SceneMap(
+        source_video=str(video.resolve()), segments=segments
+    )
+    scene_path = job_path.parent / "scene_map.json"
+    write_json_atomic(scene_path, scene_map)
+    job = read_json_model(job_path, JobState).model_copy(
+        update={"scene_map_path": str(scene_path.resolve())}
+    )
+    write_json_atomic(job_path, job)
+    return job_path
+
+
+def test_screen_speaker_split_only_mirrors_screen_segments(
+    tmp_path: Path,
+) -> None:
+    from vf_core.scene_map import SceneSegment
+
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    job_path = _job_multi_cut(tmp_path, video, cuts=2)
+    job_path = _with_scene_map(
+        job_path,
+        [
+            SceneSegment(
+                start_sec=0.0,
+                end_sec=4.0,
+                has_face=False,
+                is_screen_recording=True,
+            ),
+            SceneSegment(
+                start_sec=4.0,
+                end_sec=8.0,
+                cx=0.5,
+                has_face=True,
+            ),
+        ],
+        video,
+    )
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=0.0,
+        end_sec=8.0,
+        job_state_path=job_path,
+        layout="screen_speaker_split",
+        track_face=False,
+        short_name="short_split_scene",
+    )
+    assert any(
+        warning
+        == "screen_speaker_split_adapted_non_screen_segments"
+        for warning in result.warnings
+    )
+    payload = json.loads(
+        Path(result.base_timeline_path).read_text(
+            encoding="utf-8-sig"
+        )
+    )
+    tracks = {
+        track["name"]: track
+        for track in payload["tracks"]
+        if track["kind"] == "video"
+    }
+    v1_clips = tracks["V1"]["clips"]
+    v2_clips = tracks["V2"]["clips"]
+    assert len(v1_clips) == 2
+    # Only the screen segment (first half) is mirrored in V2.
+    assert len(v2_clips) == 1
+    assert v2_clips[0]["timeline_in_frame"] == 0
+    # Screen segment keeps the tight top crop on V1...
+    assert v1_clips[0].get("crop") is not None
+    # ...while the full-presenter segment covers the whole frame.
+    assert v1_clips[1].get("crop") is None
+    rect = v1_clips[1]["transform_keyframes"][0]
+    assert rect["height"] == 1920
+
+
+def _write_rotated_video(path: Path) -> Path:
+    import struct as _struct
+
+    _make_video(path, color="green", seconds=4.0)
+    payload = bytearray(path.read_bytes())
+    tkhd_at = payload.find(b"tkhd")
+    assert tkhd_at > 0
+    version = payload[tkhd_at + 4]
+    matrix_at = (tkhd_at - 4) + (56 if version == 1 else 48)
+    payload[matrix_at : matrix_at + 36] = _struct.pack(
+        ">9i",
+        0,
+        0x00010000,
+        0,
+        -0x00010000,
+        0,
+        0,
+        0,
+        0,
+        0x40000000,
+    )
+    path.write_bytes(bytes(payload))
+    return path
+
+
+def test_split_screen_rotated_bottom_media_autorotated(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4", color="blue")
+    rotated = _write_rotated_video(tmp_path / "rodado.mp4")
+    assert probe_media(rotated).rotation in (90, 270)
+    job_path = _job(tmp_path, video)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=1.0,
+        end_sec=7.0,
+        job_state_path=job_path,
+        layout="split_screen",
+        bottom_media_path=str(rotated),
+        track_face=False,
+        split_ratio=0.5,
+        short_name="short_rotated",
+        target_width=720,
+        target_height=1280,
+    )
+    assert any(
+        warning.startswith("short_bottom_media_autorotated:")
+        for warning in result.warnings
+    )
+    short_dir = tmp_path / "shorts out" / "short_rotated"
+    uprights = list(short_dir.rglob("*_upright.mkv"))
+    assert len(uprights) == 1
+    assert probe_media(uprights[0]).rotation == 0
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True

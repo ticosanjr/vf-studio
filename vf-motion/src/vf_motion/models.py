@@ -31,6 +31,15 @@ MotionTemplateKind = Literal[
     "prompt_card",
 ]
 TemplateKind = MotionTemplateKind
+MotionDockKind = Literal[
+    "auto",
+    "right",
+    "left",
+    "bottom",
+    "top_right",
+    "top_left",
+    "center",
+]
 ScreenZone = Literal[
     "bottom",
     "top",
@@ -307,6 +316,7 @@ class MotionPlacement(BaseModel):
     fallback_on_matte_error: bool = False
     allow_matte_download: bool = False
     screen_zone: ScreenZone | None = None
+    dock: MotionDockKind = "auto"
     polish: bool = True
     approved: bool = True
     title: str = ""
@@ -378,4 +388,7 @@ class MotionApplyResult(BaseModel):
         "completed"
     )
     items_status: list[dict[str, Any]] = Field(default_factory=list)
+    items_total: int = Field(default=0, ge=0)
+    items_completed: int = Field(default=0, ge=0)
+    eta_sec: float | None = None
     caption_collisions_avoided: int = 0

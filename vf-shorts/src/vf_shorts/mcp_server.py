@@ -23,6 +23,7 @@ from vf_core.ffmpeg import CoreMediaError, find_ffmpeg, find_ffprobe
 from vf_core.mcp_common import load_job_transcript, make_tool_guard
 from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
+from vf_core.scene_map import load_scene_map
 from vf_core.transcript import locate_phrase, resolve_transcript
 
 from . import __version__
@@ -254,11 +255,21 @@ def shorts_suggest_hooks_impl(
         video_path,
         transcript_path,
     )
+    scene_map = None
+    if job_state_path:
+        try:
+            _job = read_json_model(
+                Path(job_state_path).expanduser(), JobState
+            )
+            scene_map = load_scene_map(_job)
+        except Exception:  # noqa: BLE001 - scene_map is best-effort
+            scene_map = None
     hooks = suggest_short_hooks(
         transcript,
         max_hooks=max_hooks,
         min_duration_sec=min_duration_sec,
         max_duration_sec=max_duration_sec,
+        scene_map=scene_map,
     )
     return {
         "ok": True,

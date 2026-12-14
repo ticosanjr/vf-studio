@@ -350,7 +350,10 @@ def test_compile_kdenlive_v11_schema_and_rules(tmp_path: Path) -> None:
         }
     ]
 
-    subtitle_file = Path(ass).resolve().as_posix()
+    sidecar = output.with_name(f"{output.name}.ass")
+    assert sidecar.is_file()
+    assert sidecar.read_bytes() == Path(ass).read_bytes()
+    subtitle_file = sidecar.name
     assert _property(
         sequence,
         "kdenlive:sequenceproperties.subtitlesList",
@@ -363,7 +366,9 @@ def test_compile_kdenlive_v11_schema_and_rules(tmp_path: Path) -> None:
         for item in sequence.findall("filter")
         if _property(item, "mlt_service") == "avfilter.subtitles"
     )
-    assert _property(subtitle_filter, "av.filename") == subtitle_file
+    assert _property(subtitle_filter, "av.filename") == (
+        sidecar.resolve().as_posix()
+    )
     assert (
         _property(
             root.find("chain[@id='chain0']"),
@@ -1833,3 +1838,155 @@ def test_fade_to_black_real_melt_last_frame(tmp_path: Path) -> None:
     assert solid_center[1] > solid_center[2] + 30
     # ...and by the last faded frame V1 (blue) is back.
     assert last_center[2] > last_center[1] + 20
+
+
+def test_directed_samples_motion_stable_point(tmp_path: Path) -> None:
+    from vf_core.contracts import AssetEntry as _Entry
+    from vf_core.contracts import StageManifest as _Manifest
+    from vf_core.contracts import write_json_atomic as _write_json
+    from vf_core.qa_sheet import _directed_samples
+
+    manifest = _Manifest(
+        stage="motion",
+        base_video="/tmp/source.mp4",
+        assets=[
+            _Entry(
+                asset_id="persp01",
+                stage="motion",
+                kind="video",
+                path="/tmp/persp.webm",
+                start_sec=10.0,
+                end_sec=18.0,
+                duration_sec=8.0,
+            )
+        ],
+        created_at_utc="2026-12-13T00:00:00Z",
+    )
+    manifest_path = tmp_path / "motion.json"
+    _write_json(manifest_path, manifest)
+    job_path = tmp_path / "job_state.json"
+    job_path.write_text(
+        json.dumps({"manifests": {"motion": str(manifest_path)}}),
+        encoding="utf-8",
+    )
+
+    samples = _directed_samples(
+        job_path, total_frames=900, fps=30.0, max_frames=8
+    )
+
+    labels = [label for _frame, label in samples]
+    assert any(label.endswith("@14.0s") for label in labels)
+
+
+def test_qa_sheet_portrait_full_span_complement(tmp_path: Path) -> None:
+    from vf_core.contracts import AssetEntry as _Entry
+    from vf_core.contracts import StageManifest as _Manifest
+    from vf_core.contracts import write_json_atomic as _write_json
+    from vf_core.ffmpeg import run_ffmpeg_safe as _run
+    from vf_core.qa_sheet import generate_qa_contact_sheet
+
+    if find_melt() is None:
+        pytest.skip("melt is required for the QA sheet test")
+    video = tmp_path / "long_portrait.mp4"
+    _run(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=720x1280:d=45:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=45",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(video),
+        ],
+        timeout=300.0,
+        stage="qa_full_span_fixture",
+    )
+    clip = KdenliveClipItem(
+        asset_id="base",
+        timeline_in_frame=0,
+        source_in_frame=0,
+        duration_frames=1350,
+    )
+    spec = KdenliveProjectSpec(
+        profile=_profile(720, 1280, 30),
+        assets=[
+            KdenliveAsset(
+                asset_id="base",
+                path=str(video),
+                kind="video",
+                duration_frames=1350,
+                width=720,
+                height=1280,
+                fps_num=30,
+                fps_den=1,
+            )
+        ],
+        tracks=[
+            KdenliveTrackSpec(
+                name="A1", kind="audio", clips=[clip]
+            ),
+            KdenliveTrackSpec(
+                name="V1", kind="video", clips=[clip]
+            ),
+        ],
+    )
+    project = tmp_path / "long_qa.kdenlive"
+    compile_kdenlive_project(spec, project)
+    ass_path = tmp_path / "cap.ass"
+    ass_path.write_text(
+        "[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, "
+        "MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,oi\n",
+        encoding="utf-8",
+    )
+    manifest = _Manifest(
+        stage="captions",
+        base_video=str(video),
+        assets=[
+            _Entry(
+                asset_id="captions_ass",
+                stage="captions",
+                kind="subtitle",
+                path=str(ass_path),
+                start_sec=0.0,
+                end_sec=2.0,
+                duration_sec=2.0,
+            )
+        ],
+        created_at_utc="2026-12-13T00:00:00Z",
+    )
+    manifest_path = tmp_path / "captions.json"
+    _write_json(manifest_path, manifest)
+    job_path = tmp_path / "job_state.json"
+    job_path.write_text(
+        json.dumps(
+            {"manifests": {"captions": str(manifest_path)}}
+        ),
+        encoding="utf-8",
+    )
+
+    result = generate_qa_contact_sheet(
+        project,
+        tmp_path / "qa_full_out",
+        max_frames=8,
+        job_state_path=job_path,
+    )
+
+    assert result["ok"] is True, result
+    assert result["frame_count"] >= 6
+    assert max(result["timestamps_sec"]) > 30.0

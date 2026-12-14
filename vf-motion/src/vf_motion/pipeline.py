@@ -212,6 +212,7 @@ def _render_graphic(
     theme_path: str = "",
     browser: Any = None,
     bottom_safe_px: int = 72,
+    dock: str = "auto",
 ) -> tuple[Path, Any]:
     spec = MotionGraphicSpec(
         template=template,  # type: ignore[arg-type]
@@ -230,6 +231,7 @@ def _render_graphic(
         theme=theme,
         theme_path=theme_path,
         bottom_safe_px=int(bottom_safe_px),
+        dock=dock,
     )
     try:
         return render_html_alpha_webm_isolated(
@@ -406,6 +408,7 @@ def _webm_cache_digest(
     duration_sec: float,
     bottom_safe_px: int,
     profile: KdenliveProfile,
+    dock: str | None = None,
 ) -> str:
     """Short SHA-256 digest of everything determining the render."""
     theme = load_brand_theme(
@@ -422,6 +425,7 @@ def _webm_cache_digest(
         ),
         "duration_sec": round(float(duration_sec), 3),
         "theme": theme.model_dump(mode="json"),
+        "dock": dock or getattr(placement, "dock", "auto"),
         "bottom_safe_px": int(bottom_safe_px),
         "width": int(profile.width),
         "height": int(profile.height),
@@ -457,6 +461,7 @@ def _html_render_jobs(
     assets_dir: Path,
     bottom_safe_by_index: dict[int, int] | None = None,
     cached_indices: frozenset[int] = frozenset(),
+    dock_by_index: dict[int, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Independent HTML renders (graphic + text_behind signs)."""
     jobs: list[dict[str, Any]] = []
@@ -484,6 +489,7 @@ def _html_render_jobs(
                     "bottom_safe_px": (bottom_safe_by_index or {}).get(
                         index, 72
                     ),
+                    "dock": (dock_by_index or {}).get(index, "auto"),
                 }
             )
         elif placement.kind == "text_behind":
@@ -790,6 +796,72 @@ def _scene_segment_at(
         if segment.start_sec <= at_sec < segment.end_sec:
             return segment
     return None
+
+
+_FOOTER_TEMPLATES = {
+    "lower_third",
+    "timeline_steps",
+    "architecture_flow",
+    "comparison_table",
+}
+
+_POSITION_DOCKS = {
+    "top_left": "top_left",
+    "top_right": "top_right",
+    "left": "left",
+    "right": "right",
+    "bottom": "bottom",
+    "bottom_center": "bottom",
+    "center": "center",
+}
+
+
+def _resolve_face_safe_dock(
+    placement: MotionPlacement,
+    scene_map: SceneMap | None,
+    index: int,
+    warnings: list[str] | None = None,
+) -> str:
+    """Resolve the on-screen dock that never covers the presenter's face.
+
+    Explicit ``dock``/``params.position`` win; footer templates dock
+    at the bottom; screen recordings dock top-right with a warning;
+    face segments dock on the side opposite the face (alternating
+    sides for a centralized presenter). ``center`` is only ever
+    returned when explicitly requested.
+    """
+    explicit = str(getattr(placement, "dock", "auto") or "auto")
+    if explicit != "auto":
+        return explicit
+    if placement.kind != "graphic":
+        return "bottom"
+    position = str((placement.params or {}).get("position") or "").casefold()
+    if position in _POSITION_DOCKS:
+        return _POSITION_DOCKS[position]
+    segment = _scene_segment_at(scene_map, float(placement.start_sec))
+    horizontal = placement.template in _FOOTER_TEMPLATES
+    if segment is not None and segment.is_screen_recording:
+        if warnings is not None:
+            warnings.append(
+                "motion_graphic_over_screen_recording:"
+                f"{placement.asset_id or index}"
+            )
+        return "bottom" if horizontal else "top_right"
+    if horizontal:
+        return "bottom"
+    if segment is not None and not segment.has_face:
+        return "bottom"
+    if segment is not None and segment.has_face:
+        cx = float(segment.cx)
+    else:
+        # No scene_map (or no segment at start): assume a
+        # centralized presenter — the safe default.
+        cx = 0.5
+    if cx < 0.44:
+        return "right"
+    if cx > 0.56:
+        return "left"
+    return "right" if index % 2 == 0 else "left"
 
 
 def _normalize_placements(
@@ -1110,22 +1182,32 @@ def apply_motion_project(
     _apply_started = time.monotonic()
     _batch_progress: dict[str, Any] = {"done": 0, "active": False}
     _batch_items_status: dict[str, dict[str, Any]] = {}
+    _batch_done_ids: set[str] = set()
+    _batch_item_durations: list[float] = []
+    _batch_last_done_at = time.monotonic()
 
     def _write_result_snapshot(status: str) -> None:
         with snapshot_lock:
             _write_result_snapshot_locked(status)
 
     def _write_result_snapshot_locked(status: str) -> None:
-        completed = len(items_status) + (
-            int(_batch_progress["done"])
-            if _batch_progress["active"]
-            else 0
-        )
         total = len(parsed)
+        _done_ids = {
+            str(item.get("asset_id") or "")
+            for item in items_status
+            if str(item.get("asset_id") or "")
+        } | set(_batch_done_ids)
+        completed = min(total, len(_done_ids))
         elapsed = max(0.0, time.monotonic() - _apply_started)
         eta: float | None = None
         if completed > 0 and total > completed:
-            eta = elapsed / completed * (total - completed)
+            if _batch_item_durations:
+                eta = (
+                    sum(_batch_item_durations)
+                    / len(_batch_item_durations)
+                ) * (total - completed)
+            else:
+                eta = elapsed / completed * (total - completed)
         elif total > 0 and completed >= total:
             eta = 0.0
         _known_ids = {
@@ -1188,6 +1270,12 @@ def apply_motion_project(
             ):
                 bottom_safe_by_index[_idx] = 210
                 caption_collisions_avoided += 1
+        _dock_by_index: dict[int, str] = {}
+        for _idx, (_placement, _local) in enumerate(resolved):
+            if _placement.kind == "graphic" and _local is None:
+                _dock_by_index[_idx] = _resolve_face_safe_dock(
+                    _placement, _scene_map, _idx, warnings
+                )
         webm_digests: dict[int, str] = {}
         cached_indices: set[int] = set()
         for _idx, (_placement, _local) in enumerate(resolved):
@@ -1206,6 +1294,7 @@ def apply_motion_project(
                 duration_sec=_render_duration,
                 bottom_safe_px=bottom_safe_by_index.get(_idx, 72),
                 profile=profile,
+                dock=_dock_by_index.get(_idx),
             )
             webm_digests[_idx] = _digest
             if _webm_cache_hit(assets_dir, uids[_idx], _digest):
@@ -1216,6 +1305,7 @@ def apply_motion_project(
             assets_dir,
             bottom_safe_by_index,
             cached_indices=frozenset(cached_indices),
+            dock_by_index=_dock_by_index,
         )
         if html_jobs:
             if browser_session is None:
@@ -1243,6 +1333,7 @@ def apply_motion_project(
                     bottom_safe_px=int(
                         _job.get("bottom_safe_px", 72)
                     ),
+                    dock=str(_job.get("dock") or "auto"),
                 )
                 batch_jobs.append(
                     HtmlBatchRenderJob(
@@ -1257,20 +1348,25 @@ def apply_motion_project(
                 )
 
             def _on_batch_event(event: dict[str, Any]) -> None:
-                nonlocal current_uid
+                nonlocal current_uid, _batch_last_done_at
                 if event.get("type") == "item_started":
                     try:
                         current_uid = uids[int(event["asset_id"])]
                     except (KeyError, IndexError, TypeError, ValueError):
                         current_uid = str(event.get("asset_id") or "")
                 elif event.get("type") in ("item_done", "item_failed"):
-                    _batch_progress["done"] = (
-                        int(_batch_progress["done"]) + 1
-                    )
                     try:
                         _uid = uids[int(event["asset_id"])]
                     except (KeyError, IndexError, TypeError, ValueError):
                         _uid = str(event.get("asset_id") or "")
+                    if _uid and _uid not in _batch_done_ids:
+                        _batch_done_ids.add(_uid)
+                        _batch_progress["done"] = len(_batch_done_ids)
+                        _now = time.monotonic()
+                        _batch_item_durations.append(
+                            max(0.0, _now - _batch_last_done_at)
+                        )
+                        _batch_last_done_at = _now
                     _batch_items_status[_uid] = {
                         "asset_id": _uid,
                         "kind": current_kind or "graphic",
@@ -1283,6 +1379,7 @@ def apply_motion_project(
                 _write_result_snapshot("running")
 
             _batch_progress["active"] = True
+            _batch_last_done_at = time.monotonic()
             try:
                 _probes, _errors = render_html_alpha_webm_batch(
                     batch_jobs,
@@ -1388,6 +1485,9 @@ def apply_motion_project(
                                 bottom_safe_px=bottom_safe_by_index.get(
                                     item_index, 72
                                 ),
+                                dock=_dock_by_index.get(
+                                    item_index, "auto"
+                                ),
                             )
                         _digest = webm_digests.get(item_index)
                         if _digest:
@@ -1422,6 +1522,9 @@ def apply_motion_project(
                                 True if pre_rendered_alpha else item_has_alpha
                             ),
                             "template": placement.template,
+                            "dock": _dock_by_index.get(
+                                item_index, "auto"
+                            ),
                             "pre_rendered_webm": pre_rendered,
                             "cached": item_index in cached_indices,
                             "allow_broll_overlap": bool(
@@ -1725,6 +1828,23 @@ def apply_motion_project(
                     )
             else:  # text_behind
                 sign_dest = assets_dir / f"{uid}_sign.webm"
+                _tb_segment = _scene_segment_at(
+                    _scene_map, float(placement.start_sec)
+                )
+                _tb_forced_dock = ""
+                if _tb_segment is not None and (
+                    _tb_segment.is_screen_recording
+                    or not _tb_segment.has_face
+                    or _tb_segment.in_corner
+                ):
+                    warnings.append(
+                        f"text_behind_segment_not_presenter_face:{uid}"
+                    )
+                    _tb_forced_dock = (
+                        "top_right"
+                        if _tb_segment.is_screen_recording
+                        else "bottom"
+                    )
                 if item_index in render_errors:
                     raise render_errors[item_index]
                 if item_index in rendered_probes:
@@ -1864,6 +1984,7 @@ def apply_motion_project(
                             theme=placement.theme,
                             theme_path=placement.theme_path,
                             browser=shared_browser,
+                            dock=_tb_forced_dock or "auto",
                         )
                     else:
                         raise matte_error
@@ -2059,6 +2180,17 @@ def apply_motion_project(
         )
     progress.update(len(parsed), "motion_apply_done")
     progress.done("motion_apply_done")
+    _final_completed = min(
+        len(parsed),
+        len(
+            {
+                str(entry.get("asset_id") or "")
+                for entry in items_status
+                if str(entry.get("asset_id") or "")
+            }
+            | set(_batch_done_ids)
+        ),
+    )
     result = MotionApplyResult(
         output_dir=str(output.resolve()),
         kdenlive_path=str(kdenlive_path.resolve()),
@@ -2073,6 +2205,9 @@ def apply_motion_project(
         warnings=warnings,
         status="completed",
         items_status=list(items_status),
+        items_total=len(parsed),
+        items_completed=_final_completed,
+        eta_sec=0.0 if _final_completed >= len(parsed) else None,
         caption_collisions_avoided=int(caption_collisions_avoided),
     )
     write_json_atomic(result_path, result)

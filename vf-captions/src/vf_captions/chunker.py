@@ -128,6 +128,7 @@ def _merge_hyphen_tokens(
             index + 1 < len(items)
             and items[index + 1][0].startswith("-")
             and len(items[index + 1][0]) > 1
+            and items[index + 1][0][1:2].isalpha()
         ):
             merged.append(
                 (text + items[index + 1][0], start, items[index + 1][2])

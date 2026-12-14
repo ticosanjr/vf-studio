@@ -317,6 +317,8 @@ def _prepare_video_clip(
         "18",
         "-pix_fmt",
         "yuv420p",
+        "-metadata:s:v:0",
+        "rotate=0",
         str(temporary),
     ]
     try:
@@ -375,6 +377,8 @@ def _prepare_blur_bg_video(
         "ultrafast",
         "-crf",
         "18",
+        "-metadata:s:v:0",
+        "rotate=0",
         str(temporary),
     ]
     try:
@@ -1081,8 +1085,8 @@ def cleanup_unused_broll_pool(output_dir: Path) -> dict[str, Any]:
             resolved = Path(raw).expanduser()
             if not resolved.is_absolute():
                 resolved = output / resolved
-            referenced_paths.add(str(resolved.resolve()))
-            referenced_names.add(Path(raw).name)
+            referenced_paths.add(str(resolved.resolve()).casefold())
+            referenced_names.add(Path(raw).name.casefold())
     _shared_paths, _shared_names = collect_referenced_media_paths(
         output
     )
@@ -1092,29 +1096,33 @@ def cleanup_unused_broll_pool(output_dir: Path) -> dict[str, Any]:
     }
     pool_dir = output / "broll_pool"
     removed: list[str] = []
+    freed_bytes = 0
+    kept_referenced_count = 0
     pool_dirs = [pool_dir, output / "_dados" / "assets" / "broll"]
     for _pool in pool_dirs:
-          if not _pool.is_dir():
+        if not _pool.is_dir():
             continue
-          for candidate in sorted(_pool.iterdir()):
-                if not candidate.is_file():
-                    continue
-                if candidate.name == "broll_catalog.json":
-                    continue
-                if (
-                    str(candidate.resolve()).casefold()
-                    in referenced_paths
-                ):
-                    continue
-                if candidate.name.casefold() in referenced_names:
-                    continue
-                candidate.unlink()
-                removed.append(candidate.name)
+        for candidate in sorted(_pool.iterdir()):
+            if not candidate.is_file():
+                continue
+            if candidate.name == "broll_catalog.json":
+                continue
+            if (
+                str(candidate.resolve()).casefold() in referenced_paths
+                or candidate.name.casefold() in referenced_names
+            ):
+                kept_referenced_count += 1
+                continue
+            freed_bytes += candidate.stat().st_size
+            candidate.unlink()
+            removed.append(candidate.name)
     return {
         "ok": True,
         "pool_dir": str(pool_dir.resolve()),
         "removed": removed,
         "removed_count": len(removed),
+        "freed_bytes": freed_bytes,
+        "kept_referenced_count": kept_referenced_count,
         "retention_reason": (
             "pool_originals_removed_processed_assets_kept"
         ),

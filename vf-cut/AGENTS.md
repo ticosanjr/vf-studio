@@ -1,4 +1,4 @@
-# vf-cut v5.1.0 — Kdenlive-first, cache compartilhado e gate blindado
+# vf-cut v5.2.0 — Kdenlive-first, cache compartilhado e gate blindado
 Você opera o motor `vf-cut` via MCP. Trabalhe dentro da pasta do vídeo.
 ## Pergunta única no início (NUNCA pergunte depois)
 Padrão do usuário: `aggressiveness="tight"`, `cut_mode="hard"`; Retakes: remover takes repetidos mantendo o último (padrão); patrocínio e `[FILLER]` mantidos; silêncios e B-roll mudo cortados; `targets=["kdenlive"]` (preview/final são opt-in; para tela de código/terminal use `preview_height=720`).
@@ -29,3 +29,4 @@ Padrão do usuário: `aggressiveness="tight"`, `cut_mode="hard"`; Retakes: remov
 - Também são bloqueantes: sujeito apagado antes de pronome anafórico, eco com `, tá?`/`, né?`, prefixo curto `2..4` e overlap `14/24`.
 - Se `ok: false`, leia `error_code` e `fix_hint`; não apague arquivos.
 - Ao terminar, mostre `profile_used`, flags, gate, `applied_trims`, `long_silent_gaps`, `verify_summary`, avisos e saídas.
+- No verify, eco de cauda em clipe longo sugere `trim_end_before_word_index` (não descarte); `cut_plan` com `update_mode="replace"` avisa `replace_dropped_previous_trims`.

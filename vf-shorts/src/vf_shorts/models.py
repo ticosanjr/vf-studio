@@ -29,6 +29,16 @@ class ShortHookCandidate(BaseModel):
     text: str = ""
     recommended_layout: ShortLayout = "full_face"
     signals: list[str] = Field(default_factory=list)
+    has_face_ratio: float | None = Field(
+        default=None, ge=0.0, le=1.0
+    )
+    pip_corner_ratio: float | None = Field(
+        default=None, ge=0.0, le=1.0
+    )
+    screen_recording_ratio: float | None = Field(
+        default=None, ge=0.0, le=1.0
+    )
+    framing_warning: str = ""
 
     @model_validator(mode="after")
     def _check_bounds(self) -> ShortHookCandidate:

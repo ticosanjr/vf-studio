@@ -335,11 +335,25 @@ def _is_valid_anchor_word(word: str) -> bool:
     return letters >= 3 and letters == len(folded)
 
 
-def _pick_anchor_word(sentence: EditedSentence) -> EditedWord | None:
-    """Best visual/entity anchor word (never a stopword), or None."""
+def _pick_anchor_word(
+    sentence: EditedSentence,
+    *,
+    window: tuple[float, float] | None = None,
+) -> EditedWord | None:
+    """Best visual/entity anchor word (never a stopword), or None.
+
+    With ``window=(start, end)`` only words overlapping the window
+    are considered, so the anchor always belongs to the slot's
+    covered text.
+    """
     best: EditedWord | None = None
     best_key: tuple[int, int, int, int] | None = None
     for index, word in enumerate(sentence.words):
+        if window is not None and not (
+            word.edited_start_sec < window[1]
+            and word.edited_end_sec > window[0]
+        ):
+            continue
         cleaned = _clean_token(word.word)
         if not _is_valid_anchor_word(cleaned):
             continue
@@ -383,21 +397,30 @@ def _anchor_fields(
     end: float,
 ) -> tuple[str, float, str]:
     covered = _covered_text(transcript, start, end)
-    anchor = _pick_anchor_word(sentence)
+    anchor = _pick_anchor_word(sentence, window=(start, end))
     if anchor is not None:
-        return anchor.word, float(anchor.edited_start_sec), covered
-    terms = [
-        term
-        for term in _content_terms(_sentence_text(sentence))
-        if _is_valid_anchor_word(term)
-    ]
-    midpoint = (start + end) / 2.0
-    fallback_sec = midpoint
-    for word in sentence.words:
-        if word.edited_start_sec <= midpoint < word.edited_end_sec:
-            fallback_sec = float(word.edited_start_sec)
-            break
-    return (terms[0] if terms else ""), fallback_sec, covered
+        return (
+            anchor.word,
+            min(max(float(anchor.edited_start_sec), start), end),
+            covered,
+        )
+    # No content word inside the window: fall back to the first
+    # valid token of the covered text itself (never a word from
+    # outside [start, end]).
+    for sentence_item in transcript.sentences:
+        for word in sentence_item.words:
+            if not (
+                word.edited_start_sec < end
+                and word.edited_end_sec > start
+            ):
+                continue
+            if _is_valid_anchor_word(_clean_token(word.word)):
+                return (
+                    word.word,
+                    min(max(float(word.edited_start_sec), start), end),
+                    covered,
+                )
+    return "", (start + end) / 2.0, covered
 
 
 _PT_EN_TERMS: dict[str, str] = {
@@ -1021,6 +1044,38 @@ def _truncate_balanced(
     return sorted(result, key=lambda item: item.start_sec)
 
 
+def _free_intervals(
+    start: float,
+    end: float,
+    blocked: list[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    """Sub-intervals of ``[start, end]`` not covered by ``blocked``."""
+    gaps: list[tuple[float, float]] = []
+    cursor = start
+    for block_start, block_end in sorted(blocked):
+        block_start = max(block_start, start)
+        block_end = min(block_end, end)
+        if block_end <= block_start:
+            continue
+        if block_start > cursor:
+            gaps.append((cursor, block_start))
+        cursor = max(cursor, block_end)
+    if cursor < end:
+        gaps.append((cursor, end))
+    return gaps
+
+
+def _hits_windows(
+    start_sec: float,
+    end_sec: float,
+    windows: list[tuple[float, float]],
+) -> bool:
+    return any(
+        start_sec < window_end and end_sec > window_start
+        for window_start, window_end in windows
+    )
+
+
 def _paired_slots(
     transcript: EditedTranscript,
     *,
@@ -1033,6 +1088,9 @@ def _paired_slots(
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
+    scene_map: SceneMap | None = None,
+    avoid_screen_recording: bool = True,
+    warnings_out: list[str] | None = None,
 ) -> list[BrollSlotSuggestion]:
     if duration >= density_sec:
         full_windows = int(math.floor(duration / density_sec))
@@ -1044,6 +1102,9 @@ def _paired_slots(
     else:
         window_count = 1
     paired: list[BrollSlotSuggestion] = []
+    screen_windows = (
+        _screen_windows(scene_map) if avoid_screen_recording else []
+    )
     for window in range(window_count):
         window_start = window * density_sec
         window_end = min((window + 1) * density_sec, duration)
@@ -1091,6 +1152,68 @@ def _paired_slots(
                     skip_initial_sec=skip_initial_sec,
                     pre_roll_sec=pre_roll_sec,
                 )
+            if (
+                slot is not None
+                and screen_windows
+                and _hits_windows(
+                    float(slot.start_sec), float(slot.end_sec),
+                    screen_windows,
+                )
+            ):
+                # Shift inside the same density window: search the
+                # free (non-screen, unoccupied) sub-intervals before
+                # giving up on this half's slot.
+                occupied = [
+                    (float(item.start_sec), float(item.end_sec))
+                    for item in paired
+                    if item.end_sec > window_start
+                    and item.start_sec < window_end
+                ]
+                replacement: BrollSlotSuggestion | None = None
+                for gap_start, gap_end in _free_intervals(
+                    window_start,
+                    window_end,
+                    [*screen_windows, *occupied],
+                ):
+                    if gap_end - gap_start < min_slot_duration_sec:
+                        continue
+                    replacement = _best_slot_in_half(
+                        transcript,
+                        avoid_sentence_start=_avoid_start,
+                        half_start=gap_start,
+                        half_end=gap_end,
+                        kind=kind,
+                        motion=motion,
+                        slot_duration_sec=slot_duration_sec,
+                        skip_initial_sec=skip_initial_sec,
+                        pre_roll_sec=pre_roll_sec,
+                        variable_pacing=variable_pacing,
+                        min_slot_duration_sec=min_slot_duration_sec,
+                        max_slot_duration_sec=max_slot_duration_sec,
+                    )
+                    if replacement is None:
+                        replacement = _anchor_slot(
+                            transcript,
+                            half_start=gap_start,
+                            half_end=gap_end,
+                            kind=kind,
+                            motion=motion,
+                            slot_duration_sec=slot_duration_sec,
+                            skip_initial_sec=skip_initial_sec,
+                            pre_roll_sec=pre_roll_sec,
+                        )
+                    if replacement is not None and not _hits_windows(
+                        float(replacement.start_sec),
+                        float(replacement.end_sec),
+                        screen_windows,
+                    ):
+                        break
+                    replacement = None
+                slot = replacement
+                if slot is None and warnings_out is not None:
+                    _warning = "broll_skipped_screen_recording_windows"
+                    if _warning not in warnings_out:
+                        warnings_out.append(_warning)
             if slot is None:
                 continue
             if kind == "video":
@@ -1369,6 +1492,9 @@ def suggest_broll_slots(
             variable_pacing=variable_pacing,
             min_slot_duration_sec=min_slot_duration_sec,
             max_slot_duration_sec=max_slot_duration_sec,
+            scene_map=scene_map,
+            avoid_screen_recording=avoid_screen_recording,
+            warnings_out=warnings_out,
         )
         slots = _drop_screen_slots(
             slots,

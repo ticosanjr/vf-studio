@@ -236,7 +236,7 @@ def test_prepare_folder_strips_trailing_backslashes() -> None:
 def test_agents_documents_v34_trim_proof_and_retakes() -> None:
     root = Path(__file__).resolve().parents[1]
     text = (root / "AGENTS.md").read_text(encoding="utf-8")
-    assert "v5.1.0" in text
+    assert "v5.2.0" in text
     assert "expected_start_word" in text
     assert "expected_end_before_word" in text
     assert "Retakes: remover takes repetidos mantendo o último" in text

@@ -1611,9 +1611,9 @@ def test_pipeline_layout2_writes_dados_legendas(
     assert Path(result.kdenlive_path).parent == output
     report = validate_kdenlive_file(Path(result.kdenlive_path))
     assert report["ok"] is True
-    assert report["subtitle_file"] == Path(
-        result.ass_path
-    ).resolve().as_posix()
+    assert report["subtitle_file"] == (
+        f"{Path(result.kdenlive_path).name}.ass"
+    )
 
 
 def test_smart_captions_per_minute_reaches_density_target() -> None:

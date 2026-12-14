@@ -59,6 +59,9 @@ class MediaProbe(BaseModel):
     channels: int = Field(default=0, ge=0)
     bit_rate: int = Field(default=0, ge=0)
     audio_bit_rate: int = Field(default=0, ge=0)
+    rotation: int = 0
+    display_width: int = Field(default=0, ge=0)
+    display_height: int = Field(default=0, ge=0)
     video_stream_index: int = -1
     audio_stream_index: int = -1
     video_codec: str = ""
@@ -592,6 +595,28 @@ def probe_media(path: str | Path) -> MediaProbe:
     if bit_rate <= 0 and duration > 0:
         bit_rate = int(round(file_size * 8 / duration))
 
+    rotation = 0
+    if video is not None:
+        _raw_rotation: Any = None
+        _tags = video.get("tags")
+        if isinstance(_tags, dict) and _tags.get("rotate") is not None:
+            _raw_rotation = _tags.get("rotate")
+        if _raw_rotation is None:
+            for _side in video.get("side_data_list") or []:
+                if isinstance(_side, dict) and _side.get("rotation") is not None:
+                    _raw_rotation = _side.get("rotation")
+                    break
+        if _raw_rotation is not None:
+            try:
+                _degrees = int(round(float(_raw_rotation))) % 360
+            except (TypeError, ValueError):
+                _degrees = 0
+            rotation = (int(round(_degrees / 90.0)) % 4) * 90
+    if video is not None and rotation in (90, 270):
+        display_width, display_height = height, width
+    else:
+        display_width, display_height = width, height
+
     return MediaProbe(
         path=str(source),
         duration_sec=duration,
@@ -612,6 +637,9 @@ def probe_media(path: str | Path) -> MediaProbe:
         audio_codec=audio_codec,
         pix_fmt=pix_fmt,
         file_size=file_size,
+        rotation=rotation,
+        display_width=display_width,
+        display_height=display_height,
     )
 
 

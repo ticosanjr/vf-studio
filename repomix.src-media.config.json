@@ -4,7 +4,7 @@
     "maxFileSize": 1048576
   },
   "output": {
-    "filePath": "releases/repomix-vf-studio-v3.3.0-src-media.md",
+    "filePath": "releases/repomix-vf-studio-v3.4.0-src-media.md",
     "style": "markdown",
     "compress": true,
     "headerText": "# vf-studio — repomix src media (codigo-fonte completo, sem testes)"

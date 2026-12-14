@@ -21,7 +21,7 @@ vídeo ou do job DarkChannel"*.
    (aceita job DarkChannel com `hide_v1=True`).
 2. **B-roll (`vf-broll`)**: selecione mídias de 3–5 s para
    cobrir 100% do Short (queries visuais de 2–4 palavras;
-   confira o `broll_candidates.html`).
+   confira o `_dados/revisao/broll_candidates.html`).
 3. **Short (`vf-shorts`)**:
    `shorts_create(layout="faceless_broll",
    bottom_media_paths=[...])` — V1 sem clips, V2 1080×1920 em
@@ -48,8 +48,9 @@ sheet e o `SHORTS_UPLOAD.md`.
 ## Organização final
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
-apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (confirme B-roll 100% preenchido e zero frames pretos).
+apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
+`.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
+(nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (confirme B-roll 100% preenchido e zero frames pretos).
 
 `audio_apply`, `broll_apply`, `motion_apply` e `captions_generate` herdam automaticamente o `short_XX.kdenlive` do `JobState` do Short (sem exigir `project_name`).
 

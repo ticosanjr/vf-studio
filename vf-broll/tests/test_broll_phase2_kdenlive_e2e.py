@@ -674,14 +674,14 @@ def test_broll_cumulative_kdenlive_and_melt(
     assert report["ok"] is True
     assert report["video_tracks"] >= 2
     assert report["audio_tracks"] >= 1
-    captions_manifest = read_json_model(
+    stage_manifest = read_json_model(
         Path(job.manifests["captions"]),
         StageManifest,
     )
-    expected_ass = Path(
-        captions_manifest.assets[0].path
-    ).resolve().as_posix()
-    assert report["subtitle_file"] == expected_ass
+    assert stage_manifest.assets[0].kind == "subtitle"
+    assert report["subtitle_file"] == (
+        f"{Path(result.kdenlive_path).name}.ass"
+    )
 
     if find_melt() is None:
         return
@@ -2473,6 +2473,8 @@ def test_cleanup_broll_preserves_short_referenced_media(
     result = cleanup_unused_broll_pool(output)
     assert (pool / "shared.mp4").is_file()
     assert result["removed"] == ["orphan.mp4"]
+    assert result["freed_bytes"] == len(b"orphan")
+    assert result["kept_referenced_count"] == 1
 
 
 def test_apply_blocks_ai_generated_candidate(tmp_path: Path) -> None:
@@ -2689,3 +2691,49 @@ def test_cleanup_unused_broll_in_dados_layout(
     assert used.is_file()
     assert catalog.is_file()
     assert not unused.exists()
+
+
+def test_prepare_video_clip_zeroes_rotation(tmp_path: Path) -> None:
+    import struct as _struct
+
+    from vf_broll.pipeline import _prepare_video_clip
+
+    source = _make_video(
+        tmp_path / "rodado.mp4", seconds=2.0, color="blue"
+    )
+    payload = bytearray(source.read_bytes())
+    tkhd_at = payload.find(b"tkhd")
+    assert tkhd_at > 0
+    version = payload[tkhd_at + 4]
+    matrix_at = (tkhd_at - 4) + (56 if version == 1 else 48)
+    payload[matrix_at : matrix_at + 36] = _struct.pack(
+        ">9i",
+        0,
+        0x00010000,
+        0,
+        -0x00010000,
+        0,
+        0,
+        0,
+        0,
+        0x40000000,
+    )
+    source.write_bytes(bytes(payload))
+    probe = probe_media(source)
+    assert probe.rotation in (90, 270)
+
+    dest = tmp_path / "assets" / "broll" / "clip.mkv"
+    profile = KdenliveProfile(
+        width=WIDTH, height=HEIGHT, fps_num=FPS, fps_den=1
+    )
+    _prepare_video_clip(
+        source,
+        dest,
+        source_in_sec=0.0,
+        duration_sec=2.0,
+        probe=probe,
+        profile=profile,
+    )
+    prepared = probe_media(dest)
+    assert prepared.rotation == 0
+    assert (prepared.width, prepared.height) == (WIDTH, HEIGHT)

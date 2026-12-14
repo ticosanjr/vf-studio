@@ -1929,3 +1929,83 @@ def test_suggest_camera_fx_avoids_occupancy_windows() -> None:
     assert 0 not in starts
     assert 40 not in starts
     assert 200 in starts
+
+
+def test_all_templates_dock_classes_and_contrast() -> None:
+    entries = list_templates()
+    assert len(entries) == 16
+    for entry in entries:
+        name = entry["name"]
+        params = entry["example_params"]
+        right = render_template(
+            name,
+            params,
+            width=1920,
+            height=1080,
+            duration_sec=2.0,
+            dock="right",
+        )
+        assert "dock-right" in right, name
+        assert ".stage.dock-right" in right, name
+        assert "max-width: 38vw" in right, name
+        assert "rgba(15, 23, 42, 0.94)" in right, name
+        bottom = render_template(
+            name,
+            params,
+            width=1920,
+            height=1080,
+            duration_sec=2.0,
+            dock="bottom",
+        )
+        assert "dock-bottom" in bottom, name
+        assert ".stage.dock-bottom" in bottom, name
+        assert "max-width: 82vw" in bottom, name
+        assert "var(--vf-bottom-safe" in bottom, name
+        auto = render_template(
+            name,
+            params,
+            width=1920,
+            height=1080,
+            duration_sec=2.0,
+        )
+        assert 'class="stage dock-center"' not in auto, name
+        assert 'class="stage portrait dock-center"' not in auto, name
+
+
+def test_dock_right_keeps_face_rect_transparent(
+    tmp_path: Path,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    cases = {
+        "quote_card": {
+            "quote": "Menos, mas melhor.",
+            "author": "Dieter Rams",
+            "role": "Designer",
+        },
+        "kpi_counter": _VALID_PARAMS["kpi_counter"],
+    }
+    for name, params in cases.items():
+        html_content = render_template(
+            name,  # type: ignore[arg-type]
+            params,
+            width=1920,
+            height=1080,
+            duration_sec=1.0,
+            dock="right",
+        )
+        output = tmp_path / f"{name}_dock.webm"
+        render_html_alpha_webm(
+            html_content,
+            output,
+            width=1920,
+            height=1080,
+            fps=10,
+            duration_sec=1.0,
+        )
+        frame = _extract_png_rgba(output, 0.5, tmp_path)
+        assert frame.shape == (1080, 1920, 4), name
+        alpha = frame[:, :, 3]
+        assert int(alpha.max()) > 0, name
+        face_rect = alpha[180:680, 720:1140]
+        assert int(face_rect.max()) == 0, name

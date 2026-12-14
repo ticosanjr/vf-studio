@@ -497,6 +497,90 @@ def test_plan_impl_blocking_vs_advisory(
     }
 
 
+def test_plan_impl_replace_dropped_previous_trims(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    previous = _synthetic_plan(tmp_path).model_copy(
+        update={
+            "applied_trims": [
+                models.ClipTrim(
+                    clip_id=1,
+                    trim_end_before_word_index=1,
+                    expected_end_before_word="assunto",
+                ),
+                models.ClipTrim(
+                    clip_id=2,
+                    trim_end_before_word_index=1,
+                    expected_end_before_word="topico",
+                ),
+            ]
+        }
+    )
+    (tmp_path / "cut_plan.json").write_text(
+        previous.model_dump_json(), encoding="utf-8"
+    )
+    current = _synthetic_plan(tmp_path).model_copy(
+        update={
+            "applied_trims": [
+                models.ClipTrim(
+                    clip_id=1,
+                    trim_end_before_word_index=1,
+                    expected_end_before_word="assunto",
+                )
+            ]
+        }
+    )
+    monkeypatch.setattr(
+        mcp_server.planner,
+        "build_cut_plan",
+        lambda *args, **kwargs: current,
+    )
+
+    payload = mcp_server._plan_impl(
+        str(tmp_path),
+        "balanced",
+        "hard",
+        120,
+        True,
+        None,
+        None,
+        None,
+        None,
+        True,
+        False,
+        True,
+        update_mode="replace",
+    )
+
+    assert payload["replace_dropped_previous_trims"] == [2]
+    assert "replace_dropped_previous_trims" in payload[  # type: ignore[operator]
+        "advisory_warnings"
+    ]
+
+    empty_dir = tmp_path / "sem plano anterior"
+    empty_dir.mkdir()
+    payload2 = mcp_server._plan_impl(
+        str(empty_dir),
+        "balanced",
+        "hard",
+        120,
+        True,
+        None,
+        None,
+        None,
+        None,
+        True,
+        False,
+        True,
+        update_mode="replace",
+    )
+    assert payload2["replace_dropped_previous_trims"] == []
+    assert "replace_dropped_previous_trims" not in payload2[  # type: ignore[operator]
+        "advisory_warnings"
+    ]
+
+
 def test_health_impl_fails_closed_when_probe_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

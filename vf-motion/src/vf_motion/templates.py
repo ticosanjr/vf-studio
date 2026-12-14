@@ -23,10 +23,47 @@ html, body {
   font-family: Arial, Helvetica, sans-serif;
   color: #ffffff;
 }
-.stage { position: relative; width: 100%; height: 100%; }
+.stage { position: relative; width: 100%; height: 100%; display: flex; }
+.stage.dock-right { justify-content: flex-end; align-items: center; padding-right: 48px; }
+.stage.dock-left { justify-content: flex-start; align-items: center; padding-left: 48px; }
+.stage.dock-top-right { justify-content: flex-end; align-items: flex-start;
+  padding-top: 48px; padding-right: 48px; }
+.stage.dock-top-left { justify-content: flex-start; align-items: flex-start;
+  padding-top: 48px; padding-left: 48px; }
+.stage.dock-bottom { justify-content: center; align-items: flex-end;
+  padding-bottom: var(--vf-bottom-safe, 72px); }
+.stage.dock-center { justify-content: center; align-items: center; }
+.stage.dock-right > *, .stage.dock-left > * { position: relative !important;
+  left: auto !important; right: auto !important; top: auto !important;
+  bottom: auto !important; max-width: 38vw; }
+.stage.dock-top-right > *, .stage.dock-top-left > * {
+  position: relative !important; left: auto !important;
+  right: auto !important; top: auto !important; bottom: auto !important;
+  max-width: 36vw; }
+.stage.dock-bottom > * { position: relative !important;
+  left: auto !important; right: auto !important; top: auto !important;
+  bottom: auto !important; max-width: 82vw; max-height: 36vh; }
+.stage.dock-center > * { position: relative !important;
+  left: auto !important; right: auto !important; top: auto !important;
+  bottom: auto !important; max-width: 82vw; }
+.stage.dock-right .quote-wrap, .stage.dock-left .quote-wrap,
+.stage.dock-top-right .quote-wrap, .stage.dock-top-left .quote-wrap,
+.stage.dock-bottom .quote-wrap, .stage.dock-center .quote-wrap,
+.stage.dock-right .kinetic, .stage.dock-left .kinetic,
+.stage.dock-top-right .kinetic, .stage.dock-top-left .kinetic,
+.stage.dock-bottom .kinetic, .stage.dock-center .kinetic {
+  background: rgba(15, 23, 42, 0.94); border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 18px; padding: 28px 34px;
+  box-shadow: 0 12px 40px rgba(0,0,0,0.45);
+}
+.stage.dock-right .quote-text, .stage.dock-left .quote-text,
+.stage.dock-top-right .quote-text, .stage.dock-top-left .quote-text {
+  font-size: 32px !important; word-wrap: break-word; overflow-wrap: anywhere;
+}
 .card {
   max-width: 1580px;
-  background: rgba(10, 15, 28, 0.94);
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.35);
   border-radius: 18px;
   padding: 28px 34px;
   box-shadow: 0 12px 40px rgba(0,0,0,0.45);
@@ -37,7 +74,7 @@ html, body {
 .chart-title { font-size: 54px; font-weight: 800; margin-bottom: 24px; }
 .chart { position: absolute; left: 64px; top: 64px; width: 82%;
   max-width: 1580px;
-  background: rgba(10, 15, 28, 0.94); border-radius: 18px; padding: 30px 34px; }
+  background: rgba(15, 23, 42, 0.94); border-radius: 18px; padding: 30px 34px; }
 .bar-row { display: flex; align-items: center; gap: 16px; margin: 14px 0; }
 .bar-label { width: 220px; font-size: 30px; text-align: right; }
 .bar-track { flex: 1; height: 26px; background: rgba(255,255,255,0.16);
@@ -46,7 +83,7 @@ html, body {
 .bar-value { width: 110px; font-size: 30px; font-weight: 700; }
 .lower-third { position: absolute; left: 56px; bottom: 64px; display: flex; align-items: stretch; }
 .lt-bar { width: 10px; border-radius: 5px; }
-.lt-text { background: rgba(10, 15, 28, 0.94); padding: 18px 26px; border-radius: 0 14px 14px 0; }
+.lt-text { background: rgba(15, 23, 42, 0.94); padding: 18px 26px; border-radius: 0 14px 14px 0; }
 .lt-name { font-size: 42px; font-weight: 800; }
 .lt-role { font-size: 28px; opacity: 0.85; margin-top: 4px; }
 .news-card { position: absolute; left: 56px; top: 56px; max-width: 58%; }
@@ -165,7 +202,10 @@ def _accent_for(params: dict[str, Any], theme: BrandTheme | None) -> str:
 
 
 def _theme_css(theme: BrandTheme) -> str:
-    bg = theme.bg_rgba if _RGBA_RE.match(theme.bg_rgba) else "rgba(15, 23, 42, 0.90)"
+    bg = theme.bg_rgba if _RGBA_RE.match(theme.bg_rgba) else "rgba(15, 23, 42, 0.94)"
+    _alpha_match = re.search(r",\s*([0-9.]+)\s*\)$", bg)
+    if _alpha_match and float(_alpha_match.group(1)) < 0.94:
+        bg = "rgba(15, 23, 42, 0.94)"
     border = (
         theme.border_rgba
         if _RGBA_RE.match(theme.border_rgba)
@@ -223,7 +263,21 @@ _PORTRAIT_CSS = """
 .stage.portrait .checklist { left: 4%; right: 4%; max-width: none; }
 .stage.portrait .quote-text { font-size: 40px; }
 .stage.portrait .chart-title { font-size: 34px; }
+.stage.portrait.dock-right > *, .stage.portrait.dock-left > * { max-width: 86vw; }
+.stage.portrait.dock-top-right > *, .stage.portrait.dock-top-left > * { max-width: 92vw; }
+.stage.portrait.dock-bottom { padding-bottom: var(--vf-bottom-safe, 72px); }
+.stage.portrait.dock-top-right, .stage.portrait.dock-top-left { align-items: flex-start; }
 """
+
+
+_DOCK_CLASSES = {
+    "right": "dock-right",
+    "left": "dock-left",
+    "bottom": "dock-bottom",
+    "top_right": "dock-top-right",
+    "top_left": "dock-top-left",
+    "center": "dock-center",
+}
 
 
 def _document(
@@ -234,9 +288,13 @@ def _document(
     height: int = 1080,
     theme_css: str = "",
     bottom_safe_px: int = 72,
+    dock: str = "auto",
 ) -> str:
     portrait = height > width
     stage_class = "stage portrait" if portrait else "stage"
+    dock_class = _DOCK_CLASSES.get(str(dock or "auto").casefold())
+    if dock_class:
+        stage_class = f"{stage_class} {dock_class}"
     extra_css = _PORTRAIT_CSS if portrait else ""
     if bottom_safe_px != 72:
         extra_css += f":root{{--vf-bottom-safe: {int(bottom_safe_px)}px}}"
@@ -1098,6 +1156,7 @@ def render_template(
     theme: str = "default",
     theme_path: str = "",
     bottom_safe_px: int = 72,
+    dock: str = "auto",
 ) -> str:
     """Render one deterministic offline HTML template document."""
     values: dict[str, Any] = dict(params or {})
@@ -1146,6 +1205,7 @@ def render_template(
         height=height,
         theme_css=_theme_css(brand_theme),
         bottom_safe_px=int(bottom_safe_px),
+        dock=dock,
     )
 
 

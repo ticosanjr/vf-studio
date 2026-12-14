@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.16.0"
+    assert vf_core.__version__ == "1.17.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -1787,3 +1787,52 @@ def test_cli_melt_path(capsys: pytest.CaptureFixture[str]) -> None:
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
     assert payload["melt_path"]
+
+
+def test_tidy_preserves_kdenlive_ass_sidecar(tmp_path: Path) -> None:
+    from vf_core.workspace import tidy_project_output
+
+    out = tmp_path / "proj"
+    out.mkdir()
+    (out / "video_final.kdenlive").write_text(
+        "<mlt/>", encoding="utf-8"
+    )
+    (out / "video_final.kdenlive.ass").write_text(
+        "[Script Info]\n", encoding="utf-8"
+    )
+    (out / "video_final.srt").write_text("1\n", encoding="utf-8")
+    (out / "caption_plan.json").write_text("{}", encoding="utf-8")
+    (out / "velho.ass").write_text("[Script Info]\n", encoding="utf-8")
+
+    tidy_project_output(out)
+
+    assert (out / "video_final.kdenlive.ass").is_file()
+    assert (out / "_dados" / "legendas" / "video_final.srt").is_file()
+    assert (
+        out / "_dados" / "legendas" / "caption_plan.json"
+    ).is_file()
+    assert (out / "_dados" / "legendas" / "velho.ass").is_file()
+
+
+def test_cli_broken_pipe_returns_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys as _sys
+
+    from vf_core.cli import main as cli_main
+
+    class _BrokenStdout:
+        def write(self, _data: str) -> int:
+            raise BrokenPipeError("closed pipe")
+
+        def flush(self) -> None:
+            raise BrokenPipeError("closed pipe")
+
+        def reconfigure(self, **_kwargs: object) -> None:
+            pass
+
+        def isatty(self) -> bool:
+            return False
+
+    monkeypatch.setattr(_sys, "stdout", _BrokenStdout())
+    assert cli_main(["health"]) == 0

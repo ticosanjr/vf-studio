@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import shutil
+import sys
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
@@ -646,7 +648,7 @@ def _youtube_pack(args: argparse.Namespace) -> int:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 
-def main(argv: list[str] | None = None) -> int:
+def _main_inner(argv: list[str] | None = None) -> int:
     configure_clean_cli()
     parser = argparse.ArgumentParser(prog="vf-core")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -801,6 +803,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "scene-map":
         return _scene_map(args)
     return 2
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint; a closed downstream pipe is not an error."""
+    try:
+        return _main_inner(argv)
+    except BrokenPipeError:
+        try:
+            sys.stdout.flush()
+        except (BrokenPipeError, OSError):
+            pass
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except (AttributeError, OSError, ValueError):
+            pass
+        return 0
 
 
 if __name__ == "__main__":

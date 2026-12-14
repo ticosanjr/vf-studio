@@ -46,8 +46,9 @@ continuam a partir deste job.
 ## Organização final
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
-apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png`
+apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
+`.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
+(nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png`
 antes do relatório. Para o cache compartilhado, `vf-cut reuse-or-status <video>`
 e `vf-core cache-status <video>` mostram o reuso sem rodar Whisper de novo;
 rode `vf-core cache-prune <dir-do-cache>` para expirar entradas

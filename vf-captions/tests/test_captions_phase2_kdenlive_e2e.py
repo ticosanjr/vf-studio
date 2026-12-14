@@ -290,9 +290,9 @@ def test_generate_2b_without_mp4(
     assert report["ok"] is True
     assert report["video_clips"] == 2
     assert report["audio_clips"] == 2
-    assert report["subtitle_file"] == Path(
-        result.ass_path
-    ).resolve().as_posix()
+    assert report["subtitle_file"] == (
+        f"{Path(result.kdenlive_path).name}.ass"
+    )
     assert validate_ass_file(Path(result.ass_path)) is True
 
     plan = read_json_model(
@@ -462,9 +462,9 @@ def test_standalone_vertical_auto_preset(
     report = validate_kdenlive_file(Path(result.kdenlive_path))
     assert report["video_clips"] == 1
     assert report["audio_clips"] == 1
-    assert report["subtitle_file"] == Path(
-        result.ass_path
-    ).resolve().as_posix()
+    assert report["subtitle_file"] == (
+        f"{Path(result.kdenlive_path).name}.ass"
+    )
 
     if find_melt() is None:
         return
@@ -475,3 +475,54 @@ def test_standalone_vertical_auto_preset(
         use_nvenc=False,
     )
     assert rendered.duration_sec >= 2.8
+
+
+def test_generate_dados_sidecar_survives_tidy_and_renders(
+    tmp_path: Path,
+) -> None:
+    from vf_core.workspace import tidy_project_output
+
+    _video, work, job_path, _transcript_path, _output = _build_2b_case(
+        tmp_path
+    )
+    job = read_json_model(job_path, JobState).model_copy(
+        update={"layout_version": 2}
+    )
+    write_json_atomic(job_path, job)
+    result = generate_captions_project(
+        output_dir=work,
+        job_state_path=job_path,
+        ranges=[{"start_sec": 1.0, "end_sec": 3.0}],
+        highlight_mode="active_word",
+    )
+    kdenlive_path = Path(result.kdenlive_path)
+    sidecar = kdenlive_path.with_name(f"{kdenlive_path.name}.ass")
+    assert Path(result.ass_path).parent.name == "legendas"
+    assert sidecar.is_file()
+    assert sidecar.read_bytes() == Path(result.ass_path).read_bytes()
+    report = validate_kdenlive_file(kdenlive_path)
+    assert report["ok"] is True
+    assert report["subtitle_file"] == sidecar.name
+
+    tidy_project_output(work)
+
+    assert sidecar.is_file()
+    assert validate_kdenlive_file(kdenlive_path)["ok"] is True
+
+    if find_melt() is None:
+        return
+    render_captions_kdenlive(
+        kdenlive_path,
+        tmp_path / "dados_sidecar_render.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_rgb(
+        tmp_path / "dados_sidecar_render.mp4",
+        1.5,
+        width=1280,
+        height=720,
+        tmp_path=tmp_path,
+    )
+    # Solid blue background would be uniform; legend pixels break it.
+    assert float(frame.std()) > 1.0

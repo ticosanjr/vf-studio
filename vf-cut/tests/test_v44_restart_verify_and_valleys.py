@@ -197,6 +197,48 @@ def test_verify_junction_blocks_content_overlap_with_number() -> None:
     )
 
 
+def test_verify_junction_tail_echo_long_clip_suggests_trim() -> None:
+    left = _clip(
+        97,
+        "alpha bravo charlie delta echo foxtrot "
+        "golf hotel india juliet kilo lima",
+    )
+    right = _clip(
+        98,
+        "juliet kilo lima mike november oscar papa",
+        start=4.0,
+    )
+
+    items = verify._junction_text_repetitions(
+        [left, right],
+        _junction_mapping(left, right),
+    )
+
+    assert items
+    action = items[0]["suggested_action"]
+    assert "drop_clip_ids" not in action
+    assert action["clip_id"] == 97
+    assert action["trim_end_before_word_index"] == 9
+    assert action["expected_end_before_word"] == "juliet"
+
+
+def test_verify_junction_tail_echo_short_clip_keeps_drop() -> None:
+    left = _clip(61, "gato preto dorme")
+    right = _clip(
+        62, "gato preto dorme tranquilo agora", start=2.0
+    )
+
+    items = verify._junction_text_repetitions(
+        [left, right],
+        _junction_mapping(left, right),
+    )
+
+    assert items
+    assert items[0]["suggested_action"] == {
+        "drop_clip_ids": [61]
+    }
+
+
 def test_aligned_tail_uses_shallow_valley_and_stops_before_peak() -> None:
     clip = _clip(80, "palpiteiro novo", end=1.5)
     lower = models.seconds_to_samples(0.8)

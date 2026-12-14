@@ -1,4 +1,4 @@
-# vf-audio v1.17.0 — Áudio free Kdenlive-first
+# vf-audio v1.18.0 — Áudio free Kdenlive-first
 
 Você opera o `vf-audio` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -39,7 +39,7 @@ musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
      envelope suave de 1,1 s);
    - A3: SFX com schema `at_sec`/`max_duration_sec`/`category`/`gain_db`
      sutil (`-20` a `-14 dB`; aliases `start_sec`/`duration_sec` aceitos);
-     `align_peak` apara o silêncio inicial e alinha o pico ao corte.
+     `align_peak` apara o silêncio inicial e alinha o pico ao corte; reutilizar o mesmo arquivo ≥3× emite `audio_sfx_repeated_same_file`.
 5. Confira `kdenlive_path`, `manifest_path`, `review_html_path`,
    `job_state_path`, `music_count`, `sfx_count` e `dialogue_gain_db` (`vf-audio replay <job_state>` recalcula SFX pelo `replay_spec`).
 6. `audio_cleanup_unused` (opcional): remove downloads não usados do

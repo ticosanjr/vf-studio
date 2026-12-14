@@ -276,7 +276,7 @@ def test_compile_envelope_2b_with_captions_and_avsplit(
     assert report["video_tracks"] == 1
     assert report["audio_clips"] == 2
     assert report["video_clips"] == 2
-    assert report["subtitle_file"] == ass.resolve().as_posix()
+    assert report["subtitle_file"] == f"{output.name}.ass"
     assert report["total_frames"] == 120
 
     root = ET.parse(output).getroot()
@@ -839,7 +839,7 @@ def test_dialogue_gain_and_audio_routing_a1_a2_a3(
     assert report["audio_tracks"] == 3
     assert report["video_tracks"] == 1
     assert report["audio_clips"] == 5
-    assert report["subtitle_file"] == ass.resolve().as_posix()
+    assert report["subtitle_file"] == f"{output.name}.ass"
 
     root = ET.parse(output).getroot()
     _a1_playlist, a1_entry = _entry_for_resource(root, "source.mp4")

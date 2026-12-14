@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Literal
@@ -1189,6 +1190,7 @@ def _append_sequence(
     seq_out: str,
     duration_tc: str,
     total_frames: int,
+    subtitle_sidecar: Path | None = None,
 ) -> None:
     sequence = ET.SubElement(
         root,
@@ -1250,12 +1252,19 @@ def _append_sequence(
     if spec.subtitle_ass_path:
         subtitle_path = Path(spec.subtitle_ass_path).expanduser()
         _validate_subtitle_file(subtitle_path)
-        subtitle_file = subtitle_path.resolve().as_posix()
+        sidecar_ass = subtitle_sidecar or subtitle_path
+        subtitle_file = sidecar_ass.resolve().as_posix()
         _property(
             sequence,
             "kdenlive:sequenceproperties.subtitlesList",
             json.dumps(
-                [{"file": subtitle_file, "id": 0, "name": "Subtitles"}],
+                [
+                    {
+                        "file": sidecar_ass.name,
+                        "id": 0,
+                        "name": "Subtitles",
+                    }
+                ],
                 ensure_ascii=False,
             ),
         )
@@ -1507,6 +1516,11 @@ def _build_project_tree(
         seq_out=seq_out,
         duration_tc=duration_tc,
         total_frames=total_frames,
+        subtitle_sidecar=(
+            output_path.with_name(f"{output_path.name}.ass")
+            if spec.subtitle_ass_path
+            else None
+        ),
     )
     _append_main_bin(
         root,
@@ -1633,6 +1647,13 @@ def validate_kdenlive_file(
             if not isinstance(subtitles, list) or not subtitles[0].get("file"):
                 raise ValueError("invalid_kdenlive_file: subtitlesList")
             subtitle_file = str(subtitles[0]["file"])
+            _resolved_subtitle = Path(subtitle_file).expanduser()
+            if not _resolved_subtitle.is_absolute():
+                _resolved_subtitle = path.parent / _resolved_subtitle
+            if not _resolved_subtitle.is_file():
+                raise ValueError(
+                    "invalid_kdenlive_file: subtitlesList file missing"
+                )
             if not any(
                 _property_text(item, "mlt_service")
                 == "avfilter.subtitles"
@@ -1666,6 +1687,19 @@ def compile_kdenlive_project(
     """Compile a project atomically and validate it before replacing output."""
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
+    if spec.subtitle_ass_path:
+        _source_ass = Path(spec.subtitle_ass_path).expanduser()
+        _validate_subtitle_file(_source_ass)
+        _sidecar = output.with_name(f"{output.name}.ass")
+        if _source_ass.resolve() != _sidecar.resolve():
+            _tmp_sidecar = _sidecar.with_name(
+                f".{_sidecar.name}.{uuid4().hex}.tmp"
+            )
+            try:
+                shutil.copyfile(_source_ass, _tmp_sidecar)
+                os.replace(_tmp_sidecar, _sidecar)
+            finally:
+                _tmp_sidecar.unlink(missing_ok=True)
     root = _build_project_tree(
         spec,
         output,

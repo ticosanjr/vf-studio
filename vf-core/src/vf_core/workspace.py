@@ -1194,7 +1194,7 @@ def find_project_file(
 
 def _tidy_target_dir(layout: ProjectLayout, path: Path) -> Path:
     suffix = path.suffix.lower()
-    if suffix in {".ass", ".srt"}:
+    if suffix in {".ass", ".srt"} or path.name == "caption_plan.json":
         return layout.legendas_dir
     if suffix in {".html", ".htm", ".png", ".jpg", ".jpeg", ".webp"}:
         return layout.revisao_dir
@@ -1324,6 +1324,12 @@ def tidy_project_output(
     else:
         for candidate in sorted(root.glob("*final.mp4")):
             keep.add(candidate.resolve())
+    # Native Kdenlive subtitle sidecars stay beside their project.
+    for kept_path in list(keep):
+        if kept_path.suffix.lower() == ".kdenlive":
+            sidecar = kept_path.with_name(f"{kept_path.name}.ass")
+            if sidecar.is_file():
+                keep.add(sidecar.resolve())
     moved: list[str] = []
     for candidate in sorted(root.iterdir(), key=lambda p: p.name):
         if candidate.name == "_dados" or candidate.name.startswith("short_"):

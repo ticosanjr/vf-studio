@@ -1639,6 +1639,22 @@ def _plan_impl(
             "update_mode='merge' or switch to update_mode='replace'."
         )
     work = Path(work_dir).resolve()
+    _previous_trim_ids: set[int] = set()
+    if update_mode == "replace":
+        _previous_plan_path = work / "cut_plan.json"
+        if _previous_plan_path.is_file():
+            try:
+                _previous_plan = CutPlan.model_validate_json(
+                    _previous_plan_path.read_text(
+                        encoding="utf-8-sig"
+                    )
+                )
+                _previous_trim_ids = {
+                    trim.clip_id
+                    for trim in _previous_plan.applied_trims
+                }
+            except (OSError, ValueError):
+                _previous_trim_ids = set()
     verify_progress: TaskProgress | None = (
         TaskProgress(work, "verify", 2) if verify_audio else None
     )
@@ -1757,6 +1773,16 @@ def _plan_impl(
     )
     if unchecked_gaps_count:
         advisory_warnings.append("unchecked_long_silent_gaps")
+    replace_dropped_previous_trims: list[int] = []
+    if update_mode == "replace" and _previous_trim_ids:
+        replace_dropped_previous_trims = sorted(
+            _previous_trim_ids
+            - {trim.clip_id for trim in plan.applied_trims}
+        )
+        if replace_dropped_previous_trims:
+            advisory_warnings.append(
+                "replace_dropped_previous_trims"
+            )
     report_paths: dict[str, object] = {
         "plan_path": None if dry_run else str(work / "cut_plan.json"),
         "audit_path": None if dry_run else str(work / "cut_audit.md"),
@@ -1834,6 +1860,9 @@ def _plan_impl(
         "applied_trims": [
             item.model_dump(mode="json") for item in plan.applied_trims
         ],
+        "replace_dropped_previous_trims": (
+            replace_dropped_previous_trims
+        ),
         "reverted_trims": plan.reverted_trims,
         "long_silent_gaps": [
             item.model_dump(mode="json")

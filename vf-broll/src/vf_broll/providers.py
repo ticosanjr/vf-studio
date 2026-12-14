@@ -301,12 +301,10 @@ def _resolution_bonus(width: int) -> float:
     if width <= 0:
         return 0.0
     if width >= 1920:
-        return 0.15
+        return 0.25
     if width >= 1280:
-        return 0.07
-    if width < 900:
-        return -0.10
-    return 0.0
+        return 0.05
+    return -0.12
 
 
 def _license_version_from_text(raw: object) -> str:
@@ -834,6 +832,7 @@ def _local_candidates(
     orientation: Orientation,
     limit: int,
     local_media_dir: Path | str | None,
+    warnings_out: list[str] | None = None,
 ) -> list[BrollCandidate]:
     if not local_media_dir:
         return []
@@ -847,12 +846,14 @@ def _local_candidates(
             break
         if not path.is_file() or path.suffix.lower() not in extensions:
             continue
+        rotation = 0
         try:
             if kind == "video":
                 probe = probe_media(path)
                 if not probe.has_video or probe.duration_sec <= 0:
                     continue
-                width, height = probe.width, probe.height
+                width, height = _display_dims(probe)
+                rotation = int(getattr(probe, "rotation", 0) or 0)
                 duration = probe.duration_sec
             else:
                 with Image.open(path) as image:
@@ -864,6 +865,17 @@ def _local_candidates(
         if max(width, height) < MIN_LONG_SIDE:
             continue
         if not _orientation_matches(width, height, orientation):
+            if (
+                kind == "video"
+                and rotation in (90, 270)
+                and warnings_out is not None
+            ):
+                _warning = (
+                    "broll_video_rotated_orientation_mismatch:"
+                    + _safe_stem(f"local-{path.stem}")
+                )
+                if _warning not in warnings_out:
+                    warnings_out.append(_warning)
             continue
         candidates.append(
             BrollCandidate(
@@ -899,9 +911,18 @@ def _validate_image_file(
     return width, height
 
 
+def _display_dims(probe: Any) -> tuple[int, int]:
+    """Physical display dimensions (post-rotation metadata)."""
+    return (
+        int(getattr(probe, "display_width", 0) or probe.width),
+        int(getattr(probe, "display_height", 0) or probe.height),
+    )
+
+
 def _validate_video_file(
     path: Path,
     min_long_side: int,
+    orientation: Orientation = "any",
 ) -> tuple[int, int, float]:
     try:
         probe = probe_media(path)
@@ -909,11 +930,17 @@ def _validate_video_file(
         raise ValueError("invalid_video_asset") from exc
     if not probe.has_video or probe.duration_sec <= 0:
         raise ValueError("invalid_video_asset")
-    if max(probe.width, probe.height) < max(
+    width, height = _display_dims(probe)
+    if max(width, height) < max(
         min_long_side, MIN_VIDEO_LONG_SIDE
     ):
         raise ValueError("asset_below_min_resolution")
-    return probe.width, probe.height, probe.duration_sec
+    if (
+        int(getattr(probe, "rotation", 0) or 0) in (90, 270)
+        and not _orientation_matches(width, height, orientation)
+    ):
+        raise ValueError("broll_video_rotated_orientation_mismatch")
+    return width, height, probe.duration_sec
 
 
 def _video_suffix(url: str) -> str:
@@ -1032,6 +1059,7 @@ def _validated_candidate(
             width, height, duration = _validate_video_file(
                 local,
                 min_long_side,
+                orientation,
             )
         if not _orientation_matches(width, height, orientation):
             raise ValueError("asset_orientation_mismatch")
@@ -1087,6 +1115,7 @@ def _validated_candidate(
             width, height, duration = _validate_video_file(
                 temporary,
                 min_long_side,
+                orientation,
             )
             if duration > MAX_VIDEO_DURATION_SEC:
                 raise ValueError("broll_video_too_long")
@@ -1383,6 +1412,7 @@ def _approved_candidates(
     *,
     approved_dir: str | Path | None,
     search_from: Path,
+    warnings_out: list[str] | None = None,
 ) -> list[BrollCandidate]:
     """Ranked approved-folder candidates (provider="approved")."""
     media_filter = kind if kind in {"video", "image"} else "all"
@@ -1396,6 +1426,7 @@ def _approved_candidates(
     for path in files:
         suffix = path.suffix.lower()
         is_video = suffix in VIDEO_EXTENSIONS
+        rotation = 0
         try:
             if is_video:
                 probe = probe_media(path)
@@ -1403,7 +1434,8 @@ def _approved_candidates(
                     continue
                 if probe.duration_sec > MAX_VIDEO_DURATION_SEC:
                     continue
-                width, height = probe.width, probe.height
+                width, height = _display_dims(probe)
+                rotation = int(getattr(probe, "rotation", 0) or 0)
                 duration = float(probe.duration_sec)
                 cand_kind: Literal["video", "image"] = "video"
             else:
@@ -1417,6 +1449,17 @@ def _approved_candidates(
         if max(width, height) < MIN_LONG_SIDE:
             continue
         if not _orientation_matches(width, height, orientation):
+            if (
+                is_video
+                and rotation in (90, 270)
+                and warnings_out is not None
+            ):
+                _warning = (
+                    "broll_video_rotated_orientation_mismatch:"
+                    + _safe_stem(f"approved-{path.stem}")
+                )
+                if _warning not in warnings_out:
+                    warnings_out.append(_warning)
             continue
         suffix_hash = hashlib.sha1(
             str(path.resolve()).encode("utf-8")
@@ -1715,6 +1758,7 @@ def search_broll(
             orientation,
             approved_dir=approved_dir,
             search_from=output,
+            warnings_out=warnings,
         ):
             if len(results) >= limit:
                 break
@@ -1810,6 +1854,7 @@ def search_broll(
                         orientation,
                         remaining,
                         local_media_dir,
+                        warnings_out=warnings,
                     )
                 elif provider == "pexels":
                     candidates = _pexels_candidates(
@@ -2034,6 +2079,17 @@ def search_broll(
                     )
                     continue
                 results.append(validated)
+                if (
+                    validated.kind == "image"
+                    and max(validated.width, validated.height) < 1600
+                ):
+                    _warning = (
+                        "broll_image_below_hd_resolution:"
+                        f"{validated.candidate_id}:"
+                        f"{validated.width}x{validated.height}"
+                    )
+                    if _warning not in warnings:
+                        warnings.append(_warning)
                 _mark_used(
                     _used_ids,
                     _used_lock,

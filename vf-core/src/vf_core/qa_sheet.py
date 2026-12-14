@@ -274,6 +274,7 @@ def _directed_samples(
     total_frames: int,
     fps: float,
     max_frames: int,
+    motion_multiview: bool = False,
 ) -> list[tuple[int, str]]:
     """Sample frames at real broll/motion/camera_fx asset windows.
 
@@ -372,11 +373,22 @@ def _directed_samples(
                 asset_id = str(asset.get("asset_id") or "asset")
                 if stage == "motion":
                     span = end - start
-                    ts = start + min(1.8, max(0.3, span * 0.45))
-                    ts = min(ts, end)
-                    motion_by_frame.setdefault(
-                        _to_frame(ts), f"{asset_id} @{ts:.1f}s"
+                    stable_ts = start + min(
+                        max(0.8, span * 0.50),
+                        max(0.3, span - 0.50),
                     )
+                    sample_stamps = [stable_ts]
+                    if motion_multiview:
+                        sample_stamps = [
+                            start + 0.6,
+                            stable_ts,
+                            max(start + 0.6, end - 0.6),
+                        ]
+                    for ts in sample_stamps:
+                        ts = min(max(ts, start), end)
+                        motion_by_frame.setdefault(
+                            _to_frame(ts), f"{asset_id} @{ts:.1f}s"
+                        )
                 else:
                     add_window(
                         other_by_frame, start, end, f"{stage}:{asset_id}"
@@ -510,6 +522,7 @@ def generate_qa_contact_sheet(
     timeout_sec: float = 0.0,
     job_state_path: Path | str | None = None,
     min_frames: int = 6,
+    motion_multiview: bool = False,
 ) -> dict[str, Any]:
     """Extract real frames via melt and build a contact-sheet grid."""
     project = Path(kdenlive_path).expanduser().resolve()
@@ -534,6 +547,18 @@ def generate_qa_contact_sheet(
             "message": str(exc),
         }
     fps = fps_num / fps_den if fps_den else 30.0
+    _profile_el = _root.find("profile")
+    _canvas_w = (
+        int(_profile_el.get("width") or 0)
+        if _profile_el is not None
+        else 0
+    )
+    _canvas_h = (
+        int(_profile_el.get("height") or 0)
+        if _profile_el is not None
+        else 0
+    )
+    _is_portrait = _canvas_h > _canvas_w > 0
     labelled: list[tuple[int, str]]
     if timestamps_sec is not None:
         frame_indices = [
@@ -551,6 +576,7 @@ def generate_qa_contact_sheet(
             total_frames=total_frames,
             fps=fps,
             max_frames=int(max_frames),
+            motion_multiview=motion_multiview,
         )
         if not labelled:
             labelled = [
@@ -572,6 +598,29 @@ def generate_qa_contact_sheet(
         target_frames = min(
             max(0, int(min_frames)), max(1, int(total_frames))
         )
+        _total_sec_now = total_frames / fps if fps > 0 else 0.0
+        _first_third_only = bool(
+            _is_portrait
+            and labelled
+            and _total_sec_now > 0
+            and max(frame for frame, _l in labelled) / fps
+            < _total_sec_now / 3.0
+        )
+        if _first_third_only:
+            _existing_frames = {frame for frame, _l in labelled}
+            for _frac in (0.08, 0.24, 0.42, 0.58, 0.76, 0.92):
+                _ts = _frac * _total_sec_now
+                _frame = max(
+                    0,
+                    min(
+                        int(round(_ts * fps)),
+                        total_frames - 1,
+                    ),
+                )
+                if _frame not in _existing_frames:
+                    _existing_frames.add(_frame)
+                    labelled.append((_frame, f"t={_ts:.1f}s"))
+            labelled.sort(key=lambda item: item[0])
         if len(labelled) < target_frames:
             total_sec_now = total_frames / fps if fps > 0 else 0.0
             existing = {frame for frame, _label in labelled}

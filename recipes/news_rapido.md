@@ -23,7 +23,7 @@ a partir do vídeo na pasta raiz"*.
    `vf-core scene-map <job_state>` uma vez.
 2. **B-roll (`vf-broll`)**: modo `sparse`, 1–2 slots a cada 45 s
    nas viradas de tema, `source_mode="auto"`, queries visuais de
-   2–4 palavras (confira o `broll_candidates.html`).
+   2–4 palavras (confira o `_dados/revisao/broll_candidates.html`).
 3. **Motion (`vf-motion`)**: os 6 `camera_fx` em modo `hybrid` (`motion_apply(..., background=True)` + polling `motion_status`)
    (`zoom_in`, `zoom_out`, `drop_in`, `drop_out`,
    `drop_in_slow_zoom_out`, `slow_zoom_in_drop_out`) + cards de
@@ -44,8 +44,9 @@ render opt-in só se pedirem.
 ## Organização final
 
 Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
-apenas `.kdenlive` (e `.mp4` opt-in) finais — todo o restante
-vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (confirme
+apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
+`.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
+(nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `qa_contact_sheet.png` (confirme
 enquadramento, B-roll, gráficos e legibilidade das legendas) antes do relatório.
 
 ## Cache compartilhado

@@ -437,7 +437,14 @@ def test_motion_cumulative_e2e_and_melt_transparency(
     graphic_frame = _extract_rgb(
         Path(rendered.output_path), 1.0, tmp_path
     )
-    card_region = graphic_frame[600:690, 60:320].astype(float)
+    # v1.15.0 face-safe dock: with no scene_map the KPI docks to
+    # the right (index 0) instead of the old bottom-left corner.
+    kpi_asset = next(
+        asset for asset in manifest.assets
+        if asset.asset_id == "kpi_main"
+    )
+    assert kpi_asset.meta.get("dock") == "right"
+    card_region = graphic_frame[310:410, 950:1230].astype(float)
     assert float(card_region[:, :, 0].mean()) > 8.0
     outside_card = graphic_frame[10, 640].astype(int)
     assert outside_card[2] > outside_card[0] + 20
@@ -603,7 +610,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.14.0"
+    assert health_payload["version"] == "1.15.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -689,7 +696,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.14.0" in wrapper
+        assert "v1.15.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -2445,3 +2452,264 @@ def test_apply_motion_short_job_naming_and_review_links(
     assert relative_links
     for link in relative_links:
         assert (review_path.parent / link).resolve().is_file()
+
+
+def _dock_segment(
+    *,
+    cx: float = 0.52,
+    has_face: bool = True,
+    is_screen_recording: bool = False,
+    in_corner: bool = False,
+):
+    from vf_core.scene_map import SceneSegment
+
+    return SceneSegment(
+        start_sec=0.0,
+        end_sec=10.0,
+        cx=cx,
+        cy=0.4,
+        bw=0.2,
+        bh=0.3,
+        has_face=has_face,
+        in_corner=in_corner,
+        is_screen_recording=is_screen_recording,
+    )
+
+
+def test_resolve_face_safe_dock_sides_and_center_never_auto() -> None:
+    from vf_core.scene_map import SceneMap
+
+    from vf_motion.models import MotionPlacement as _MP
+    from vf_motion.pipeline import _resolve_face_safe_dock
+
+    valid_params = {
+        "quote_card": {"quote": "oi", "author": "eu"},
+        "kpi_counter": {"value_to": 42},
+        "bar_chart": {"bars": [{"label": "Jan", "value": 1}]},
+        "lower_third": {"name": "Ana"},
+        "callout_box": {"text": "oi"},
+    }
+
+    def placement(template: str, **kwargs):
+        kwargs.setdefault("params", dict(valid_params[template]))
+        return _MP(
+            kind="graphic",
+            asset_id="g01",
+            template=template,  # type: ignore[arg-type]
+            start_sec=1.0,
+            end_sec=3.0,
+            **kwargs,
+        )
+
+    central = SceneMap(segments=[_dock_segment(cx=0.52)])
+    assert _resolve_face_safe_dock(
+        placement("quote_card"), central, 0
+    ) == "right"
+    assert _resolve_face_safe_dock(
+        placement("quote_card"), central, 1
+    ) == "left"
+    assert _resolve_face_safe_dock(
+        placement("kpi_counter"), central, 2
+    ) == "right"
+    assert _resolve_face_safe_dock(
+        placement("bar_chart"), central, 3
+    ) == "left"
+    assert _resolve_face_safe_dock(
+        placement("quote_card"),
+        SceneMap(segments=[_dock_segment(cx=0.72)]),
+        0,
+    ) == "left"
+    assert _resolve_face_safe_dock(
+        placement("quote_card"),
+        SceneMap(segments=[_dock_segment(cx=0.28)]),
+        0,
+    ) == "right"
+    assert _resolve_face_safe_dock(
+        placement("quote_card"), None, 0
+    ) == "right"
+    assert _resolve_face_safe_dock(
+        placement("lower_third"), central, 0
+    ) == "bottom"
+    assert _resolve_face_safe_dock(
+        placement("quote_card", dock="center"), central, 0
+    ) == "center"
+    assert _resolve_face_safe_dock(
+        placement("quote_card", dock="left"), central, 0
+    ) == "left"
+    assert _resolve_face_safe_dock(
+        placement(
+            "callout_box",
+            params={"position": "top_left", "text": "oi"},
+        ),
+        central,
+        0,
+    ) == "top_left"
+    assert _resolve_face_safe_dock(
+        _MP(kind="text_behind", asset_id="tb01", start_sec=1.0,
+            end_sec=3.0, text="oi"),
+        central,
+        0,
+    ) == "bottom"
+
+
+def test_resolve_face_safe_dock_screen_recording_warns() -> None:
+    from vf_core.scene_map import SceneMap
+
+    from vf_motion.models import MotionPlacement as _MP
+    from vf_motion.pipeline import _resolve_face_safe_dock
+
+    screen = SceneMap(
+        segments=[
+            _dock_segment(
+                has_face=False, is_screen_recording=True
+            )
+        ]
+    )
+    warnings: list[str] = []
+    graphic = _MP(
+        kind="graphic",
+        asset_id="g_screen",
+        template="quote_card",
+        start_sec=1.0,
+        end_sec=3.0,
+        params={"quote": "oi", "author": "eu"},
+    )
+    assert _resolve_face_safe_dock(
+        graphic, screen, 0, warnings
+    ) == "top_right"
+    assert warnings == [
+        "motion_graphic_over_screen_recording:g_screen"
+    ]
+    footer = _MP(
+        kind="graphic",
+        asset_id="g_screen2",
+        template="lower_third",
+        start_sec=1.0,
+        end_sec=3.0,
+        params={"name": "Ana"},
+    )
+    warnings2: list[str] = []
+    assert _resolve_face_safe_dock(
+        footer, screen, 0, warnings2
+    ) == "bottom"
+    assert warnings2 == [
+        "motion_graphic_over_screen_recording:g_screen2"
+    ]
+
+
+def test_webm_cache_digest_includes_dock() -> None:
+    from vf_motion.models import MotionPlacement as _MP
+    from vf_motion.pipeline import _webm_cache_digest
+
+    profile = KdenliveProfile(
+        width=1920, height=1080, fps_num=30, fps_den=1
+    )
+    base = _MP(
+        kind="graphic",
+        asset_id="g01",
+        template="quote_card",
+        start_sec=0.0,
+        end_sec=3.0,
+        params={"quote": "oi", "author": "eu"},
+    )
+    docked = base.model_copy(update={"dock": "right"})
+    digest_auto = _webm_cache_digest(
+        base, duration_sec=3.0, bottom_safe_px=72,
+        profile=profile,
+    )
+    digest_right = _webm_cache_digest(
+        docked, duration_sec=3.0, bottom_safe_px=72,
+        profile=profile,
+    )
+    assert digest_auto != digest_right
+    assert digest_auto == _webm_cache_digest(
+        base, duration_sec=3.0, bottom_safe_px=72,
+        profile=profile, dock="auto",
+    )
+
+
+def test_text_behind_screen_segment_warns_and_falls_back(
+    tmp_path: Path,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    from vf_core.scene_map import SceneMap
+
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    scene_map = SceneMap(
+        source_video=str(video.resolve()),
+        segments=[
+            _dock_segment(
+                has_face=False, is_screen_recording=True
+            )
+        ],
+    )
+    scene_path = job_path.parent / "scene_map.json"
+    write_json_atomic(scene_path, scene_map)
+    job = read_json_model(job_path, JobState).model_copy(
+        update={"scene_map_path": str(scene_path.resolve())}
+    )
+    write_json_atomic(job_path, job)
+    result = apply_motion_project(
+        output_dir=tmp_path / "behind screen out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "behind_safe",
+                "kind": "text_behind",
+                "start_sec": 4.5,
+                "end_sec": 6.0,
+                "text": "SINAL SEGURO",
+            }
+        ],
+        matte_segment_fn=_raising_segment,
+        fallback_on_matte_error=True,
+    )
+    assert any(
+        warning.startswith(
+            "text_behind_segment_not_presenter_face:behind_safe"
+        )
+        for warning in result.warnings
+    )
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    assert len(manifest.assets) == 1
+    assert Path(manifest.assets[0].path).is_file()
+
+
+def test_motion_status_camera_fx_only_completed_eta_zero(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    output = tmp_path / "fx only out"
+    result = apply_motion_project(
+        output_dir=output,
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "fx_zoom",
+                "kind": "camera_fx",
+                "effect": "zoom_in",
+                "start_sec": 0.5,
+                "end_sec": 2.5,
+            },
+            {
+                "asset_id": "fx_punch",
+                "kind": "camera_fx",
+                "effect": "punch_in",
+                "start_sec": 3.0,
+                "end_sec": 5.0,
+            },
+        ],
+    )
+    persisted = json.loads(
+        Path(result.result_json_path).read_text(encoding="utf-8")
+    )
+    assert persisted["items_total"] == 2
+    assert persisted["items_completed"] == 2
+    assert persisted["eta_sec"] == 0.0
+    status = mcp_server.motion_status_impl(str(output))
+    assert status["items_completed"] == 2
+    assert status["items_total"] == 2
+    assert status["running"] is False

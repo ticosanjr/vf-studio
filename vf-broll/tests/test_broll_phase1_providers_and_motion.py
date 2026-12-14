@@ -10,6 +10,7 @@ import httpx
 import pytest
 from PIL import Image
 from pydantic import ValidationError
+from vf_core.contracts import EditedTranscript, EditedWord
 from vf_core.ffmpeg import find_ffmpeg, run_ffmpeg_safe
 from vf_core.kdenlive import KdenliveTransformKeyframe
 
@@ -414,7 +415,22 @@ def test_keyless_fallback_downloads_openverse_and_wikimedia(
         "openverse",
         "wikimedia",
     ]
-    assert warnings == []
+    assert [
+        warning
+        for warning in warnings
+        if not warning.startswith(
+            "broll_image_below_hd_resolution:"
+        )
+    ] == []
+    assert len(
+        [
+            warning
+            for warning in warnings
+            if warning.startswith(
+                "broll_image_below_hd_resolution:"
+            )
+        ]
+    ) == 2
     for candidate in candidates:
         assert Path(candidate.local_path).is_file()
         assert candidate.local_path.endswith(".png")
@@ -501,7 +517,10 @@ def test_local_media_dir_finds_real_files(tmp_path: Path) -> None:
         local_media_dir=media,
         providers=["local"],
     )
-    assert image_warnings == []
+    assert any(
+        warning.startswith("broll_image_below_hd_resolution:")
+        for warning in image_warnings
+    )
     assert len(images) == 1
     assert images[0].provider == "local"
     assert Path(images[0].local_path).name == "foto.png"
@@ -1653,7 +1672,17 @@ def test_search_broll_batch_one_client_and_fullhd(
         use_cache=False,
     )
     assert client_builds["count"] == 1
-    assert warnings == ["missing_broll_query"]
+    assert [
+        warning
+        for warning in warnings
+        if not warning.startswith(
+            "broll_image_below_hd_resolution:"
+        )
+    ] == ["missing_broll_query"]
+    assert any(
+        warning.startswith("broll_image_below_hd_resolution:")
+        for warning in warnings
+    )
     assert len(results) == 3
     assert results[2]["items"] == []
     for entry in results[:2]:
@@ -2967,3 +2996,223 @@ def test_suggest_slots_visual_english_queries_and_anchor() -> None:
         for query in slot.suggested_queries:
             for fragment in ("falava", "usando", "entao"):
                 assert fragment not in query.casefold()
+
+
+def _write_rotated_mp4(path: Path) -> Path:
+    """1280x720 MP4 whose tkhd matrix rotates it 90 degrees.
+
+    ffmpeg 6.1 ignores ``rotate=90`` metadata on encode, so patch
+    the first tkhd display matrix (what real phones carry).
+    """
+    import struct as _struct
+
+    _write_mp4(path)
+    payload = bytearray(path.read_bytes())
+    tkhd_at = payload.find(b"tkhd")
+    assert tkhd_at > 0
+    version = payload[tkhd_at + 4]
+    matrix_at = (tkhd_at - 4) + (56 if version == 1 else 48)
+    payload[matrix_at : matrix_at + 36] = _struct.pack(
+        ">9i",
+        0,
+        0x00010000,
+        0,
+        -0x00010000,
+        0,
+        0,
+        0,
+        0,
+        0x40000000,
+    )
+    path.write_bytes(bytes(payload))
+    return path
+
+
+def test_rotated_video_rejected_landscape_accepted_portrait(
+    tmp_path: Path,
+) -> None:
+    from vf_core.ffmpeg import probe_media
+
+    media = tmp_path / "media"
+    media.mkdir()
+    rotated = _write_rotated_mp4(media / "rodado.mp4")
+    probe = probe_media(rotated)
+    assert probe.rotation in (90, 270)
+    assert (probe.display_width, probe.display_height) == (
+        720,
+        1280,
+    )
+
+    landscape, warnings = search_broll(
+        "local",
+        tmp_path / "out-landscape",
+        kind="video",
+        orientation="landscape",
+        local_media_dir=media,
+        providers=["local"],
+    )
+    assert landscape == []
+    assert any(
+        warning.startswith(
+            "broll_video_rotated_orientation_mismatch"
+        )
+        for warning in warnings
+    )
+
+    portrait, _portrait_warnings = search_broll(
+        "local",
+        tmp_path / "out-portrait",
+        kind="video",
+        orientation="portrait",
+        local_media_dir=media,
+        providers=["local"],
+    )
+    assert len(portrait) == 1
+    assert (portrait[0].width, portrait[0].height) == (720, 1280)
+
+
+def test_search_image_below_hd_resolution_warns(
+    tmp_path: Path,
+) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    _write_png(media / "foto.png", 1280, 853)
+    candidates, warnings = search_broll(
+        "local",
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        local_media_dir=media,
+        providers=["local"],
+    )
+    assert len(candidates) == 1
+    assert any(
+        warning.startswith("broll_image_below_hd_resolution:")
+        and warning.endswith(":1280x853")
+        for warning in warnings
+    )
+
+
+def _word_at(text: str, start: float, end: float) -> EditedWord:
+    return EditedWord(
+        word=text,
+        edited_start_sec=start,
+        edited_end_sec=end,
+        source_start_sec=start,
+        source_end_sec=end,
+    )
+
+
+def test_anchor_fields_stays_inside_window() -> None:
+    from vf_core.contracts import EditedSentence as _Sentence
+
+    from vf_broll.slot_selector import _anchor_fields, _fold
+
+    sentence = _Sentence(
+        id=0,
+        edited_start_sec=0.0,
+        edited_end_sec=20.0,
+        source_start_sec=0.0,
+        source_end_sec=20.0,
+        text="montanha altissima e depois floresta cresceu muito",
+        words=[
+            _word_at("montanha", 1.0, 2.0),
+            _word_at("altissima", 2.0, 3.0),
+            _word_at("e", 10.2, 10.4),
+            _word_at("floresta", 11.0, 12.0),
+            _word_at("cresceu", 12.0, 13.0),
+            _word_at("muito", 13.0, 14.0),
+        ],
+    )
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=20.0,
+        sentences=[sentence],
+    )
+    anchor_word, anchor_sec, covered = _anchor_fields(
+        transcript, sentence, 10.0, 14.0
+    )
+    assert anchor_word == "floresta"
+    assert 10.0 <= anchor_sec <= 14.0
+    assert _fold(anchor_word) in _fold(covered)
+    assert "montanha" not in covered
+
+
+def test_paired_slots_shift_around_screen_recording() -> None:
+    from vf_core.contracts import EditedSentence as _Sentence
+    from vf_core.scene_map import SceneMap, SceneSegment
+
+    from vf_broll.slot_selector import _paired_slots
+
+    visuals = [
+        "carro",
+        "cachorro",
+        "floresta",
+        "praia",
+        "montanha",
+        "cidade",
+        "bicicleta",
+        "barco",
+        "comida",
+    ]
+    sentences = []
+    for index, visual in enumerate(visuals):
+        start = index * 5.0
+        words = [
+            _word_at("fala", start + 0.5, start + 1.5),
+            _word_at(visual, start + 2.0, start + 3.0),
+            _word_at("importante", start + 3.5, start + 4.5),
+        ]
+        sentences.append(
+            _Sentence(
+                id=index,
+                edited_start_sec=start,
+                edited_end_sec=start + 5.0,
+                source_start_sec=start,
+                source_end_sec=start + 5.0,
+                text=" ".join(word.word for word in words),
+                words=words,
+            )
+        )
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=45.0,
+        sentences=sentences,
+    )
+    scene_map = SceneMap(
+        source_video="/tmp/source.mp4",
+        segments=[
+            SceneSegment(
+                start_sec=0.0,
+                end_sec=15.0,
+                is_screen_recording=True,
+            )
+        ],
+    )
+    slots = _paired_slots(
+        transcript,
+        duration=45.0,
+        density_sec=45.0,
+        min_gap_sec=0.0,
+        slot_duration_sec=4.0,
+        skip_initial_sec=0.0,
+        variable_pacing=False,
+        scene_map=scene_map,
+        avoid_screen_recording=True,
+    )
+    assert len(slots) == 2
+    assert {slot.recommended_kind for slot in slots} == {
+        "video",
+        "image",
+    }
+    for slot in slots:
+        assert slot.start_sec >= 15.0
+        assert slot.end_sec <= 45.0

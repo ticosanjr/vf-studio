@@ -644,3 +644,68 @@ def test_normalize_loudness_2pass_with_pre_filter(
     assert abs(output_lufs - (-16.0)) <= 0.5
     assert output_tp <= -1.5
     assert abs(result["output_lufs"] - output_lufs) <= 0.05
+
+
+def test_probe_media_rotation_display_dimensions(
+    tmp_path: Path,
+) -> None:
+    import struct as _struct
+
+    from vf_core.ffmpeg import find_ffmpeg as _find_ffmpeg
+    from vf_core.ffmpeg import probe_media as _probe_media
+    from vf_core.ffmpeg import run_ffmpeg_safe as _run
+
+    source = tmp_path / "rotated.mp4"
+    _run(
+        [
+            _find_ffmpeg(),
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=640x360:d=1:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:d=1",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(source),
+        ],
+        timeout=120.0,
+        stage="rotation_probe_fixture",
+    )
+    # ffmpeg 6.1 ignores rotate=90 metadata on encode; patch the
+    # first tkhd display matrix to a 90-degree rotation instead
+    # (what real phones/Pixabay files carry).
+    payload = bytearray(source.read_bytes())
+    tkhd_at = payload.find(b"tkhd")
+    assert tkhd_at > 0
+    version = payload[tkhd_at + 4]
+    matrix_at = (tkhd_at - 4) + (56 if version == 1 else 48)
+    payload[matrix_at : matrix_at + 36] = _struct.pack(
+        ">9i",
+        0,
+        0x00010000,
+        0,
+        -0x00010000,
+        0,
+        0,
+        0,
+        0,
+        0x40000000,
+    )
+    source.write_bytes(bytes(payload))
+
+    probe = _probe_media(source)
+
+    assert probe.rotation in (90, 270)
+    assert probe.display_width == probe.height
+    assert probe.display_height == probe.width

@@ -1,4 +1,4 @@
-# vf-broll v1.16.0 — B-roll free Kdenlive-first
+# vf-broll v1.17.0 — B-roll free Kdenlive-first
 
 Você opera o `vf-broll` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -50,8 +50,7 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
 - Imagem: quadrado/padrão deve cobrir o canvas; use `zoom_factor` 1.06–1.18.
 - Vídeo B-roll: `source_in_sec` é clampado; vídeo inteiro < 0,2 s falha com
   `broll_video_too_short`.
-- `broll_cleanup_unused` remove downloads do `broll_pool/` não
-  referenciados pelo manifesto (exige `broll_apply` prévio).
+- `broll_cleanup_unused` remove downloads do `broll_pool/` não referenciados (exige `broll_apply` prévio; retorna `freed_bytes`/`kept_referenced_count`, preserva referências de qualquer `.kdenlive` incl. `short_*`; vídeo 90°/270° rejeitado em `landscape` e imagem <1600px avisada).
 - Preserve `opencode.json` local; nunca altere o config global nem grave
   chaves de API em texto.
 - Em erro, use `error_code`/`fix_hint`; não apague artefatos.
