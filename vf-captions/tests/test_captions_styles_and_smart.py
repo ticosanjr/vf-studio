@@ -864,7 +864,7 @@ def test_pipeline_default_final_and_stage_paths(
         project_name="custom_name",
     )
     assert Path(explicit.kdenlive_path).name == (
-        "custom_name_final.kdenlive"
+        "custom_name.kdenlive"
     )
     assert Path(explicit.kdenlive_path).is_file()
 

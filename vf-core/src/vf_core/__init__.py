@@ -1,6 +1,6 @@
 """vf-core: shared media, transcript and review primitives."""
 
-__version__ = "1.17.0"
+__version__ = "1.17.1"
 
 from .approved_media import (
     ApprovedKind,
@@ -100,8 +100,10 @@ from .workspace import (
     SearchCache,
     build_project_dashboard_html,
     build_youtube_upload_md,
+    catalog_search_dirs,
     clean_project_cache,
     collect_referenced_media_paths,
+    copy_kdenlive_with_sidecar,
     ensure_project_layout,
     find_project_file,
     record_stage_metric,
@@ -168,6 +170,8 @@ __all__ = [
     "CaptionSize",
     "CaptionPosition",
     "build_project_dashboard_html",
+    "catalog_search_dirs",
+    "copy_kdenlive_with_sidecar",
     "SearchCache",
     "collect_referenced_media_paths",
     "BrandTheme",

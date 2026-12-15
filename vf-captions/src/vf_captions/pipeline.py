@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import tempfile
 import time
 from collections.abc import Mapping, Sequence
@@ -38,6 +37,7 @@ from vf_core.themes import load_brand_theme
 from vf_core.timeline_occupancy import load_timeline_occupancy
 from vf_core.transcript import resolve_transcript
 from vf_core.workspace import (
+    copy_kdenlive_with_sidecar,
     ensure_project_layout,
     record_stage_metric,
     resolve_or_copy_job_state,
@@ -1055,7 +1055,7 @@ def generate_captions_project(
         raise ValueError("ass_sidecar_missing")
     if stage_path is not None:
         stage_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(kdenlive_path, stage_path)
+        copy_kdenlive_with_sidecar(kdenlive_path, stage_path)
     try:
         record_stage_metric(
             output,

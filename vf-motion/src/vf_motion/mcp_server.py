@@ -33,6 +33,7 @@ from vf_core.transcript import locate_phrase, resolve_transcript
 from . import __version__
 from .camera_fx import suggest_camera_fx
 from .models import (
+    MotionDockKind,
     MotionGraphicSpec,
     MotionPlacement,
     MotionTemplateKind,
@@ -341,6 +342,7 @@ def motion_render_graphic_impl(
     name: str = "graphic_01",
     theme: str = "default",
     theme_path: str = "",
+    dock: MotionDockKind = "auto",
 ) -> dict[str, Any]:
     """Render one transparent WebM graphic asset."""
     if template not in _TEMPLATE_KINDS:
@@ -352,6 +354,7 @@ def motion_render_graphic_impl(
         width=width,
         height=height,
         fps=fps,
+        dock=dock,
     )
     safe_name = (
         re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-_") or "graphic_01"
@@ -367,6 +370,7 @@ def motion_render_graphic_impl(
         duration_sec=spec.duration_sec,
         theme=theme,
         theme_path=theme_path,
+        dock=spec.dock,
     )
     probe = render_html_alpha_webm(
         html_content,
@@ -401,6 +405,7 @@ def motion_render_graphic(
     name: str = "graphic_01",
     theme: str = "default",
     theme_path: str = "",
+    dock: MotionDockKind = "auto",
 ) -> dict[str, Any]:
     """Render one transparent WebM graphic asset."""
     return motion_render_graphic_impl(
@@ -414,6 +419,7 @@ def motion_render_graphic(
         name=name,
         theme=theme,
         theme_path=theme_path,
+        dock=dock,
     )
 
 

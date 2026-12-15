@@ -1823,8 +1823,18 @@ def search_broll(
                     break
                 if restored_candidate.candidate_id in excluded_ids:
                     continue
+                _claim_key = (
+                    f"{restored_candidate.candidate_id}|"
+                    f"{restored_candidate.download_url or restored_candidate.local_path}"
+                )
+                if not _claim_used(
+                    _used_ids, _used_lock, _claim_key
+                ):
+                    continue
                 restored.append(restored_candidate)
             if cache_valid and restored:
+                if persist_catalog:
+                    _persist_catalog(output, restored[:limit])
                 return restored[:limit], []
 
     def collect(
@@ -2241,7 +2251,11 @@ def _candidates_html(
         + "".join(sections)
         + "</body></html>"
     )
-    target = output / "broll_candidates.html"
+    target = (
+        output / "_dados" / "revisao" / "broll_candidates.html"
+        if (output / "_dados").is_dir()
+        else output / "broll_candidates.html"
+    )
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
     try:

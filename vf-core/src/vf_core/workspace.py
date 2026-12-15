@@ -112,6 +112,48 @@ def uses_dados_layout(
     return (resolve_project_root(root) / "_dados").is_dir()
 
 
+def copy_kdenlive_with_sidecar(src: Path, dst: Path) -> None:
+    """Copy a ``.kdenlive`` project together with its ``.ass`` sidecar."""
+    source = Path(src).expanduser()
+    dest = Path(dst).expanduser()
+    if source.resolve() == dest.resolve():
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, dest)
+    sidecar = source.with_name(f"{source.name}.ass")
+    if sidecar.is_file():
+        dest_sidecar = dest.with_name(f"{dest.name}.ass")
+        if sidecar.resolve() != dest_sidecar.resolve():
+            shutil.copyfile(sidecar, dest_sidecar)
+
+
+def catalog_search_dirs(bases: Sequence[Path]) -> list[Path]:
+    """Search dirs for catalogs, pre- and post-``organize-output``.
+
+    For each base: the base itself, its project root, then the
+    ``_dados/`` subdirs where tidy archives catalogs — deduped,
+    order preserved.
+    """
+    result: list[Path] = []
+    seen: set[str] = set()
+    for base in bases:
+        base_path = Path(base).expanduser()
+        root = resolve_project_root(base_path)
+        for candidate in (
+            base_path,
+            root,
+            root / "_dados" / "state",
+            root / "_dados" / "revisao",
+            root / "_dados" / "intermediarios",
+        ):
+            key = str(candidate.resolve())
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(candidate)
+    return result
+
+
 _JOB_PATH_FIELDS = (
     "source_video",
     "base_video",
@@ -199,7 +241,7 @@ def resolve_target_kdenlive_path(
     *,
     project_name: str = "",
     stage: str = "",
-) -> tuple[Path, Path]:
+) -> tuple[Path, Path | None]:
     """Return ``(final_path, stage_path)`` for a cumulative compile.
 
     Preserves an existing ``job.kdenlive_path`` basename (e.g.
@@ -211,8 +253,8 @@ def resolve_target_kdenlive_path(
     """
     output = Path(output_dir).expanduser().resolve()
     if project_name:
-        stem = _strip_final_suffix_local(project_name)
-        final_path = output / f"{stem}_final.kdenlive"
+        clean_name = str(project_name).removesuffix(".kdenlive")
+        return output / f"{clean_name}.kdenlive", None
     elif job.kdenlive_path:
         final_path = output / Path(job.kdenlive_path).name
         stem = _strip_final_suffix_local(final_path.name.removesuffix(".kdenlive"))
@@ -371,10 +413,12 @@ class SearchCache:
 
 
 def _relative_link(output_dir: Path, path: Path) -> str:
+    base = Path(output_dir).expanduser().resolve()
+    target = Path(path).expanduser().resolve()
     try:
-        return path.relative_to(output_dir).as_posix()
+        return target.relative_to(base).as_posix()
     except ValueError:
-        return path.name
+        return os.path.relpath(target, base).replace(os.sep, "/")
 
 
 def _chapter_title(text: str) -> str:
@@ -499,7 +543,23 @@ def build_youtube_upload_md(
     lines.append(f"- Duração editada: {duration:.1f} s" if duration else "- Duração editada: —")
     lines.append(f"- Projeto: `{output.name}`")
     lines.append("- Formato: Kdenlive (.kdenlive) — render via melt quando solicitado")
-    target = output / "YOUTUBE_UPLOAD.md"
+    job_payload: dict[str, Any] = {}
+    if job_state_path is not None:
+        try:
+            _raw = json.loads(
+                Path(job_state_path).read_text(encoding="utf-8-sig")
+            )
+            if isinstance(_raw, dict):
+                job_payload = _raw
+        except (OSError, ValueError):
+            job_payload = {}
+    if uses_dados_layout(output, job_payload):
+        target = (
+            ensure_project_layout(output).relatorios_dir
+            / "YOUTUBE_UPLOAD.md"
+        )
+    else:
+        target = output / "YOUTUBE_UPLOAD.md"
     write_text_atomic(target, "\n".join(lines) + "\n")
     return target
 
@@ -521,6 +581,13 @@ def build_project_dashboard_html(
                 job_info = payload
         except (OSError, ValueError, json.JSONDecodeError):
             job_info = {}
+    if uses_dados_layout(output, job_info):
+        target = (
+            ensure_project_layout(output).relatorios_dir
+            / "dashboard.html"
+        )
+    else:
+        target = output / "dashboard.html"
 
     def links_for(patterns: list[str]) -> list[Path]:
         found: list[Path] = []
@@ -571,7 +638,7 @@ def build_project_dashboard_html(
         items = []
         for path in paths:
             href = html.escape(
-                _relative_link(output, path), quote=True
+                _relative_link(target.parent, path), quote=True
             )
             items.append(
                 f'<li><a href="{href}">'
@@ -585,32 +652,48 @@ def build_project_dashboard_html(
         items = []
         for directory in shorts_dirs:
             clips = sorted(directory.glob("*.kdenlive"))
-            sheets = sorted(directory.glob("qa_contact_sheet.png"))
-            sheets += sorted(
+            sheets = sorted(
                 directory.glob("_dados/relatorios/qa_contact_sheet.png")
             )
+            sheets += sorted(directory.glob("qa_contact_sheet.png"))
             label = html.escape(directory.name)
             if clips:
                 href = html.escape(
-                    _relative_link(output, clips[0]), quote=True
+                    _relative_link(target.parent, clips[0]), quote=True
                 )
                 label = f'<a href="{href}">{label}</a>'
-            suffix = ""
-            upload_md = directory / "SHORTS_UPLOAD.md"
+            suffix_parts: list[str] = []
+            upload_md = next(
+                (
+                    candidate
+                    for candidate in (
+                        directory
+                        / "_dados"
+                        / "relatorios"
+                        / "SHORTS_UPLOAD.md",
+                        directory / "SHORTS_UPLOAD.md",
+                    )
+                    if candidate.is_file()
+                ),
+                directory / "SHORTS_UPLOAD.md",
+            )
             if upload_md.is_file():
                 upload_href = html.escape(
-                    _relative_link(output, upload_md), quote=True
+                    _relative_link(target.parent, upload_md), quote=True
                 )
-                suffix = (
-                    f' — <a href="{upload_href}">SHORTS_UPLOAD.md</a>'
+                suffix_parts.append(
+                    f'<a href="{upload_href}">SHORTS_UPLOAD.md</a>'
                 )
             if sheets:
                 sheet_href = html.escape(
-                    _relative_link(output, sheets[0]), quote=True
+                    _relative_link(target.parent, sheets[0]), quote=True
                 )
-                suffix = (
-                    f' — <a href="{sheet_href}">qa_contact_sheet.png</a>'
+                suffix_parts.append(
+                    f'<a href="{sheet_href}">qa_contact_sheet.png</a>'
                 )
+            suffix = (
+                " — " + " — ".join(suffix_parts) if suffix_parts else ""
+            )
             items.append(f"<li>{label}{suffix}</li>")
         return "\n".join(items)
 
@@ -629,7 +712,18 @@ def build_project_dashboard_html(
                 ]
             ),
         ),
-        ("YOUTUBE_UPLOAD.md", output / "YOUTUBE_UPLOAD.md"),
+        (
+            "YOUTUBE_UPLOAD.md",
+            _first_existing(
+                [
+                    output
+                    / "_dados"
+                    / "relatorios"
+                    / "YOUTUBE_UPLOAD.md",
+                    output / "YOUTUBE_UPLOAD.md",
+                ]
+            ),
+        ),
         (
             "final_validation_report.json",
             _first_existing(
@@ -650,7 +744,7 @@ def build_project_dashboard_html(
     optional_items = []
     for label, path in optional_files:
         if path.is_file():
-            href = html.escape(_relative_link(output, path), quote=True)
+            href = html.escape(_relative_link(target.parent, path), quote=True)
             optional_items.append(
                 f'<li><a href="{href}">{html.escape(label)}</a></li>'
             )
@@ -691,7 +785,7 @@ section {{ margin-bottom: 1.5rem; }}
 </ul></section>
 </body></html>
 """
-    return _write_text_atomic(output / "dashboard.html", document)
+    return _write_text_atomic(target, document)
 
 
 
@@ -1194,6 +1288,8 @@ def find_project_file(
 
 def _tidy_target_dir(layout: ProjectLayout, path: Path) -> Path:
     suffix = path.suffix.lower()
+    if path.name.endswith("_catalog.json"):
+        return layout.state_dir
     if suffix in {".ass", ".srt"} or path.name == "caption_plan.json":
         return layout.legendas_dir
     if suffix in {".html", ".htm", ".png", ".jpg", ".jpeg", ".webp"}:

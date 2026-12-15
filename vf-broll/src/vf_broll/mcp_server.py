@@ -628,10 +628,19 @@ def broll_search_batch_impl(
             for entry in results_by_query
         ],
         "query_count": len(results_by_query),
-        "candidates_html_path": (
-            str(Path(output_dir) / "broll_candidates.html")
-            if (Path(output_dir) / "broll_candidates.html").is_file()
-            else None
+        "candidates_html_path": next(
+            (
+                str(candidate)
+                for candidate in (
+                    Path(output_dir)
+                    / "_dados"
+                    / "revisao"
+                    / "broll_candidates.html",
+                    Path(output_dir) / "broll_candidates.html",
+                )
+                if candidate.is_file()
+            ),
+            None,
         ),
         "warnings": warnings,
         "warnings_log_path": (

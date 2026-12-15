@@ -504,6 +504,17 @@ def test_generate_dados_sidecar_survives_tidy_and_renders(
     assert report["ok"] is True
     assert report["subtitle_file"] == sidecar.name
 
+    # The stage snapshot (stages/ here, since the layout is
+    # ensured after the target resolution) carries its own
+    # valid .kdenlive.ass sidecar too.
+    stage_files = sorted(work.rglob("*_captions.kdenlive"))
+    assert len(stage_files) == 1
+    stage_sidecar = stage_files[0].with_name(
+        f"{stage_files[0].name}.ass"
+    )
+    assert stage_sidecar.is_file()
+    assert stage_sidecar.read_bytes() == sidecar.read_bytes()
+
     tidy_project_output(work)
 
     assert sidecar.is_file()

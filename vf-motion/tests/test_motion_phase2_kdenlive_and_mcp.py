@@ -610,7 +610,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.15.0"
+    assert health_payload["version"] == "1.15.1"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -696,7 +696,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.15.0" in wrapper
+        assert "v1.15.1" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -2713,3 +2713,203 @@ def test_motion_status_camera_fx_only_completed_eta_zero(
     assert status["items_completed"] == 2
     assert status["items_total"] == 2
     assert status["running"] is False
+
+
+def test_caption_windows_reads_dados_legendas(
+    tmp_path: Path,
+) -> None:
+    from vf_motion.pipeline import _caption_windows
+
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    job = read_json_model(job_path, JobState)
+    work = job_path.parent
+    legendas = work / "_dados" / "legendas"
+    legendas.mkdir(parents=True)
+    payload = {
+        "chunks": [{"start_sec": 1.0, "end_sec": 2.5}]
+    }
+    (legendas / "captions_plan.json").write_text(
+        json.dumps(payload), encoding="utf-8"
+    )
+    assert _caption_windows(job, job_path, tmp_path / "out") == [
+        (1.0, 2.5)
+    ]
+
+    (legendas / "captions_plan.json").unlink()
+    (legendas / "caption_plan.json").write_text(
+        json.dumps(payload), encoding="utf-8"
+    )
+    assert _caption_windows(job, job_path, tmp_path / "out") == [
+        (1.0, 2.5)
+    ]
+
+
+def test_effective_screen_zone_follows_resolved_dock() -> None:
+    from vf_motion.models import MotionPlacement as _MP
+    from vf_motion.pipeline import _effective_screen_zone
+
+    graphic = _MP(
+        kind="graphic",
+        asset_id="g01",
+        template="comparison_table",
+        start_sec=0.0,
+        end_sec=3.0,
+        params={
+            "title": "t",
+            "left_header": "a",
+            "right_header": "b",
+            "rows": [{"criterion": "x", "left": "1", "right": "2"}],
+        },
+    )
+    assert _effective_screen_zone(graphic, "bottom") == "bottom"
+    assert _effective_screen_zone(graphic, "right") == "right"
+    assert _effective_screen_zone(graphic, "left") == "left"
+    assert _effective_screen_zone(graphic, "top_right") == "top"
+    assert _effective_screen_zone(graphic, "top") == "top"
+    explicit = graphic.model_copy(
+        update={"screen_zone": "top"}
+    )
+    assert _effective_screen_zone(explicit, "bottom") == "top"
+
+
+def test_apply_bottom_dock_records_screen_zone_and_avoids_caption(
+    tmp_path: Path,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    job = read_json_model(job_path, JobState).model_copy(
+        update={"layout_version": 2}
+    )
+    write_json_atomic(job_path, job)
+    legendas = job_path.parent / "_dados" / "legendas"
+    legendas.mkdir(parents=True, exist_ok=True)
+    (legendas / "captions_plan.json").write_text(
+        json.dumps(
+            {"chunks": [{"start_sec": 1.0, "end_sec": 3.0}]}
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "dock out"
+    out_legendas = output / "_dados" / "legendas"
+    out_legendas.mkdir(parents=True, exist_ok=True)
+    (out_legendas / "captions_plan.json").write_text(
+        json.dumps(
+            {"chunks": [{"start_sec": 1.0, "end_sec": 3.0}]}
+        ),
+        encoding="utf-8",
+    )
+    result = apply_motion_project(
+        output_dir=output,
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "table_main",
+                "kind": "graphic",
+                "start_sec": 0.5,
+                "end_sec": 4.5,
+                "template": "comparison_table",
+                "params": {
+                    "title": "Antes x depois",
+                    "left_header": "Antes",
+                    "right_header": "Depois",
+                    "rows": [
+                        {
+                            "criterion": "Tempo",
+                            "left": "2h",
+                            "right": "20min",
+                        }
+                    ],
+                },
+                "enforce_reading_time": False,
+            }
+        ],
+    )
+    assert result.caption_collisions_avoided >= 1
+    manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    asset = next(
+        item
+        for item in manifest.assets
+        if item.asset_id == "table_main"
+    )
+    assert asset.screen_zone == "bottom"
+    assert asset.meta.get("dock") == "bottom"
+    assert asset.meta.get("caption_collision_avoided") is True
+
+
+def test_motion_render_graphic_impl_dock_right_face_free(
+    tmp_path: Path,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    result = mcp_server.motion_render_graphic_impl(
+        output_dir=str(tmp_path / "graphic out"),
+        template="quote_card",
+        params={
+            "quote": "Menos, mas melhor.",
+            "author": "Dieter Rams",
+        },
+        duration_sec=1.0,
+        width=1920,
+        height=1080,
+        fps=10,
+        name="quote_dock",
+        dock="right",
+    )
+    assert result["ok"] is True
+    webm = Path(result["path"])
+    raw = tmp_path / "frame.png"
+    subprocess.run(
+        [
+            find_ffmpeg(),
+            "-y",
+            "-c:v",
+            "libvpx-vp9",
+            "-i",
+            str(webm),
+            "-ss",
+            "0.5",
+            "-frames:v",
+            "1",
+            str(raw),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    with Image.open(raw) as image:
+        frame = np.asarray(image.convert("RGBA"))
+    alpha = frame[:, :, 3]
+    assert int(alpha.max()) > 0
+    assert int(alpha[180:680, 720:1140].max()) == 0
+
+
+def test_load_broll_catalogs_finds_state_after_tidy(
+    tmp_path: Path,
+) -> None:
+    from vf_motion.pipeline import _load_broll_catalogs
+
+    out = tmp_path / "proj"
+    state = out / "_dados" / "state"
+    state.mkdir(parents=True)
+    media = tmp_path / "media.mp4"
+    media.write_bytes(b"x")
+    (state / "broll_catalog.json").write_text(
+        json.dumps(
+            {
+                "cand-1": {
+                    "local_path": str(media.resolve()),
+                    "creator": "Ada",
+                    "license": "CC0",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    by_path, loaded = _load_broll_catalogs([out])
+    assert loaded is True
+    assert str(media.resolve()) in by_path

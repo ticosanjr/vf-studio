@@ -31,6 +31,7 @@ from vf_core.melt import find_melt
 from vf_core.nvenc import probe_nvenc
 from vf_core.timeline_occupancy import load_timeline_occupancy
 from vf_core.transcript import resolve_transcript
+from vf_core.workspace import resolve_project_root
 
 from . import __version__
 from .cues import suggest_audio_cues
@@ -305,19 +306,31 @@ def _find_captions_plan(
 ) -> Path | None:
     if job is None or job_path is None:
         return None
-    candidates = [
-        job_path.parent / "assets" / "captions" / "captions_plan.json",
+    project_root = resolve_project_root(job_path)
+    search_dirs = [
+        project_root / "_dados" / "legendas",
+        job_path.parent / "_dados" / "legendas",
+        job_path.parent / "assets" / "captions",
+        job_path.parent,
+        project_root,
     ]
     captions_raw = job.manifests.get("captions")
     if captions_raw:
         manifest_path = _resolve_from(job_path.parent, captions_raw)
-        candidates.append(
-            manifest_path.parent.parent
-            / "assets"
-            / "captions"
-            / "captions_plan.json"
+        search_dirs.append(
+            manifest_path.parent.parent / "assets" / "captions"
         )
-        candidates.append(manifest_path.parent / "captions_plan.json")
+        search_dirs.append(manifest_path.parent)
+    candidates: list[Path] = []
+    _seen: set[str] = set()
+    for _dir in search_dirs:
+        for _name in ("captions_plan.json", "caption_plan.json"):
+            _candidate = _dir / _name
+            _key = str(_candidate)
+            if _key in _seen:
+                continue
+            _seen.add(_key)
+            candidates.append(_candidate)
     for candidate in candidates:
         if candidate.is_file():
             return candidate

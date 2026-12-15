@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.17.0"
+    assert vf_core.__version__ == "1.17.1"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -1695,8 +1695,15 @@ def test_dashboard_links_dados_credits_and_qa(tmp_path: Path) -> None:
     dashboard = vf_core.build_project_dashboard_html(out)
     text = dashboard.read_text(encoding="utf-8")
 
-    assert "_dados/relatorios/qa_contact_sheet.png" in text
+    # v1.17.1: the dashboard lives in _dados/relatorios/ and its
+    # hrefs resolve relative to that directory.
+    assert dashboard == reports / "dashboard.html"
+    assert 'href="qa_contact_sheet.png"' in text
+    assert 'href="../../video_final.kdenlive"' in text
     assert "CREDITS.md" in text
+    assert (
+        dashboard.parent / "../../video_final.kdenlive"
+    ).resolve().is_file()
 
 
 def test_clone_autoselect_absolute_and_inherits_meta(
@@ -1836,3 +1843,159 @@ def test_cli_broken_pipe_returns_zero(
 
     monkeypatch.setattr(_sys, "stdout", _BrokenStdout())
     assert cli_main(["health"]) == 0
+
+
+def test_copy_kdenlive_with_sidecar(tmp_path: Path) -> None:
+    from vf_core.workspace import copy_kdenlive_with_sidecar
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    src = src_dir / "proj_final.kdenlive"
+    src.write_text("<mlt/>", encoding="utf-8")
+    (src_dir / "proj_final.kdenlive.ass").write_text(
+        "[Script Info]\n", encoding="utf-8"
+    )
+    dst = tmp_path / "dst" / "snap.kdenlive"
+    copy_kdenlive_with_sidecar(src, dst)
+    assert dst.read_text(encoding="utf-8") == "<mlt/>"
+    assert (
+        dst.with_name("snap.kdenlive.ass").read_text(
+            encoding="utf-8"
+        )
+        == "[Script Info]\n"
+    )
+
+    # Without sidecar: copies only the project, no error.
+    dst2 = tmp_path / "dst2" / "plain.kdenlive"
+    copy_kdenlive_with_sidecar(src, dst2)
+    assert dst2.is_file()
+
+    # Same file: early return leaves content untouched.
+    before = src.read_bytes()
+    copy_kdenlive_with_sidecar(src, src)
+    assert src.read_bytes() == before
+
+
+def test_catalog_search_dirs_after_tidy(tmp_path: Path) -> None:
+    from vf_core.workspace import (
+        catalog_search_dirs,
+        ensure_project_layout,
+        tidy_project_output,
+    )
+
+    out = tmp_path / "proj"
+    out.mkdir()
+    (out / "video_final.kdenlive").write_text(
+        "<mlt/>", encoding="utf-8"
+    )
+    (out / "broll_catalog.json").write_text("{}", encoding="utf-8")
+    tidy_project_output(out)
+
+    state_catalog = (
+        out / "_dados" / "state" / "broll_catalog.json"
+    )
+    assert state_catalog.is_file()
+    dirs = catalog_search_dirs([out, out])
+    assert any(
+        (directory / "broll_catalog.json").is_file()
+        for directory in dirs
+    )
+    assert ensure_project_layout(out).state_dir in dirs or any(
+        str(directory.resolve())
+        == str((out / "_dados" / "state").resolve())
+        for directory in dirs
+    )
+    resolved = [str(directory.resolve()) for directory in dirs]
+    assert len(resolved) == len(set(resolved))
+
+
+def test_resolve_target_explicit_project_name_preserved(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import JobState as _JobState
+    from vf_core.workspace import resolve_target_kdenlive_path
+
+    job = _JobState(
+        job_id="job-x",
+        project_dir=str(tmp_path),
+        source_video=str(tmp_path / "source.mp4"),
+    )
+    out = tmp_path / "out"
+    final_path, stage_path = resolve_target_kdenlive_path(
+        out, job, project_name="meu_proj"
+    )
+    assert final_path == (out.resolve() / "meu_proj.kdenlive")
+    assert stage_path is None
+
+    final2, _stage2 = resolve_target_kdenlive_path(
+        out, job, project_name="custom_final"
+    )
+    assert final2.name == "custom_final.kdenlive"
+
+    final3, _stage3 = resolve_target_kdenlive_path(
+        out, job, project_name="foo.kdenlive"
+    )
+    assert final3.name == "foo.kdenlive"
+
+
+def test_dashboard_and_youtube_upload_in_dados_relatorios(
+    tmp_path: Path,
+) -> None:
+    import re as _re
+
+    from vf_core.workspace import (
+        build_project_dashboard_html,
+        build_youtube_upload_md,
+        ensure_project_layout,
+    )
+
+    out = tmp_path / "proj"
+    layout = ensure_project_layout(out)
+    job_path = layout.state_dir / "job_state.json"
+    job_path.write_text(
+        json.dumps(
+            {
+                "layout_version": 2,
+                "source_video": "/tmp/source.mp4",
+                "completed_stages": ["cut"],
+                "manifests": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    upload = build_youtube_upload_md(out, job_state_path=job_path)
+    assert upload == (
+        out / "_dados" / "relatorios" / "YOUTUBE_UPLOAD.md"
+    )
+    assert upload.is_file()
+
+    (out / "video_final.kdenlive").write_text(
+        "<mlt/>", encoding="utf-8"
+    )
+    short_rel = out / "short_01" / "_dados" / "relatorios"
+    short_rel.mkdir(parents=True)
+    (short_rel / "qa_contact_sheet.png").write_bytes(b"png")
+    (short_rel / "SHORTS_UPLOAD.md").write_text(
+        "# short\n", encoding="utf-8"
+    )
+    dashboard = build_project_dashboard_html(
+        out, job_state_path=job_path
+    )
+    assert dashboard == (
+        out / "_dados" / "relatorios" / "dashboard.html"
+    )
+    text = dashboard.read_text(encoding="utf-8")
+    assert "SHORTS_UPLOAD.md" in text
+    assert "qa_contact_sheet.png" in text
+    hrefs = _re.findall(r'href="([^"]+)"', text)
+    assert hrefs
+    for href in hrefs:
+        assert (dashboard.parent / href).resolve().is_file(), href
+
+    # Legacy layout (no _dados): root-level outputs are preserved.
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    legacy_upload = build_youtube_upload_md(legacy)
+    assert legacy_upload == legacy / "YOUTUBE_UPLOAD.md"
+    legacy_dashboard = build_project_dashboard_html(legacy)
+    assert legacy_dashboard == legacy / "dashboard.html"

@@ -8,7 +8,7 @@ Objetivo: exercitar **todos os 6 MCPs instalados** (`vf-cut`,
 único vídeo, gerando **1 `.kdenlive` longo final unificado**
 (`<stem>_final.kdenlive`, com decupagem + >= 1 vídeo e 1 imagem de
 B-roll a cada 45 s + áudio nivelado/ducked/SFX + motion + legendas smart
-alinhadas; etapas intermediárias em `stages/`) **e 3 projetos
+alinhadas; etapas intermediárias em `_dados/intermediarios/stages/`) **e 3 projetos
 `.kdenlive` de 3 Shorts diferentes** (`short_01`, `short_02`,
 `short_03`), sem nenhum `.mp4` automático.
 Ao adicionar um MCP futuro ao `mcp_registry.json`, some a etapa dele aqui.
@@ -60,7 +60,7 @@ plano final, alinhando todos os clipes mantidos e populando o
 `add_discard_clip_ids=[...]`) / `verify_audio=True` — merge sem
 `add_*` falha fechado) → `cut_export(targets=["kdenlive"],
 output_dir="teste_completo_out")` (grava o cumulativo em
-`stages/<stem>_cut.kdenlive` e `<stem>_final.kdenlive`).
+`_dados/intermediarios/stages/<stem>_cut.kdenlive` e `<stem>_final.kdenlive`).
 Passe `channel_profile` uma única vez no `cut_analyze`/`cut_export`
 (gravado no `JobState` e herdado por todos os MCPs seguintes) e use
 `cut_locate_phrase` para achar `clip_id`/`word_index` exatos em trims
@@ -78,7 +78,7 @@ uv run --project <raiz>/vf-core vf-core scene-map <job_state_path>
 Ele grava `scene_map.json` no barramento (rostos/tela por segmento),
 alimentando `vf-broll`, `vf-motion` e `vf-shorts` sem re-varrer o vídeo.
 
-## Etapa 2 — `vf-broll` (B-roll denso + Ken Burns + `review.html`)
+## Etapa 2 — `vf-broll` (B-roll denso + Ken Burns + `_dados/revisao/review.html`)
 
 
 `broll_health` → `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.15)`
@@ -114,18 +114,18 @@ em `broll_pool/` (nada de mídia solta na raiz da saída).
 
 **Não** rode `broll_cleanup_unused` ainda: a limpeza dos downloads
 não referenciados só acontece no fim (Etapa 7, após os Shorts), para
-não apagar originais que o `review.html` pode querer trocar.
+não apagar originais que o `_dados/revisao/review.html` pode querer trocar.
 
 Confira o `_dados/revisao/broll_candidates.html` do lote (top-3 por query com
 preview, resolução e licença) para curadoria visual rápida, e o
-`review.html` (com a `anchor_word` destacada, as
+`_dados/revisao/review.html` (com a `anchor_word` destacada, as
 palavras cobertas e o seletor de mídia alternativa por card; clipes
 `slide_in_*` sem fade duplo), a
 contagem vídeo+imagem por janela de 45 s
 (meta `1+1 / 45 s`), avisos `broll_image_upscaled` quando houver, e
 `0` `.mp4` gerados. Se o usuário rearranjar a revisão interativa
 (Drag & Drop), reaplique com `broll_apply_review` (1 passo:
-recompila, valida, atualiza `CREDITS.md` e o dashboard) ou passando
+recompila, valida, atualiza `_dados/relatorios/CREDITS.md` e o dashboard) ou passando
 `overrides_path` = `review_overrides.json` exportado no apply.
 
 ## Etapa 3 — `vf-motion` (compilação final unificada do vídeo longo)
@@ -142,7 +142,7 @@ B-roll/WebMs e com snap às bordas reais da `V1`) →
 `motion_apply` direto, de preferência `background=True` +
 polling `motion_status(output_dir)` a cada 10–15 s (~12–15 s/gráfico,
 ~3–5 min no lote completo com browser persistente; progresso/ETA incremental em
-`motion_apply_result.json`) (**pelo menos 5 animações HTML distintas**
+`_dados/state/motion_apply_result.json`) (**pelo menos 5 animações HTML distintas**
 distribuídas ao longo do vídeo inteiro — `lower_third`,
 `kpi_counter`, `line_chart` ou `bar_chart`, `comparison_table`,
 `timeline_steps` ou `bullet_checklist` ou `quote_card` —
@@ -172,8 +172,8 @@ baixo/canto nesses casos). Os gráficos dockam face-safe
 
 Isto atualiza **1 único arquivo `.kdenlive` final**
 (`teste_completo_out/<stem>_final.kdenlive`, estágios em
-`stages/<stem>_motion.kdenlive`) contendo tudo junto no mesmo projeto,
-com o retorno persistido em `motion_apply_result.json` (`status`/
+`_dados/intermediarios/stages/<stem>_motion.kdenlive`) contendo tudo junto no mesmo projeto,
+com o retorno persistido em `_dados/state/motion_apply_result.json` (`status`/
 `items_status` incrementais, warnings, contagens e caminhos — mesmo
 se a sessão cair no meio — e `has_alpha == true` obrigatório em
 todo `.webm` (alfa real VP9a verificado fail-closed:
@@ -182,7 +182,7 @@ todo `.webm` (alfa real VP9a verificado fail-closed:
 cortando, movendo ou descartando, nunca autorizando manualmente):
 decupagem (`V1`/`A1`), B-rolls vídeo+imagem (`V2`), motion (`V3`/`V4`),
 áudio nivelado/ducked/SFX (`A1`/`A2`/`A3`) e legendas smart alinhadas
-(`.ass`). Confira o `review_motion.html` e `0` `.mp4` gerados.
+(`.ass`). Confira o `_dados/revisao/review_motion.html` e `0` `.mp4` gerados.
 
 ## Etapa 4 — `vf-audio` (A1 `-16 LUFS` + A2 ducking + A3 SFX)
 
@@ -214,7 +214,7 @@ Os ganhos e o loop da cama vão
 **dentro do item de música** (`loop`, `base_gain_db` e `duck_gain_db`
 de cada item), nunca como argumentos do apply.
 
-Confira o `review_audio.html`, o `dialogue_mode_used` (track_gain ou
+Confira o `_dados/revisao/review_audio.html`, o `dialogue_mode_used` (track_gain ou
 normalized_wav com `dialogue_a1_norm.wav`), `true_peak_dbtp`/
 `effective_lufs`/`target_reached` (atenção ao warning
 `dialogue_lufs_target_not_reached`) e `0` `.mp4` gerados.
@@ -252,7 +252,7 @@ alinhamento (`alignment_applied`/`alignment_reason`/
 `reused_cut_alignments > 0` quando o `vf-cut` já alinhou) e ausência
 de `.mp4`. As legendas passam pelo clamp acústico anti-travamento
 sobre o áudio editado (nenhuma palavra fica presa após o fim da fala). Sem
-`project_name`, grava `stages/<stem>_captions.kdenlive` +
+`project_name`, grava `_dados/intermediarios/stages/<stem>_captions.kdenlive` +
 `<stem>_final.kdenlive`.
 
 ## Etapa 6 — `vf-shorts` (3 projetos de Shorts diferentes)
@@ -293,6 +293,17 @@ sobre o `job_state_path` daquele Short (`short_01` com
 `short_0X.kdenlive` **no lugar**
 (in-place, sem criar `<stem>_final.kdenlive` novo) com legendas 9:16.
 
+**QA pós-legenda (obrigatório por Short)**: para cada um dos 3
+Shorts, rode `vf-core qa-sheet` **depois** do `captions_generate`
+e inspecione visualmente antes da Etapa 7 (6+ quadros cobrindo
+início, meio e fim do Short, com as legendas visíveis):
+
+```bash
+uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/short_01/short_01.kdenlive --job-state <job_state_short_01> --timeout 0
+uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/short_02/short_02.kdenlive --job-state <job_state_short_02> --timeout 0
+uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/short_03/short_03.kdenlive --job-state <job_state_short_03> --timeout 0
+```
+
 Se o vídeo for curto demais (< 90 s) para 3 janelas sem sobreposição,
 gere quantas couberem e avise explicitamente quais faltaram.
 
@@ -323,7 +334,7 @@ mais `editorial_checks.motion_alpha_ok == true`,
 `editorial_checks.v3_v4_graphic_overlaps == []` e
 `editorial_checks.cross_stage_duplicate_sources == []`
 de validação, a geração de
-`final_validation_report.json` e **`CREDITS.md`** (tabela de
+`_dados/relatorios/final_validation_report.json` e **`_dados/relatorios/CREDITS.md`** (tabela de
 atribuições pronta para a descrição), além das imagens da contact
 sheet de QA visual. Inspecione visualmente
 `_dados/relatorios/thumbnails/thumbnails_sheet.png` e leia
@@ -337,11 +348,11 @@ Entregue um resumo estruturado contendo:
 - caminho do `.kdenlive` longo unificado (`<stem>_final.kdenlive`),
   contendo V1 com `camera_fx`/A1 (cortes), V2/V3/V4 (B-roll + motion),
   `.ass` smart alinhado, A1/A2/A3 de áudio, e os intermediários em
-  `stages/`;
+  `_dados/intermediarios/stages/`;
 - caminhos dos 3 projetos de Shorts (`short_01`, `short_02`, `short_03`);
-- caminhos de `review.html`, `review_audio.html` e `review_motion.html`;
-- caminhos de `final_validation_report.json` e `CREDITS.md`;
-- caminho de `motion_apply_result.json` e os `qa_contact_sheet.png`
+- caminhos de `_dados/revisao/review.html`, `_dados/revisao/review_audio.html` e `_dados/revisao/review_motion.html`;
+- caminhos de `_dados/relatorios/final_validation_report.json` e `_dados/relatorios/CREDITS.md`;
+- caminho de `_dados/state/motion_apply_result.json` e os `qa_contact_sheet.png`
   dos Shorts (`short_01`/`short_02`/`short_03`) — **inspecione
   visualmente** os `qa_contact_sheet.png` (longo e Shorts, que
   amostram legendas) conferindo a legibilidade dos 3 tamanhos

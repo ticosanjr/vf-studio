@@ -1,4 +1,4 @@
-# vf-broll v1.17.0 — B-roll free Kdenlive-first
+# vf-broll v1.17.1 — B-roll free Kdenlive-first
 
 Você opera o `vf-broll` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.

@@ -36,7 +36,7 @@ pasta raiz"*.
     para trims cirúrgicos sem paginar o JSON gigante →
     `vf-core scene-map <job_state>` uma única vez após o export
     (alimenta broll/motion/shorts) →
-   export `targets=["kdenlive"]` (grava `stages/<stem>_cut.kdenlive` +
+   export `targets=["kdenlive"]` (grava `_dados/intermediarios/stages/<stem>_cut.kdenlive` +
    `<stem>_final.kdenlive`). Guarde o `job_state_path`.
 2. **B-roll (`vf-broll`)**: `broll_health` →
    `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.15, variable_pacing=True)`
@@ -55,15 +55,15 @@ pasta raiz"*.
    `candidate_id` puro (só `candidate_id` + `start_sec` + `end_sec`;
    créditos do catálogo), com os fades dentro de cada item e
    `generate_review_html=True` (downloads em `broll_pool/`; o
-   `review.html` destaca a `anchor_word` e traz seletor de alternativas;
+   `_dados/revisao/review.html` destaca a `anchor_word` e traz seletor de alternativas;
    trocas pós-review via `broll_apply_review` em 1 passo;
    `broll_cleanup_unused` só no fim, após a validação).
 3. **Motion (`vf-motion`)**: `motion_health` (confira `matte_ok`,
    sem download implícito de pesos do matte) →
    `motion_suggest_camera_fx` (só ênfases semânticas reais, desviando
    de B-roll e WebMs) → `motion_apply` direto, de preferência `background=True` +
-   `motion_status` a cada 10–15 s (~1–2 min com browser persistente;
-   ETA em `motion_apply_result.json`) (pelo menos 3 animações
+   `motion_status` a cada 10–15 s (~12–15 s/gráfico (~3–5 min no lote completo) com browser persistente;
+   ETA em `_dados/state/motion_apply_result.json`) (pelo menos 3 animações
    HTML distintas, ex.: `kpi_counter`, `line_chart`, `comparison_table`,
    opcionalmente com `theme="bernardes_ai"` (16 templates, incluindo
     os técnicos `code_block`, `terminal_command`,
@@ -71,13 +71,13 @@ pasta raiz"*.
    `anchor_text` exato da fala e `enforce_reading_time=True`, sem
    `motion_render_graphic` duplicado separadamente — `local_path` de
    `.webm` pré-renderizado com alfa é reusado sem re-renderizar) sem
-   `project_name` (default `<stem>_final.kdenlive` + `stages/`) com
+   `project_name` (default `<stem>_final.kdenlive` + `_dados/intermediarios/stages/`) com
    itens `camera_fx` na V1, >= 1 gráfico em V3, 1 `perspective_25d` e,
    se `[matte]` estiver disponível, 1 `text_behind` com
    `fallback_on_matte_error=True`; todo `.webm` exige
    `has_alpha == true` (alfa VP9a verificado fail-closed) e é
    **proibido** `allow_broll_overlap=true` como contorno; confira também o
-   `motion_apply_result.json` persistido na saída.
+   `_dados/state/motion_apply_result.json` persistido na saída.
 4. **Áudio (`vf-audio`)**: `audio_health` → `audio_suggest_cues`
    (lê manifestos `broll` + `motion`; SFX **básicos** — `whoosh`,
    `click`, `pop`, `hit` — só em mudanças reais na tela, zero cue em
@@ -108,7 +108,7 @@ pasta raiz"*.
    opcionalmente `channel_profile="bernardes_ai"` e
    `text_corrections` se necessário e, opcionalmente,
    `theme="bernardes_ai"` (BrandTheme). Sem `project_name`, grava
-   `stages/<stem>_captions.kdenlive` + `<stem>_final.kdenlive`.
+   `_dados/intermediarios/stages/<stem>_captions.kdenlive` + `<stem>_final.kdenlive`.
 6. **Validação (`vf-core`)**: via
    `uv run --project <raiz>/vf-core vf-core validate-project
    <saida>/<stem>_final.kdenlive --job-state <job_state_path>
@@ -117,7 +117,7 @@ pasta raiz"*.
     `editorial_checks.motion_alpha_ok == true`,
     `editorial_checks.v3_v4_graphic_overlaps == []` e
     `editorial_checks.cross_stage_duplicate_sources == []`,
-   `final_validation_report.json` e `CREDITS.md`; rode os cleanups
+   `_dados/relatorios/final_validation_report.json` e `_dados/relatorios/CREDITS.md`; rode os cleanups
    (`broll_cleanup_unused`/`audio_cleanup_unused`) só agora, no fim;
    em seguida `uv run --project <raiz>/vf-core vf-core qa-sheet
    <saida>/<stem>_final.kdenlive --output-dir <saida>
@@ -131,15 +131,15 @@ pasta raiz"*.
    (thumbnails ranqueadas, linkadas no dashboard); depois
    `uv run --project <raiz>/vf-core
    vf-core dashboard <saida> --job-state <job_state_path>` (painel
-   `dashboard.html`) e `uv run --project <raiz>/vf-core vf-core
+   `_dados/relatorios/dashboard.html`) e `uv run --project <raiz>/vf-core vf-core
    clean-cache <saida>` (limpa caches não referenciados).
 
 ## Entrega
 
 Mostre o `.kdenlive` final único (`<stem>_final.kdenlive`) com V1 com
 `camera_fx`/A1, V2/V3/V4, A2/A3 e `.ass`; os intermediários em
-`stages/`; os `review.html`/`review_audio.html`/`review_motion.html`;
-o `final_validation_report.json` e o `CREDITS.md`; a tabela de
+`_dados/intermediarios/stages/`; os `_dados/revisao/review.html`/`_dados/revisao/review_audio.html`/`_dados/revisao/review_motion.html`;
+o `_dados/relatorios/final_validation_report.json` e o `_dados/relatorios/CREDITS.md`; a tabela de
 licenças; e só então pergunte se quer render opt-in via `motion_render`.
 
 ## Organização final

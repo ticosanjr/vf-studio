@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import threading
 import time
 from collections.abc import Sequence
@@ -40,6 +39,8 @@ from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.review import build_review_html
 from vf_core.transcript import resolve_transcript
 from vf_core.workspace import (
+    catalog_search_dirs,
+    copy_kdenlive_with_sidecar,
     ensure_project_layout,
     record_stage_metric,
     resolve_or_copy_job_state,
@@ -203,7 +204,7 @@ def _load_audio_catalogs(
     bases: list[Path],
 ) -> dict[str, dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
-    for base in bases:
+    for base in catalog_search_dirs(bases):
         catalog_path = Path(base) / "audio_catalog.json"
         if not catalog_path.is_file():
             continue
@@ -992,7 +993,7 @@ def apply_audio_project(
     compile_envelope_kdenlive(job_path, kdenlive_path)
     if stage_path is not None:
         stage_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(kdenlive_path, stage_path)
+        copy_kdenlive_with_sidecar(kdenlive_path, stage_path)
 
     review_path: Path | None = None
     if generate_review_html and review_items:

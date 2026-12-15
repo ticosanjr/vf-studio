@@ -1354,8 +1354,8 @@ def cleanup_unused_audio_pool(output_dir: Path) -> dict[str, Any]:
         resolved = Path(raw).expanduser()
         if not resolved.is_absolute():
             resolved = output / resolved
-        referenced_paths.add(str(resolved.resolve()))
-        referenced_names.add(Path(raw).name)
+        referenced_paths.add(_norm(str(resolved.resolve())))
+        referenced_names.add(_norm(Path(raw).name))
 
     assets = payload.get("assets") if isinstance(payload, dict) else None
     if isinstance(assets, list):
@@ -1574,6 +1574,7 @@ def search_audio(
                     break
                 restored.append(restored_candidate)
             if cache_valid and restored:
+                _persist_audio_catalog(output, restored[:limit])
                 return restored[:limit], []
 
     def collect(effective_query: str, client: httpx.Client) -> None:

@@ -49,10 +49,13 @@ from vf_core.scene_map import SceneMap, load_scene_map
 from vf_core.themes import load_brand_theme
 from vf_core.transcript import locate_phrase, resolve_transcript
 from vf_core.workspace import (
+    catalog_search_dirs,
+    copy_kdenlive_with_sidecar,
     ensure_project_layout,
     record_stage_metric,
     refresh_downstream_stages,
     resolve_or_copy_job_state,
+    resolve_project_root,
     resolve_target_kdenlive_path,
     write_text_atomic,
 )
@@ -254,9 +257,26 @@ def _render_graphic(
         )
 
 
-def _effective_screen_zone(placement: MotionPlacement) -> str:
+_DOCK_SCREEN_ZONES: dict[str, str] = {
+    "bottom": "bottom",
+    "left": "left",
+    "right": "right",
+    "top": "top",
+    "top_left": "top",
+    "top_right": "top",
+    "center": "center",
+}
+
+
+def _effective_screen_zone(
+    placement: MotionPlacement,
+    resolved_dock: str = "",
+) -> str:
     if placement.screen_zone:
         return str(placement.screen_zone)
+    dock_zone = _DOCK_SCREEN_ZONES.get(str(resolved_dock or ""))
+    if dock_zone is not None:
+        return dock_zone
     if placement.kind == "graphic":
         return resolve_screen_zone(
             placement.template or "", placement.params
@@ -272,12 +292,32 @@ def _caption_windows(
     output: Path,
 ) -> list[tuple[float, float]]:
     """Active caption windows from captions_plan.json (best-effort)."""
-    candidates = [
-        output / "captions_plan.json",
-        job_path.parent / "captions_plan.json",
-        _resolve_path(job_path.parent, job.project_dir or ".")
-        / "captions_plan.json",
+    project_root = resolve_project_root(job_path)
+    search_dirs = [
+        output / "_dados" / "legendas",
+        project_root / "_dados" / "legendas",
+        output,
+        job_path.parent,
+        project_root,
+        _resolve_path(job_path.parent, job.project_dir or "."),
     ]
+    raw_manifest = (job.manifests or {}).get("captions")
+    if raw_manifest:
+        search_dirs.append(
+            _resolve_path(
+                job_path.parent, str(raw_manifest)
+            ).parent
+        )
+    candidates: list[Path] = []
+    _seen_candidates: set[str] = set()
+    for _dir in search_dirs:
+        for _name in ("captions_plan.json", "caption_plan.json"):
+            _candidate = _dir / _name
+            _key = str(_candidate)
+            if _key in _seen_candidates:
+                continue
+            _seen_candidates.add(_key)
+            candidates.append(_candidate)
     for candidate in candidates:
         if not candidate.is_file():
             continue
@@ -646,8 +686,7 @@ def _load_broll_catalogs(
     by_path: dict[str, dict[str, Any]] = {}
     loaded_any = False
     seen: set[str] = set()
-    for base in bases:
-        base_path = Path(base)
+    for base_path in catalog_search_dirs(bases):
         if str(base_path) in seen:
             continue
         seen.add(str(base_path))
@@ -1254,6 +1293,12 @@ def apply_motion_project(
     render_errors: dict[int, BaseException] = {}
     try:
         caption_windows = _caption_windows(job, job_path, output)
+        _dock_by_index: dict[int, str] = {}
+        for _idx, (_placement, _local) in enumerate(resolved):
+            if _placement.kind == "graphic" and _local is None:
+                _dock_by_index[_idx] = _resolve_face_safe_dock(
+                    _placement, _scene_map, _idx, warnings
+                )
         bottom_safe_by_index: dict[int, int] = {}
         caption_collisions_avoided = 0
         for _idx, (_placement, _local) in enumerate(resolved):
@@ -1261,7 +1306,9 @@ def apply_motion_project(
                 continue
             if _local is not None:
                 continue
-            if _effective_screen_zone(_placement) != "bottom":
+            if _effective_screen_zone(
+                _placement, _dock_by_index.get(_idx, "")
+            ) != "bottom":
                 continue
             if any(
                 float(_placement.start_sec) < c_end
@@ -1270,12 +1317,6 @@ def apply_motion_project(
             ):
                 bottom_safe_by_index[_idx] = 210
                 caption_collisions_avoided += 1
-        _dock_by_index: dict[int, str] = {}
-        for _idx, (_placement, _local) in enumerate(resolved):
-            if _placement.kind == "graphic" and _local is None:
-                _dock_by_index[_idx] = _resolve_face_safe_dock(
-                    _placement, _scene_map, _idx, warnings
-                )
         webm_digests: dict[int, str] = {}
         cached_indices: set[int] = set()
         for _idx, (_placement, _local) in enumerate(resolved):
@@ -1515,7 +1556,9 @@ def apply_motion_project(
                         license_version=placement.license_version,
                         source_url=_clean_source_url(placement.source_url),
                         approved=placement.approved,
-                        screen_zone=_effective_screen_zone(placement),
+                        screen_zone=_effective_screen_zone(
+                            placement, _dock_by_index.get(item_index, "")
+                        ),
                         meta={
                             **_video_entry_meta(probe, profile),
                             "has_alpha": (
@@ -1832,6 +1875,7 @@ def apply_motion_project(
                     _scene_map, float(placement.start_sec)
                 )
                 _tb_forced_dock = ""
+                _tb_effective_dock = ""
                 if _tb_segment is not None and (
                     _tb_segment.is_screen_recording
                     or not _tb_segment.has_face
@@ -1970,6 +2014,9 @@ def apply_motion_project(
                         else:
                             _sign_position = "bottom"
                             fallback_band = "bottom_default"
+                        _tb_effective_dock = (
+                            _tb_forced_dock or _sign_position
+                        )
                         sign_probe = _render_graphic(
                             template="kinetic_title",
                             params={
@@ -2019,7 +2066,9 @@ def apply_motion_project(
                                 else {}
                             ),
                         },
-                        screen_zone=_effective_screen_zone(placement),
+                        screen_zone=_effective_screen_zone(
+                            placement, _tb_effective_dock
+                        ),
                     )
                 )
                 if presenter_probe is not None:
@@ -2155,7 +2204,7 @@ def apply_motion_project(
     compile_envelope_kdenlive(job_path, kdenlive_path)
     if stage_path is not None:
         stage_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(kdenlive_path, stage_path)
+        copy_kdenlive_with_sidecar(kdenlive_path, stage_path)
 
     try:
         record_stage_metric(

@@ -2737,3 +2737,48 @@ def test_prepare_video_clip_zeroes_rotation(tmp_path: Path) -> None:
     prepared = probe_media(dest)
     assert prepared.rotation == 0
     assert (prepared.width, prepared.height) == (WIDTH, HEIGHT)
+
+
+def test_apply_anchor_word_inside_placement_window(
+    tmp_path: Path,
+) -> None:
+    import re as _re
+
+    from vf_broll.slot_selector import _pick_anchor_word
+
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=8.0, color="blue"
+    )
+    job_path = _anchor_job(tmp_path, video)
+    transcript = _anchor_transcript(video)
+    sentence = transcript.sentences[0]
+    overall = _pick_anchor_word(sentence)
+    windowed = _pick_anchor_word(sentence, window=(2.0, 4.0))
+    assert overall is not None and windowed is not None
+
+    image = _make_small_png(tmp_path / "img.png", (10, 200, 10))
+    result = apply_broll_project(
+        output_dir=tmp_path / "anchor out",
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="anchor_img",
+                local_path=str(image),
+                kind="image",
+                start_sec=2.0,
+                end_sec=4.0,
+                motion="static",
+            )
+        ],
+    )
+    review = Path(result.review_html_path).read_text(
+        encoding="utf-8"
+    )
+    marked = _re.search(r"<mark[^>]*>([^<]+)</mark>", review)
+    assert marked is not None
+    assert marked.group(1) == windowed.word
+    assert marked.group(1) != overall.word
+    assert 2.0 <= float(windowed.edited_start_sec) or (
+        windowed.edited_start_sec < 4.0
+        and windowed.edited_end_sec > 2.0
+    )

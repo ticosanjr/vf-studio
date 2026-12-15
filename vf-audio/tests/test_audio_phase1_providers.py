@@ -1981,3 +1981,129 @@ def test_search_audio_reuses_global_pool_without_download(
     assert len(second) == 1
     assert downloads2 == []
     assert Path(second[0].local_path).is_file()
+
+
+def test_search_audio_cache_hit_persists_catalog(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_keys(monkeypatch)
+    tone_bytes = _tone_bytes(tmp_path, "whoosh.mp3", seconds=1.0)
+    calls = {"api": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            calls["api"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-cache-cat",
+                            "title": "Whoosh transition",
+                            "duration": 1,
+                            "license": "cc0",
+                            "url": "https://cdn.test/whoosh.mp3",
+                            "foreign_landing_url": (
+                                "https://ov.test/cache"
+                            ),
+                            "creator": "Ada Lovelace",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=tone_bytes)
+
+    transport = httpx.MockTransport(handler)
+    shared = tmp_path / "shared"
+    first, _w1 = search_audio(
+        "whoosh",
+        tmp_path / "out1",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+        shared_cache_dir=str(shared),
+    )
+    assert len(first) == 1
+    calls_after_first = calls["api"]
+    second, _w2 = search_audio(
+        "whoosh",
+        tmp_path / "out2",
+        kind="sfx",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+        shared_cache_dir=str(shared),
+    )
+    assert calls["api"] == calls_after_first
+    assert second[0].candidate_id == first[0].candidate_id
+    catalog_path = tmp_path / "out2" / "audio_catalog.json"
+    assert catalog_path.is_file()
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    assert first[0].candidate_id in catalog
+
+
+def test_cleanup_audio_pool_case_insensitive_refs(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "cleanup case out"
+    pool = output / "audio_pool"
+    pool.mkdir(parents=True)
+    (pool / "audio_file.wav").write_bytes(b"used")
+    (pool / "dialogue_a1_norm.wav").write_bytes(b"dialogue")
+    (pool / "unused.wav").write_bytes(b"unused")
+    manifests_dir = output / "manifests"
+    manifests_dir.mkdir()
+    (manifests_dir / "audio.json").write_text(
+        json.dumps(
+            {
+                "stage": "audio",
+                "assets": [
+                    {
+                        "asset_id": "used",
+                        "path": str(
+                            (pool / "AUDIO_FILE.WAV").resolve()
+                        ),
+                    }
+                ],
+                "meta": {
+                    "dialogue_wav_path": str(
+                        (pool / "DIALOGUE_A1_NORM.WAV").resolve()
+                    )
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = cleanup_unused_audio_pool(output)
+
+    assert result["removed"] == ["unused.wav"]
+    assert (pool / "audio_file.wav").is_file()
+    assert (pool / "dialogue_a1_norm.wav").is_file()
+
+
+def test_load_audio_catalogs_finds_dados_state(
+    tmp_path: Path,
+) -> None:
+    from vf_audio.pipeline import _load_audio_catalogs
+
+    out = tmp_path / "proj"
+    state = out / "_dados" / "state"
+    state.mkdir(parents=True)
+    (state / "audio_catalog.json").write_text(
+        json.dumps(
+            {
+                "cand-1": {
+                    "local_path": "/tmp/media.wav",
+                    "creator": "Ada",
+                    "license": "CC0",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    merged = _load_audio_catalogs([out])
+    assert merged["cand-1"]["creator"] == "Ada"

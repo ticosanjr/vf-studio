@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import threading
 import time
 from collections.abc import Sequence
@@ -48,7 +47,9 @@ from vf_core.transcript import locate_phrase, resolve_transcript
 from vf_core.validator import validate_final_project
 from vf_core.workspace import (
     build_project_dashboard_html,
+    catalog_search_dirs,
     collect_referenced_media_paths,
+    copy_kdenlive_with_sidecar,
     ensure_project_layout,
     record_stage_metric,
     refresh_downstream_stages,
@@ -848,7 +849,7 @@ def _load_broll_catalogs(
     job_path: Path,
 ) -> dict[str, dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
-    for base in (Path(output_dir), job_path.parent):
+    for base in catalog_search_dirs([Path(output_dir), job_path.parent]):
         catalog_path = base / "broll_catalog.json"
         if not catalog_path.is_file():
             continue
@@ -1547,10 +1548,22 @@ def apply_broll_project(
                         sentence.edited_start_sec < placement.end_sec
                         and sentence.edited_end_sec > placement.start_sec
                     ):
-                        picked = _pick_anchor_word(sentence)
+                        picked = _pick_anchor_word(
+                            sentence,
+                            window=(
+                                float(placement.start_sec),
+                                float(placement.end_sec),
+                            ),
+                        )
                         if picked is not None:
                             anchor_word = picked.word
-                            anchor_word_sec = picked.edited_start_sec
+                            anchor_word_sec = min(
+                                max(
+                                    float(picked.edited_start_sec),
+                                    float(placement.start_sec),
+                                ),
+                                float(placement.end_sec),
+                            )
                         break
         covered_text = placement.covered_text
         if not covered_text and transcript is not None:
@@ -1617,7 +1630,7 @@ def apply_broll_project(
     compile_envelope_kdenlive(job_path, kdenlive_path)
     if stage_path is not None:
         stage_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(kdenlive_path, stage_path)
+        copy_kdenlive_with_sidecar(kdenlive_path, stage_path)
     try:
         record_stage_metric(
             output,

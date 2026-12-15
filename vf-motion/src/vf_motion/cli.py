@@ -81,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     graphic_parser.add_argument("--name", default="graphic_01")
     graphic_parser.add_argument("--theme", default="default")
     graphic_parser.add_argument("--theme-path", default="")
+    graphic_parser.add_argument("--dock", default="auto")
 
     scroll_parser = subparsers.add_parser("capture-web-scroll")
     scroll_parser.add_argument("--output-dir", required=True)
@@ -224,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
                 name=args.name,
                 theme=args.theme,
                 theme_path=args.theme_path,
+                dock=args.dock,
             )
         )
     if args.command == "capture-web-scroll":

@@ -460,7 +460,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-audio-mcp.exe",
         "taskkill /f /im vf-shorts-mcp.exe",
         "taskkill /f /im vf-motion-mcp.exe",
-        "vf-studio v3.4.0",
+        "vf-studio v3.4.1",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -480,16 +480,16 @@ def test_unified_bats_and_wrappers_contract() -> None:
     assert "pause" in prepared
     assert "--profile" in preparer
     assert "PROFILE" in preparer
-    assert "vf-studio v3.4.0" in preparer
+    assert "vf-studio v3.4.1" in preparer
 
     for package, version, root_bat, root_prepare in (
-        ("vf-core", "v1.17.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-core", "v1.17.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-cut", "v5.2.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-captions", "v1.17.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-broll", "v1.17.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-audio", "v1.18.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-captions", "v1.17.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-broll", "v1.17.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-audio", "v1.18.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-shorts", "v1.15.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-motion", "v1.15.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-motion", "v1.15.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
     ):
         install_wrapper = (
             REPO_ROOT / package / f"instalar_{package.replace('-', '_')}.bat"
@@ -505,7 +505,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
-    assert "vf-studio v3.4.0" in preparer
+    assert "vf-studio v3.4.1" in preparer
 
 
 def test_register_recipes_preserve_custom_agents_and_commands(
@@ -955,7 +955,7 @@ def test_recipe_v290_pipeline_order_and_terms() -> None:
     )
     assert not (REPO_ROOT / "PLAN-vf-studio-v2.12.0.md").exists()
     assert not (REPO_ROOT / "PLAN-vf-studio-v2.13.0.md").exists()
-    # v2.14.0 consolidation guards (strict again after v3.4.0).
+    # v2.14.0 consolidation guards (strict again after v3.4.1).
     assert not list(REPO_ROOT.glob("PLAN-vf-studio-*.md"))
     # v3.0.0 consolidation guards.
     repomix_config = REPO_ROOT / "repomix.config.json"
@@ -983,7 +983,7 @@ def test_recipe_v290_pipeline_order_and_terms() -> None:
         _src_config_path.read_text(encoding="utf-8")
     )
     assert _src_config["output"]["filePath"] == (
-        "releases/repomix-vf-studio-v3.4.0-src.md"
+        "releases/repomix-vf-studio-v3.4.1-src.md"
     )
     _src_patterns = _src_config.get("ignore", {}).get(
         "customPatterns", []
@@ -1021,11 +1021,11 @@ def test_recipe_v290_pipeline_order_and_terms() -> None:
     for _split_config_name, _split_file in (
         (
             "repomix.src-core-cut.config.json",
-            "releases/repomix-vf-studio-v3.4.0-src-core-cut.md",
+            "releases/repomix-vf-studio-v3.4.1-src-core-cut.md",
         ),
         (
             "repomix.src-media.config.json",
-            "releases/repomix-vf-studio-v3.4.0-src-media.md",
+            "releases/repomix-vf-studio-v3.4.1-src-media.md",
         ),
     ):
         _split_path = REPO_ROOT / _split_config_name
@@ -1108,6 +1108,30 @@ def test_recipe_v290_pipeline_order_and_terms() -> None:
     ).read_text(encoding="utf-8")
     assert "pip_corner_risk_avoid_full_face_or_split" in _shorts_text
     assert "screen_frac >= 0.35" in _shorts_text
+    # v3.4.1 consolidation guards: uncompressed split Repomixes,
+    # vf-cut AGENTS naming and per-short post-caption QA sheet.
+    for _split_name in (
+        "repomix.src-core-cut.config.json",
+        "repomix.src-media.config.json",
+    ):
+        _split_cfg = json.loads(
+            (REPO_ROOT / _split_name).read_text(encoding="utf-8")
+        )
+        assert _split_cfg["output"]["compress"] is False
+    _cut_agents = (
+        REPO_ROOT / "vf-cut" / "AGENTS.md"
+    ).read_text(encoding="utf-8")
+    assert "<video_stem>_kdenlive.kdenlive" not in _cut_agents
+    _etapa6 = recipe[
+        recipe.index("## Etapa 6") : recipe.index("## Etapa 7")
+    ]
+    for _num in (1, 2, 3):
+        assert (
+            f"qa-sheet teste_completo_out/short_0{_num}/"
+            f"short_0{_num}.kdenlive"
+            in _etapa6
+        )
+    assert "~1–2 min" not in youtube
 
 
 def test_write_config_retries_permission_error(

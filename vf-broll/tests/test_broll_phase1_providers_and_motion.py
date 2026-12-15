@@ -3216,3 +3216,146 @@ def test_paired_slots_shift_around_screen_recording() -> None:
     for slot in slots:
         assert slot.start_sec >= 15.0
         assert slot.end_sec <= 45.0
+
+
+def test_search_broll_cache_hit_persists_catalog(tmp_path: Path) -> None:
+    calls: dict = {}
+    transport = httpx.MockTransport(_openverse_handler(calls))
+    shared = tmp_path / "shared-cache"
+    first, _w1 = search_broll(
+        "gato",
+        tmp_path / "out1",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+        shared_cache_dir=str(shared),
+    )
+    assert len(first) == 1
+    second, _w2 = search_broll(
+        "gato",
+        tmp_path / "out2",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+        shared_cache_dir=str(shared),
+    )
+    assert second[0].candidate_id == first[0].candidate_id
+    catalog_path = tmp_path / "out2" / "broll_catalog.json"
+    assert catalog_path.is_file()
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    assert first[0].candidate_id in catalog
+
+
+def test_search_broll_cache_hit_respects_used_ids(
+    tmp_path: Path,
+) -> None:
+    import threading as _threading
+
+    calls: dict = {}
+    transport = httpx.MockTransport(_openverse_handler(calls))
+    shared = tmp_path / "shared-cache"
+    used_ids: set[str] = set()
+    used_lock = _threading.Lock()
+    first, _w1 = search_broll(
+        "gato",
+        tmp_path / "out1",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+        shared_cache_dir=str(shared),
+        _used_ids=used_ids,
+        _used_lock=used_lock,
+    )
+    assert len(first) == 1
+    # Same claimed ids: the cache hit must not re-return the used
+    # candidate (it falls through to the normal collect path).
+    second, _w2 = search_broll(
+        "gato",
+        tmp_path / "out2",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+        shared_cache_dir=str(shared),
+        _used_ids=used_ids,
+        _used_lock=used_lock,
+    )
+    assert second == []
+    third, _w3 = search_broll(
+        "gato",
+        tmp_path / "out3",
+        kind="image",
+        orientation="landscape",
+        limit=1,
+        providers=["openverse"],
+        transport=transport,
+        shared_cache_dir=str(shared),
+    )
+    assert third[0].candidate_id == first[0].candidate_id
+
+
+def test_candidates_html_dados_layout(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from vf_broll.providers import _candidates_html
+
+    entry = {
+        "query": "gato",
+        "items": [
+            SimpleNamespace(
+                local_path="",
+                kind="image",
+                width=800,
+                height=600,
+                duration_sec=0.0,
+                candidate_id="cand-1",
+                title="Gato",
+                provider="local",
+                license="CC0",
+            )
+        ],
+    }
+    dados_out = tmp_path / "dados out"
+    (dados_out / "_dados" / "revisao").mkdir(parents=True)
+    target = _candidates_html(dados_out, [entry])
+    assert target == (
+        dados_out / "_dados" / "revisao" / "broll_candidates.html"
+    )
+    assert target.is_file()
+
+    legacy_out = tmp_path / "legacy out"
+    legacy_out.mkdir()
+    legacy_target = _candidates_html(legacy_out, [entry])
+    assert legacy_target == legacy_out / "broll_candidates.html"
+    assert legacy_target.is_file()
+
+
+def test_load_broll_catalogs_finds_dados_state(
+    tmp_path: Path,
+) -> None:
+    from vf_broll.pipeline import _load_broll_catalogs
+
+    out = tmp_path / "proj"
+    state = out / "_dados" / "state"
+    state.mkdir(parents=True)
+    (state / "broll_catalog.json").write_text(
+        json.dumps(
+            {
+                "cand-1": {
+                    "local_path": "/tmp/media.mp4",
+                    "creator": "Ada",
+                    "license": "CC0",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    merged = _load_broll_catalogs(out, out / "job_state.json")
+    assert merged["cand-1"]["creator"] == "Ada"

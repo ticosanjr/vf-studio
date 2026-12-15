@@ -205,6 +205,7 @@ def _validate_template_params(
 class MotionGraphicSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    dock: MotionDockKind = "auto"
     template: MotionTemplateKind
     params: dict[str, Any] = Field(default_factory=dict)
     duration_sec: float = Field(default=3.5, gt=0.0, le=60.0)
