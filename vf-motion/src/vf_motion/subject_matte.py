@@ -28,7 +28,7 @@ from vf_core.ffmpeg import (
     run_ffmpeg_safe,
 )
 from vf_core.ffmpeg import kill_process_tree as _kill_process_tree
-from vf_core.progress import TaskProgress, compute_task_timeout
+from vf_core.progress import TaskProgress
 from vf_core.workspace import write_text_atomic
 
 _MODEL_FILENAME = "u2net_human_seg.onnx"
@@ -41,6 +41,21 @@ def _model_cache_path() -> Path:
     return Path.home() / ".u2net" / _MODEL_FILENAME
 
 SegmentFrameFn = Callable[[np.ndarray], Any]
+MatteProgressCallback = Callable[[int, int, str], None]
+
+
+def _emit_matte_progress(
+    callback: MatteProgressCallback | None,
+    current: int,
+    total: int,
+    message: str,
+) -> None:
+    if callback is None:
+        return
+    try:
+        callback(int(current), int(total), str(message))
+    except Exception:  # noqa: BLE001 - progress is best-effort
+        return
 
 
 def _rembg_available() -> bool:
@@ -422,6 +437,7 @@ def _segment_frames_via_worker(
     progress: TaskProgress | None,
     init_timeout_sec: float,
     allow_download: bool,
+    progress_callback: MatteProgressCallback | None = None,
 ) -> None:
     work_root = rgba_dir.parent / "matte_worker"
     frames_dir = work_root / "frames"
@@ -463,6 +479,7 @@ def _segment_frames_via_worker(
         popen_kwargs["start_new_session"] = True
     process = subprocess.Popen(command, **popen_kwargs)
     started = time.monotonic()
+    last_callback_state: tuple[str, int] | None = None
     try:
         while True:
             now = time.monotonic()
@@ -482,6 +499,15 @@ def _segment_frames_via_worker(
                 pass
             if progress is not None:
                 progress.update(current, f"matte worker {stage}")
+            state = (stage, current)
+            if state != last_callback_state:
+                last_callback_state = state
+                _emit_matte_progress(
+                    progress_callback,
+                    current,
+                    len(frame_files),
+                    f"matte worker {stage}",
+                )
             if (
                 stage == "init"
                 and now - started > float(init_timeout_sec)
@@ -515,6 +541,12 @@ def _segment_frames_via_worker(
             raise TimeoutError("matte_timeout")
         if progress is not None:
             progress.update(index, f"matte frame {index + 1}")
+        _emit_matte_progress(
+            progress_callback,
+            index + 1,
+            len(frame_files),
+            f"matte frame {index + 1}",
+        )
         with Image.open(frame_path) as image:
             rgb = np.asarray(image.convert("RGB"))
         alpha_path = alphas_dir / f"frame{index:06d}.png"
@@ -538,6 +570,7 @@ def _segment_frames_to_rgba(
     progress: TaskProgress | None = None,
     init_timeout_sec: float = 45.0,
     allow_download: bool = False,
+    progress_callback: MatteProgressCallback | None = None,
 ) -> None:
     if segment is None:
         _segment_frames_via_worker(
@@ -549,6 +582,7 @@ def _segment_frames_to_rgba(
             progress=progress,
             init_timeout_sec=init_timeout_sec,
             allow_download=allow_download,
+            progress_callback=progress_callback,
         )
         return
     for index, frame_path in enumerate(frame_files):
@@ -556,6 +590,12 @@ def _segment_frames_to_rgba(
             raise TimeoutError("matte_timeout")
         if progress is not None:
             progress.update(index, f"matte frame {index + 1}")
+        _emit_matte_progress(
+            progress_callback,
+            index + 1,
+            len(frame_files),
+            f"matte frame {index + 1}",
+        )
         with Image.open(frame_path) as image:
             rgb = np.asarray(image.convert("RGB"))
         seg_rgb = _downscale_rgb(rgb, matte_max_width)
@@ -660,6 +700,7 @@ def render_foreground_alpha_webm(
     matte_max_width: int = 640,
     progress_dir: Path | None = None,
     allow_matte_download: bool = False,
+    progress_callback: MatteProgressCallback | None = None,
 ) -> MediaProbe:
     """Render only [start, start+duration] of the presenter with alpha."""
     if duration_sec > max_duration_sec:
@@ -669,17 +710,12 @@ def render_foreground_alpha_webm(
     source = Path(source_video).expanduser()
     if not source.is_file():
         raise FileNotFoundError("video_not_found")
-    effective_fps = min(int(fps), 30)
+    effective_fps = min(int(fps), 15)
     expected_frames = max(1, int(round(duration_sec * effective_fps)))
     budget = (
         float(timeout_sec)
         if timeout_sec is not None
-        else compute_task_timeout(
-            expected_frames,
-            base_sec=60.0,
-            per_unit_sec=1.0,
-            max_sec=600.0,
-        )
+        else min(600.0, max(180.0, expected_frames * 2.5))
     )
     deadline = time.monotonic() + budget
     if segment_frame_fn is None and not _rembg_available():
@@ -701,6 +737,9 @@ def render_foreground_alpha_webm(
         expected_frames,
     )
     progress.update(0, "matte_start")
+    _emit_matte_progress(
+        progress_callback, 0, expected_frames, "matte_start"
+    )
 
     def _remaining() -> float:
         remaining = deadline - time.monotonic()
@@ -741,6 +780,7 @@ def render_foreground_alpha_webm(
                 progress=progress,
                 init_timeout_sec=init_timeout_sec,
                 allow_download=allow_matte_download,
+                progress_callback=progress_callback,
             )
             _encode_alpha_webm(
                 ffmpeg,
@@ -750,6 +790,12 @@ def render_foreground_alpha_webm(
                 timeout=_remaining(),
             )
         progress.done("matte_done")
+        _emit_matte_progress(
+            progress_callback,
+            len(frame_files),
+            len(frame_files),
+            "matte_done",
+        )
         return _finish_alpha_webm(temporary, dest)
     except CoreMediaError as exc:
         raise ValueError("invalid_matte_source") from exc
@@ -786,6 +832,7 @@ def render_foreground_alpha_webm_from_segments(
     matte_max_width: int = 640,
     progress_dir: Path | None = None,
     allow_matte_download: bool = False,
+    progress_callback: MatteProgressCallback | None = None,
 ) -> MediaProbe:
     """Matte the presenter by stitching real BaseTimeline source segments.
 
@@ -809,19 +856,14 @@ def render_foreground_alpha_webm_from_segments(
     source = Path(source_video).expanduser()
     if not source.is_file():
         raise FileNotFoundError("video_not_found")
-    effective_fps = min(int(fps), 30)
+    effective_fps = min(int(fps), 15)
     expected_frames = max(
         1, int(round(total_duration * effective_fps))
     )
     budget = (
         float(timeout_sec)
         if timeout_sec is not None
-        else compute_task_timeout(
-            expected_frames,
-            base_sec=60.0,
-            per_unit_sec=1.0,
-            max_sec=600.0,
-        )
+        else min(600.0, max(180.0, expected_frames * 2.5))
     )
     deadline = time.monotonic() + budget
     if segment_frame_fn is None and not _rembg_available():
@@ -843,6 +885,9 @@ def render_foreground_alpha_webm_from_segments(
         expected_frames,
     )
     progress.update(0, "matte_start")
+    _emit_matte_progress(
+        progress_callback, 0, expected_frames, "matte_start"
+    )
 
     def _remaining() -> float:
         remaining = deadline - time.monotonic()
@@ -886,6 +931,7 @@ def render_foreground_alpha_webm_from_segments(
                 progress=progress,
                 init_timeout_sec=init_timeout_sec,
                 allow_download=allow_matte_download,
+                progress_callback=progress_callback,
             )
             _encode_alpha_webm(
                 ffmpeg,
@@ -895,6 +941,12 @@ def render_foreground_alpha_webm_from_segments(
                 timeout=_remaining(),
             )
         progress.done("matte_done")
+        _emit_matte_progress(
+            progress_callback,
+            len(frame_files),
+            len(frame_files),
+            "matte_done",
+        )
         return _finish_alpha_webm(temporary, dest)
     except CoreMediaError as exc:
         raise ValueError("invalid_matte_source") from exc

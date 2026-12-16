@@ -23,6 +23,7 @@ from typing import Any, Literal, get_type_hints
 
 import numpy as np
 from fastmcp import Context, FastMCP
+from pydantic import ValidationError
 from vf_core.contracts import (
     EditedTranscript,
     JobState,
@@ -205,6 +206,35 @@ _FIX_HINTS = {
         "com update_mode='merge' ou troque para update_mode='replace'."
     ),
     "validation_error": "Revise os parametros da tool antes de repetir.",
+    "invalid_plan_args": (
+        "Revise update_mode, listas de IDs e trim_clips/confirm_* "
+        "enviados ao cut_plan antes de repetir."
+    ),
+    "planner_error": (
+        "Rode cut_analyze/cut_transcript, confira work_dir e "
+        "cut_plan.json, e resolva o erro do planejador antes de repetir."
+    ),
+    "trim_bounds_conflict": (
+        "Ajuste trim_start_at_word_index e trim_end_before_word_index "
+        "para manter início < fim no mesmo clipe; use update_mode='merge' "
+        "com add_trim_clips coerente."
+    ),
+    "trim_word_mismatch": (
+        "Confira expected_start_word/expected_end_before_word com "
+        "cut_transcript(include_words=True) e corrija o índice da palavra."
+    ),
+    "trim_index_out_of_range": (
+        "Use índices de palavra dentro de 0..len(words) conforme "
+        "cut_transcript(include_words=True) antes de repetir o cut_plan."
+    ),
+    "overlapping_excisions": (
+        "Separe ou una excise_ranges sobrepostas no mesmo clip_id "
+        "antes de reaplicar o cut_plan."
+    ),
+    "replace_dropped_previous_trims": (
+        'Use update_mode="merge" com add_trim_clips para preservar os '
+        "trims salvos em cut_plan.json em vez de substituí-los."
+    ),
     "file_not_found": "Confira o caminho do video/work_dir e rode cut_analyze.",
     "executable_not_found": (
         "Instale o FFmpeg/ffprobe e garanta que estao no PATH."
@@ -265,6 +295,42 @@ _FIX_HINTS = {
 }
 
 
+_PLAN_ERROR_CODES = (
+    "trim_bounds_conflict",
+    "trim_word_mismatch",
+    "trim_index_out_of_range",
+    "overlapping_excisions",
+)
+
+
+def _plan_error_code(exc: Exception) -> str:
+    message = str(exc)
+    for token in _PLAN_ERROR_CODES:
+        if token in message:
+            return token
+    if (
+        "trim_start_at_word_index must be less than "
+        "trim_end_before_word_index" in message
+    ):
+        return "trim_bounds_conflict"
+    if "merge_mode_requires_add_params" in message:
+        return "merge_mode_requires_add_params"
+    if isinstance(exc, planner.PlannerError):
+        return "planner_error"
+    return "invalid_plan_args"
+
+
+def _plan_error_payload(exc: Exception) -> dict[str, object]:
+    code = _plan_error_code(exc)
+    return {
+        "ok": False,
+        "tool": "cut_plan",
+        "error_code": code,
+        "error": f"{type(exc).__name__}: {exc}",
+        "fix_hint": _FIX_HINTS.get(code, _FIX_HINTS["internal_error"]),
+    }
+
+
 def _tool_error(fn: Callable[..., dict[str, object]], exc: Exception) -> dict[str, object]:
     if isinstance(exc, MediaError):
         code = exc.code or "media_error"
@@ -285,11 +351,22 @@ def _tool_error(fn: Callable[..., dict[str, object]], exc: Exception) -> dict[st
         code = "file_not_found"
     elif isinstance(exc, PermissionError):
         code = "output_file_locked"
+    elif isinstance(exc, (planner.PlannerError, ValidationError)):
+        code = _plan_error_code(exc)
     elif isinstance(exc, ValueError) and (
         "merge_mode_requires_add_params" in str(exc)
     ):
         code = "merge_mode_requires_add_params"
-    elif isinstance(exc, (ValueError, TypeError)):
+    elif isinstance(exc, ValueError):
+        code = next(
+            (
+                token
+                for token in _PLAN_ERROR_CODES
+                if token in str(exc)
+            ),
+            "validation_error",
+        )
+    elif isinstance(exc, TypeError):
         code = "validation_error"
     else:
         code = "internal_error"
@@ -1575,7 +1652,7 @@ def _sanitize_trim_dict(item: dict[str, object]) -> dict[str, object]:
     return cleaned
 
 
-def _plan_impl(
+def _plan_impl_core(
     work_dir: str,
     aggressiveness: Aggressiveness,
     cut_mode: CutMode,
@@ -1774,6 +1851,7 @@ def _plan_impl(
     if unchecked_gaps_count:
         advisory_warnings.append("unchecked_long_silent_gaps")
     replace_dropped_previous_trims: list[int] = []
+    replace_dropped_previous_trims_fix_hint = ""
     if update_mode == "replace" and _previous_trim_ids:
         replace_dropped_previous_trims = sorted(
             _previous_trim_ids
@@ -1782,6 +1860,12 @@ def _plan_impl(
         if replace_dropped_previous_trims:
             advisory_warnings.append(
                 "replace_dropped_previous_trims"
+            )
+            replace_dropped_previous_trims_fix_hint = _FIX_HINTS[
+                "replace_dropped_previous_trims"
+            ]
+            next_steps.append(
+                replace_dropped_previous_trims_fix_hint
             )
     report_paths: dict[str, object] = {
         "plan_path": None if dry_run else str(work / "cut_plan.json"),
@@ -1799,7 +1883,7 @@ def _plan_impl(
             else None
         ),
     }
-    return {
+    payload: dict[str, object] = {
         "ok": True,
         "dry_run": dry_run,
         "profile_used": plan.aggressiveness,
@@ -1880,6 +1964,37 @@ def _plan_impl(
         "unchecked_gaps_count": unchecked_gaps_count,
         "report_paths": report_paths,
     }
+    if replace_dropped_previous_trims_fix_hint:
+        payload["fix_hint"] = replace_dropped_previous_trims_fix_hint
+        payload[
+            "replace_dropped_previous_trims_fix_hint"
+        ] = replace_dropped_previous_trims_fix_hint
+    return payload
+
+
+_PLAN_RAISE_FRAGMENTS = (
+    "trim_clips require expected_start_word",
+    "trim_clips require expected_end_before_word",
+    "trim_clips excise_ranges require expected_start_word",
+    "trim_clips excise_ranges require expected_end_before_word",
+    "analysis_16k.wav required for verify_audio=True",
+)
+
+
+@wraps(_plan_impl_core)
+def _plan_impl(
+    *args: Any,
+    **kwargs: Any,
+) -> dict[str, object]:
+    try:
+        return _plan_impl_core(*args, **kwargs)
+    except (planner.PlannerError, ValidationError, ValueError) as exc:
+        message = str(exc)
+        if any(
+            fragment in message for fragment in _PLAN_RAISE_FRAGMENTS
+        ):
+            raise
+        return _plan_error_payload(exc)
 
 
 def _load_plan(work: Path) -> CutPlan:
@@ -3327,41 +3442,44 @@ def cut_plan(
     force_verify: bool = False,
 ) -> dict[str, object]:
     """Build cut_plan.json and cut_audit.md from the analyzed transcript."""
-    return _plan_impl(
-        work_dir,
-        aggressiveness,
-        cut_mode,
-        cut_offset_ms,
-        handle_check,
-        max_pause_ms,
-        min_silence_ms,
-        pad_before_ms,
-        pad_after_ms,
-        auto_drop_hallucinations,
-        auto_drop_retakes,
-        dry_run,
-        discard_ranges=discard_ranges,
-        discard_clip_ids=discard_clip_ids,
-        confirm_keep_clip_ids=confirm_keep_clip_ids,
-        update_mode=update_mode,
-        add_discard_clip_ids=add_discard_clip_ids,
-        remove_discard_clip_ids=remove_discard_clip_ids,
-        add_confirm_keep_clip_ids=add_confirm_keep_clip_ids,
-        require_full_read=require_full_read,
-        trim_clips=trim_clips,
-        add_trim_clips=add_trim_clips,
-        remove_trim_clip_ids=remove_trim_clip_ids,
-        confirm_drop_clip_ids=confirm_drop_clip_ids,
-        add_confirm_drop_clip_ids=add_confirm_drop_clip_ids,
-        confirm_verify_clip_ids=confirm_verify_clip_ids,
-        add_confirm_verify_clip_ids=add_confirm_verify_clip_ids,
-        inspect_long_gaps=inspect_long_gaps,
-        require_trim_words=True,
-        verify_audio=verify_audio,
-        align_scope=align_scope,
-        auto_apply_safe_actions=auto_apply_safe_actions,
-        force_verify=force_verify,
-    )
+    try:
+        return _plan_impl(
+            work_dir,
+            aggressiveness,
+            cut_mode,
+            cut_offset_ms,
+            handle_check,
+            max_pause_ms,
+            min_silence_ms,
+            pad_before_ms,
+            pad_after_ms,
+            auto_drop_hallucinations,
+            auto_drop_retakes,
+            dry_run,
+            discard_ranges=discard_ranges,
+            discard_clip_ids=discard_clip_ids,
+            confirm_keep_clip_ids=confirm_keep_clip_ids,
+            update_mode=update_mode,
+            add_discard_clip_ids=add_discard_clip_ids,
+            remove_discard_clip_ids=remove_discard_clip_ids,
+            add_confirm_keep_clip_ids=add_confirm_keep_clip_ids,
+            require_full_read=require_full_read,
+            trim_clips=trim_clips,
+            add_trim_clips=add_trim_clips,
+            remove_trim_clip_ids=remove_trim_clip_ids,
+            confirm_drop_clip_ids=confirm_drop_clip_ids,
+            add_confirm_drop_clip_ids=add_confirm_drop_clip_ids,
+            confirm_verify_clip_ids=confirm_verify_clip_ids,
+            add_confirm_verify_clip_ids=add_confirm_verify_clip_ids,
+            inspect_long_gaps=inspect_long_gaps,
+            require_trim_words=True,
+            verify_audio=verify_audio,
+            align_scope=align_scope,
+            auto_apply_safe_actions=auto_apply_safe_actions,
+            force_verify=force_verify,
+        )
+    except (planner.PlannerError, ValidationError, ValueError) as exc:
+        return _plan_error_payload(exc)
 
 
 @mcp.tool

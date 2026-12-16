@@ -183,9 +183,19 @@ def _render_kdenlive(args: argparse.Namespace) -> int:
 
 def _qa_sheet(args: argparse.Namespace) -> int:
     try:
+        project_raw = getattr(args, "kdenlive", "") or getattr(
+            args, "project", ""
+        )
+        project = Path(project_raw)
+        raw_output = getattr(args, "output_dir", "") or ""
+        output_dir = (
+            Path(raw_output)
+            if raw_output
+            else project.expanduser().resolve().parent
+        )
         payload = generate_qa_contact_sheet(
-            Path(args.kdenlive),
-            Path(args.output_dir),
+            project,
+            output_dir,
             max_frames=int(args.max_frames),
             timeout_sec=float(args.timeout),
             job_state_path=(
@@ -791,7 +801,7 @@ def _main_inner(argv: list[str] | None = None) -> int:
 
     qa_parser = subparsers.add_parser("qa-sheet")
     qa_parser.add_argument("kdenlive")
-    qa_parser.add_argument("--output-dir", required=True)
+    qa_parser.add_argument("--output-dir", default="")
     qa_parser.add_argument("--max-frames", type=int, default=8)
     qa_parser.add_argument("--timeout", type=float, default=0.0)
     qa_parser.add_argument("--job-state", default=None)

@@ -551,12 +551,21 @@ def test_plan_impl_replace_dropped_previous_trims(
         False,
         True,
         update_mode="replace",
+        trim_clips=[
+            {
+                "clip_id": 1,
+                "trim_end_before_word_index": 1,
+                "expected_end_before_word": "assunto",
+            }
+        ],
     )
 
     assert payload["replace_dropped_previous_trims"] == [2]
     assert "replace_dropped_previous_trims" in payload[  # type: ignore[operator]
         "advisory_warnings"
     ]
+    assert "merge" in str(payload.get("fix_hint", ""))
+    assert "add_trim_clips" in str(payload.get("fix_hint", ""))
 
     empty_dir = tmp_path / "sem plano anterior"
     empty_dir.mkdir()
@@ -838,31 +847,31 @@ def _flagged_clip(
 
 
 def test_merge_mode_rejects_non_add_params(tmp_path: Path) -> None:
-    with pytest.raises(
-        ValueError, match="merge_mode_requires_add_params"
-    ):
-        mcp_server._plan_impl(
-            str(tmp_path / "work"),
-            "balanced",
-            "hard",
-            120,
-            True,
-            None,
-            None,
-            None,
-            None,
-            True,
-            False,
-            False,
-            update_mode="merge",
-            trim_clips=[
-                {
-                    "clip_id": 1,
-                    "trim_start_at_word_index": 1,
-                    "expected_start_word": "x",
-                }
-            ],
-        )
+    rejected = mcp_server._plan_impl(
+        str(tmp_path / "work"),
+        "balanced",
+        "hard",
+        120,
+        True,
+        None,
+        None,
+        None,
+        None,
+        True,
+        False,
+        False,
+        update_mode="merge",
+        trim_clips=[
+            {
+                "clip_id": 1,
+                "trim_start_at_word_index": 1,
+                "expected_start_word": "x",
+            }
+        ],
+    )
+    assert rejected["ok"] is False
+    assert rejected["error_code"] == "merge_mode_requires_add_params"
+    assert rejected["fix_hint"]
 
     def _dummy() -> dict[str, object]:
         return {}
@@ -1399,23 +1408,25 @@ def test_merge_mode_accepts_confirm_verify_and_keep(
     assert captured["confirm_keep_clip_ids"] is None
     assert 2 in captured["add_confirm_keep_clip_ids"]  # type: ignore[operator]
 
-    with pytest.raises(ValueError, match="merge_mode_requires_add_params"):
-        mcp_server._plan_impl(
-            str(tmp_path),
-            "balanced",
-            "hard",
-            120,
-            True,
-            None,
-            None,
-            None,
-            None,
-            True,
-            False,
-            True,
-            update_mode="merge",
-            discard_clip_ids=[1],
-        )
+    rejected = mcp_server._plan_impl(
+        str(tmp_path),
+        "balanced",
+        "hard",
+        120,
+        True,
+        None,
+        None,
+        None,
+        None,
+        True,
+        False,
+        True,
+        update_mode="merge",
+        discard_clip_ids=[1],
+    )
+    assert rejected["ok"] is False
+    assert rejected["error_code"] == "merge_mode_requires_add_params"
+    assert rejected["fix_hint"]
 
 
 def test_plan_impl_gate_evaluated_false_on_aligner_error(
@@ -2655,6 +2666,235 @@ def test_verify_local_probe_refines_suggestion_when_phrase_missing(
     assert float(suggestion["end_sec"]) > float(
         suggestion["start_sec"]
     )
+
+
+def test_plan_impl_structured_planner_and_validation_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import ValidationError
+
+    from vf_cut.planner_trims import PlannerError
+
+    cases = [
+        (PlannerError("trim_word_mismatch: boom"), "trim_word_mismatch"),
+        (
+            PlannerError("trim_index_out_of_range: boom"),
+            "trim_index_out_of_range",
+        ),
+        (
+            PlannerError("overlapping_excisions: boom"),
+            "overlapping_excisions",
+        ),
+        (PlannerError("generic boom"), "planner_error"),
+        (ValueError("bad argument"), "invalid_plan_args"),
+    ]
+    try:
+        models.ClipTrim.model_validate({})
+    except ValidationError as exc:
+        cases.append((exc, "invalid_plan_args"))
+    for exc, expected_code in cases:
+        def _raise(*_args, _exc=exc, **_kwargs):
+            raise _exc
+
+        monkeypatch.setattr(
+            mcp_server.planner, "build_cut_plan", _raise
+        )
+        payload = mcp_server._plan_impl(
+            str(tmp_path),
+            "balanced",
+            "hard",
+            120,
+            True,
+            None,
+            None,
+            None,
+            None,
+            True,
+            False,
+            True,
+        )
+        assert payload["ok"] is False
+        assert payload["error_code"] == expected_code
+        assert payload["fix_hint"]
+        assert payload["error_code"] != "internal_error"
+
+
+def test_merge_add_trim_clips_conflict_returns_structured_error(
+    tmp_path: Path,
+) -> None:
+    info = _fake_media(tmp_path)
+    clips = [_word_clip(1, "um dois tres quatro", 0.0, 2.0)]
+    work = tmp_path / "work_trim_conflict"
+    _write_work_files(work, info, clips)
+    planner.build_cut_plan(work, clips=clips, dry_run=False)
+    plan_payload = json.loads(
+        (work / "cut_plan.json").read_text(encoding="utf-8")
+    )
+    plan_payload["applied_trims"] = [
+        models.ClipTrim(
+            clip_id=1,
+            trim_start_at_word_index=3,
+            expected_start_word="quatro",
+            force=True,
+        ).model_dump(mode="json")
+    ]
+    (work / "cut_plan.json").write_text(
+        json.dumps(plan_payload), encoding="utf-8"
+    )
+
+    payload = mcp_server._plan_impl(
+        str(work),
+        "balanced",
+        "hard",
+        120,
+        True,
+        None,
+        None,
+        None,
+        None,
+        True,
+        False,
+        True,
+        update_mode="merge",
+        add_trim_clips=[
+            {
+                "clip_id": 1,
+                "trim_end_before_word_index": 1,
+                "expected_end_before_word": "dois",
+            }
+        ],
+    )
+
+    assert payload["ok"] is False
+    assert payload["error_code"] == "trim_bounds_conflict"
+    assert payload["fix_hint"]
+    assert payload["error_code"] != "internal_error"
+
+
+def test_merge_realigns_restored_clip_in_aligned_ids(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wave as wav_module
+
+    info = _fake_media(tmp_path)
+    work = tmp_path / "work_restore_align"
+    clips = [
+        _word_clip(84, "primeira fala descartada", 0.0, 2.0),
+        _word_clip(85, "a fala restaurada importante", 2.5, 4.0),
+    ]
+    _write_work_files(work, info, clips)
+    wav_path = work / "analysis_16k.wav"
+    with wav_module.open(str(wav_path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(b"\x00\x00" * 16000)
+    first = planner.build_cut_plan(
+        work,
+        clips=clips,
+        discard_clip_ids=[85],
+        auto_drop_hallucinations=True,
+    )
+    assert 85 in first.dropped_clip_ids
+
+    captured: dict[str, object] = {}
+
+    def fake_align(clips_in, ids, _audio, _work, **_kwargs):
+        captured["ids"] = set(ids)
+        return list(clips_in), sorted(ids), None
+
+    monkeypatch.setattr(
+        planner.aligner, "align_clips_for_trims", fake_align
+    )
+    merged = planner.build_cut_plan(
+        work,
+        clips=clips,
+        update_mode="merge",
+        add_discard_clip_ids=[84],
+        remove_discard_clip_ids=[85],
+        auto_drop_hallucinations=True,
+        align_scope="all_kept",
+    )
+    assert 85 not in merged.dropped_clip_ids
+    assert 84 in merged.dropped_clip_ids
+    assert 85 in merged.aligned_clip_ids
+    assert captured["ids"] == {85}
+
+
+def test_canonical_number_equivalence_and_destructive_warning() -> None:
+    assert planner_gates._canonical_number_token("quatro") == "4"
+    assert planner_gates._canonical_number_token("4") == "4"
+    assert planner_gates._canonical_number_token("dezoito") == "18"
+    assert planner_gates._canonical_number_token("noventa") == "90"
+    assert planner_gates._canonical_number_token("cento") == "100"
+    assert planner_gates._canonical_number_token("mil") == "1000"
+    assert planner_gates._tokens_match("quatro", "4") is True
+    assert planner_gates._tokens_match("4", "4") is True
+    assert planner_gates._tokens_match("quatro", "cinco") is False
+    dropped = _word_clip(35, "Esses foram os 4 países", 0.0, 2.0)
+    covered = _word_clip(36, "quatro países diferentes", 2.1, 4.0)
+    covered_warnings = planner._destructive_drop_warnings(
+        [dropped, covered],
+        {35},
+        {36},
+        set(),
+        source_clips=[dropped, covered],
+    )
+    assert not any(
+        warning.clip_id == 35
+        and "dado numérico/data exclusivo" in warning.note
+        for warning in covered_warnings
+    )
+    uncovered = _word_clip(36, "cinco países diferentes", 2.1, 4.0)
+    uncovered_warnings = planner._destructive_drop_warnings(
+        [dropped, uncovered],
+        {35},
+        {36},
+        set(),
+        source_clips=[dropped, uncovered],
+    )
+    assert any(
+        warning.clip_id == 35
+        and "dado numérico/data exclusivo" in warning.note
+        for warning in uncovered_warnings
+    )
+
+
+def test_glossary_filters_colloquial_noise_and_requires_recurrence() -> None:
+    clip = _word_clip(
+        1,
+        "usamos SkyDrive hoje e AgentTab sempre com OpenAI tambem "
+        "nem meio resolve escreve bonitinho "
+        "nem meio resolve escreve bonitinho "
+        "nem meio resolve escreve bonitinho "
+        "kubernetes kubernetes kubernetes casa casa",
+        0.0,
+        12.0,
+    )
+    candidates = asr.extract_post_transcript_glossary_candidates(
+        [clip], []
+    )
+    folded = {
+        " ".join(asr._normalize_tokens(item)) for item in candidates
+    }
+    assert any("skydrive" in item for item in folded)
+    assert any("agenttab" in item for item in folded)
+    assert any("openai" in item for item in folded)
+    assert any("kubernetes" in item for item in folded)
+    assert not any(
+        noise in item
+        for item in folded
+        for noise in (
+            "nem",
+            "meio",
+            "resolve",
+            "escreve",
+            "bonitinho",
+        )
+    )
+    assert "casa" not in folded
 
 
 def test_glossary_candidates_block_portuguese_stopwords() -> None:

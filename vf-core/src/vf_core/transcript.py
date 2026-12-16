@@ -569,6 +569,82 @@ def _apply_fuzzy_glossary_token(
         words[best_index].word = canonical
 
 
+def _apply_multi_word_replacements(
+    words: list[EditedWord],
+    replacements: list[tuple[tuple[str, ...], str]],
+) -> list[EditedWord]:
+    """Apply multi-word replacements to word spans preserving timestamps."""
+    result = words
+    for key_tokens, value in replacements:
+        width = len(key_tokens)
+        if width < 2:
+            continue
+        index = 0
+        while index <= len(result) - width:
+            folded_span = tuple(
+                " ".join(_match_tokens(result[index + offset].word))
+                for offset in range(width)
+            )
+            if folded_span != key_tokens:
+                index += 1
+                continue
+            replacement = str(value).strip()
+            pieces = replacement.split()
+            if len(pieces) == width:
+                for offset, piece in enumerate(pieces):
+                    result[index + offset].word = piece
+                index += width
+                continue
+            first = result[index]
+            last = result[index + width - 1]
+            first.word = replacement
+            first.edited_end_sec = last.edited_end_sec
+            first.source_end_sec = last.source_end_sec
+            del result[index + 1 : index + width]
+            index += 1
+    return result
+
+
+def _replace_folded_phrases(
+    text: str,
+    replacements: list[tuple[tuple[str, ...], str]],
+) -> str:
+    """Accent/case-insensitive phrase replacement preserving separators."""
+    if not text or not replacements:
+        return text
+    matches = list(
+        re.finditer(r"[^\W_]+", text, flags=re.UNICODE)
+    )
+    if not matches:
+        return text
+    folded = [
+        " ".join(_match_tokens(match.group(0))) for match in matches
+    ]
+    pieces: list[str] = []
+    cursor = 0
+    index = 0
+    while index < len(matches):
+        replaced = False
+        for key_tokens, value in replacements:
+            width = len(key_tokens)
+            if index + width > len(matches):
+                continue
+            if tuple(folded[index : index + width]) != key_tokens:
+                continue
+            start = matches[index].start()
+            end = matches[index + width - 1].end()
+            pieces.append(text[cursor:start])
+            pieces.append(str(value).strip())
+            cursor = end
+            index += width
+            replaced = True
+            break
+        if not replaced:
+            index += 1
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
 def sanitize_transcript_text(
     transcript: EditedTranscript,
     *,
@@ -588,14 +664,40 @@ def sanitize_transcript_text(
         parts = str(term).split()
         if parts:
             canonical_terms.append(parts)
-    folded_replacements = {
-        " ".join(_match_tokens(key)): value
-        for key, value in (replacements or {}).items()
+    folded_replacements: dict[str, str] = {}
+    for key, value in (replacements or {}).items():
+        tokens = _match_tokens(str(key))
+        if tokens:
+            folded_replacements[" ".join(tokens)] = str(value)
+    single_replacements = {
+        key: value
+        for key, value in folded_replacements.items()
+        if " " not in key
     }
+    multi_replacements = sorted(
+        (
+            (tuple(key.split()), value)
+            for key, value in folded_replacements.items()
+            if " " in key
+        ),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+    all_replacements = sorted(
+        (
+            (tuple(key.split()), value)
+            for key, value in folded_replacements.items()
+        ),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
     for sentence in result.sentences:
         if sentence.words:
             sentence.words = _clean_word_texts(
-                sentence.words, folded_replacements
+                sentence.words, single_replacements
+            )
+            sentence.words = _apply_multi_word_replacements(
+                sentence.words, multi_replacements
             )
             if canonical_terms:
                 sentence.words = _apply_glossary_terms(
@@ -607,6 +709,7 @@ def sanitize_transcript_text(
         else:
             text = " ".join(str(sentence.text or "").split())
             text = re.sub(r" +([,.;:!?%])", r"\1", text)
+            text = _replace_folded_phrases(text, all_replacements)
             for canonical in canonical_terms:
                 folded_term = _match_tokens(" ".join(canonical))
                 if folded_term:

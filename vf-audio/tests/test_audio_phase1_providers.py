@@ -1173,6 +1173,56 @@ def test_cleanup_unused_audio_pool(tmp_path: Path) -> None:
         cleanup_unused_audio_pool(tmp_path / "missing manifest out")
 
 
+def test_cleanup_unused_audio_pool_preserves_non_audio_files(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "cleanup protected out"
+    pool = output / "audio_pool"
+    pool.mkdir(parents=True)
+    (pool / "used.wav").write_bytes(b"used")
+    (pool / "orphan.wav").write_bytes(b"orphan")
+    (pool / "orphan_upper.MP3").write_bytes(b"orphan-mp3")
+    (pool / "progress.json").write_text("{}", encoding="utf-8")
+    (pool / "progress_audio.json").write_text(
+        "{}", encoding="utf-8"
+    )
+    (pool / "audio_catalog.json").write_text("{}", encoding="utf-8")
+    (pool / "review_audio.html").write_text(
+        "<html></html>", encoding="utf-8"
+    )
+    (pool / "notes.txt").write_text("keep", encoding="utf-8")
+    manifests_dir = output / "manifests"
+    manifests_dir.mkdir()
+    (manifests_dir / "audio.json").write_text(
+        json.dumps(
+            {
+                "stage": "audio",
+                "assets": [
+                    {
+                        "asset_id": "used",
+                        "path": str((pool / "used.wav").resolve()),
+                    }
+                ],
+                "meta": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = cleanup_unused_audio_pool(output)
+
+    assert sorted(result["removed"]) == ["orphan.wav", "orphan_upper.MP3"]
+    assert (pool / "used.wav").is_file()
+    for preserved in (
+        "progress.json",
+        "progress_audio.json",
+        "audio_catalog.json",
+        "review_audio.html",
+        "notes.txt",
+    ):
+        assert (pool / preserved).is_file(), preserved
+
+
 def _coverr_handler(
     music_bytes: bytes, calls: dict[str, int]
 ) -> httpx.MockTransport:

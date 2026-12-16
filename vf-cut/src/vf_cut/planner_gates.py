@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from difflib import SequenceMatcher
 from typing import Literal
@@ -54,6 +55,8 @@ _ORDINALS = frozenset(
 
 _PT_NUMBER_WORDS = {
     "zero": "0",
+    "um": "1",
+    "uma": "1",
     "dois": "2",
     "duas": "2",
     "tres": "3",
@@ -70,11 +73,23 @@ _PT_NUMBER_WORDS = {
     "catorze": "14",
     "quatorze": "14",
     "quinze": "15",
+    "dezasseis": "16",
+    "dezesseis": "16",
+    "dezassete": "17",
+    "dezessete": "17",
+    "dezoito": "18",
+    "dezanove": "19",
+    "dezenove": "19",
     "vinte": "20",
     "trinta": "30",
     "quarenta": "40",
     "cinquenta": "50",
+    "sessenta": "60",
+    "setenta": "70",
+    "oitenta": "80",
+    "noventa": "90",
     "cem": "100",
+    "cento": "100",
     "mil": "1000",
 }
 
@@ -97,6 +112,24 @@ _PT_MONTHS = frozenset(
 )
 
 
+def _canonical_number_token(token: str) -> str:
+    """Canonical decimal string for digit/number words, else the token."""
+    text = str(token or "").strip()
+    if not text:
+        return text
+    folded = unicodedata.normalize("NFKD", text.casefold())
+    folded = "".join(
+        char for char in folded if not unicodedata.combining(char)
+    )
+    if folded.isdigit():
+        try:
+            return str(int(folded))
+        except ValueError:
+            return folded
+    mapped = _PT_NUMBER_WORDS.get(folded)
+    return mapped if mapped is not None else text
+
+
 def _clip_numbers_match(left: list[str], right: list[str]) -> bool:
     return _clip_number_tokens(left) == _clip_number_tokens(right)
 
@@ -106,6 +139,8 @@ def _clip_number_tokens(tokens: Sequence[str]) -> list[str]:
     for token in tokens:
         if token.isdigit():
             numbers.append(str(int(token)))
+            continue
+        if token in {"um", "uma"}:
             continue
         value = _PT_NUMBER_WORDS.get(token)
         if value is not None:
@@ -140,6 +175,10 @@ def _is_content_token(token: str) -> bool:
 
 def _tokens_match(left: str, right: str) -> bool:
     if left == right:
+        return True
+    canonical_left = _canonical_number_token(left)
+    canonical_right = _canonical_number_token(right)
+    if canonical_left.isdigit() and canonical_left == canonical_right:
         return True
     if len(left) >= 5 and len(right) >= 5:
         if left[:5] == right[:5]:
@@ -1788,14 +1827,14 @@ def _destructive_drop_warnings(
         tokens = _clip_text_tokens(clip.text)
         content = _clip_content_tokens(tokens)
         special = [
-            token
+            _canonical_number_token(token)
             for token in tokens
             if (token.isdigit() and token not in {"0", "1"})
             or token in _PT_MONTHS
         ]
         if special:
             nearby_tokens = {
-                token
+                _canonical_number_token(token)
                 for other in kept
                 if abs(other.start_sample - clip.start_sample)
                 <= DROP_COVERAGE_WINDOW_SEC * SAMPLE_RATE

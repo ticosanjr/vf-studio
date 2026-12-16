@@ -614,7 +614,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.16.0"
+    assert health_payload["version"] == "1.17.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -700,7 +700,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.16.0" in wrapper
+        assert "v1.17.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -1347,14 +1347,118 @@ def test_apply_writes_intermediate_snapshots_for_non_html_items(
         for completed, ids in snapshots
         if completed > 0
     ]
-    assert [completed for completed, _ids in progress] == [1, 2, 3]
-    assert progress[0][1] == ["persp_snap"]
-    assert progress[1][1] == ["persp_snap", "fx_snap"]
-    assert progress[2][1] == [
+    assert list(dict.fromkeys(completed for completed, _ids in progress)) == [
+        1,
+        2,
+        3,
+    ]
+    latest_by_completed: dict[int, list[str]] = {}
+    for completed, ids in progress:
+        latest_by_completed[completed] = ids
+    assert latest_by_completed[1] == ["persp_snap"]
+    assert latest_by_completed[2] == ["persp_snap", "fx_snap"]
+    assert latest_by_completed[3] == [
         "persp_snap",
         "fx_snap",
         "persp_snap2",
     ]
+
+
+def test_apply_matte_timeout_sec_and_live_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_core.ffmpeg import probe_media
+
+    import vf_motion.pipeline as pipeline_module
+
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    fixture = _make_webm_fixture(tmp_path / "sign_fixture.webm", alpha=True)
+    output = tmp_path / "matte live out"
+
+    def fake_render_graphic(*, dest, **kwargs):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(fixture.read_bytes())
+        return probe_media(dest)
+
+    seen: dict = {}
+
+    def fake_matte(source_video, source_segments, output_webm, **kwargs):
+        seen["timeout_sec"] = kwargs.get("timeout_sec")
+        seen["progress_callback"] = callable(kwargs.get("progress_callback"))
+        snap_path = pipeline_module._motion_result_path(output)
+        snapshot = json.loads(snap_path.read_text(encoding="utf-8"))
+        seen["current_item"] = snapshot.get("current_item")
+        seen["eta_present"] = "eta_sec" in snapshot
+        callback = kwargs.get("progress_callback")
+        if callback is not None:
+            callback(1, 15, "matte frame 2")
+            updated = json.loads(snap_path.read_text(encoding="utf-8"))
+            seen["post_callback_current_item"] = updated.get("current_item")
+        output_webm.write_bytes(fixture.read_bytes())
+        return probe_media(output_webm)
+
+    monkeypatch.setattr(
+        pipeline_module, "_render_graphic", fake_render_graphic
+    )
+    monkeypatch.setattr(
+        pipeline_module, "render_foreground_alpha_webm_from_segments", fake_matte
+    )
+    result = apply_motion_project(
+        output_dir=output,
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "tb01",
+                "kind": "text_behind",
+                "start_sec": 4.0,
+                "end_sec": 6.0,
+                "text": "SINAL",
+            }
+        ],
+        matte_timeout_sec=240.0,
+        per_item_timeout_sec=45.0,
+        matte_segment_fn=_fake_segment,
+    )
+    assert result.status == "completed"
+    assert seen["timeout_sec"] == 240.0
+    assert seen["current_item"] == "tb01"
+    assert seen["post_callback_current_item"] == "tb01"
+    assert seen["progress_callback"] is True
+    assert seen["eta_present"] is True
+
+
+def test_apply_invalid_matte_timeout_sec_fails_closed(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    item = {
+        "asset_id": "fx_valid",
+        "kind": "camera_fx",
+        "effect": "zoom_in",
+        "start_sec": 0.5,
+        "end_sec": 1.5,
+    }
+    for index, bad_value in enumerate((0.0, -5.0)):
+        with pytest.raises(
+            ValueError, match="invalid_matte_timeout_sec"
+        ):
+            apply_motion_project(
+                output_dir=tmp_path / f"invalid matte {index}",
+                job_state_path=job_path,
+                items=[item],
+                matte_timeout_sec=bad_value,
+            )
+    payload = mcp_server.motion_apply_impl(
+        output_dir=str(tmp_path / "invalid matte mcp"),
+        items=[item],
+        job_state_path=str(job_path),
+        matte_timeout_sec=0.0,
+    )
+    assert payload["ok"] is False
+    assert payload["error_code"] == "invalid_matte_timeout_sec"
 
 
 def test_perspective_inherits_creator_from_broll_catalog(
@@ -2714,7 +2818,7 @@ def test_resolve_face_safe_dock_sides_and_center_never_auto() -> None:
     ) == "bottom"
 
 
-def test_resolve_face_safe_dock_screen_recording_warns() -> None:
+def test_resolve_face_safe_dock_screen_recording_edges_no_warning() -> None:
     from vf_core.scene_map import SceneMap
 
     from vf_motion.models import MotionPlacement as _MP
@@ -2738,10 +2842,8 @@ def test_resolve_face_safe_dock_screen_recording_warns() -> None:
     )
     assert _resolve_face_safe_dock(
         graphic, screen, 0, warnings
-    ) == "top_right"
-    assert warnings == [
-        "motion_graphic_over_screen_recording:g_screen"
-    ]
+    ) == "top_left"
+    assert warnings == []
     footer = _MP(
         kind="graphic",
         asset_id="g_screen2",
@@ -2754,9 +2856,7 @@ def test_resolve_face_safe_dock_screen_recording_warns() -> None:
     assert _resolve_face_safe_dock(
         footer, screen, 0, warnings2
     ) == "bottom"
-    assert warnings2 == [
-        "motion_graphic_over_screen_recording:g_screen2"
-    ]
+    assert warnings2 == []
 
 
 def test_webm_cache_digest_includes_dock() -> None:

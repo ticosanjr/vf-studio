@@ -1,4 +1,4 @@
-# vf-motion v1.16.0
+# vf-motion v1.17.0
 
 Gráficos Web Animation com alfa real, perspectiva 2.5D e Texto Atrás do
 Apresentador, compilados cumulativamente no `.kdenlive` em modo
@@ -29,7 +29,8 @@ vf-motion templates
 vf-motion render-graphic --output-dir ./motion --template kpi_counter \
   --params '{"value_to": 42, "label": "receita"}' --name kpi_01
 vf-motion apply --output-dir ./motion \
-  --job-state ./work/job_state.json --items ./items.json
+  --job-state ./work/job_state.json --items ./items.json \
+  --matte-timeout 240
 vf-motion render ./motion/projeto_motion.kdenlive ./motion/preview.mp4 --mode preview
 ```
 
@@ -48,13 +49,17 @@ vf-motion render ./motion/projeto_motion.kdenlive ./motion/preview.mp4 --mode pr
   `asset_id` opcional (auto `g01`/`persp01`/`tb01`), `anchor_text`
   sincroniza à palavra falada, `enforce_reading_time` garante leitura
   mínima e `local_path` de WebM com alfa pré-renderizado é reusado sem
-  re-renderizar.
+  re-renderizar; `matte_timeout_sec` (> 0) controla o timeout do matte
+  separado de `per_item_timeout_sec`, o matte padrão roda até 15 fps
+  preservando a duração e snapshots ao vivo (`motion_apply_result.json`)
+  atualizam `current_item`/`eta_sec` desde o início de cada item.
 - `motion_suggest_camera_fx` — sugere `camera_fx` na V1 (9 efeitos:
   `zoom_in`, `zoom_out`, `punch_in`, `punch_out`, `drift_pan`,
   `jump_punch_in`, `snap_zoom_in`, `snap_zoom_out`, `micro_drift`) somente
   em ênfases semânticas reais da fala (hook, pivô de contraste, métrica
   com unidade, pergunta direta, fechamento/CTA), desviando de B-roll e
-  WebMs; aplicado via `kind="camera_fx"` no `motion_apply`.
+  WebMs; toda sugestão carrega `spoken_text` real e `allow_cadence_fill=False`
+  desliga os fills periódicos; aplicado via `kind="camera_fx"` no `motion_apply`.
 - `motion_render` — render opt-in via `melt`.
 
 ## Efeitos
@@ -68,9 +73,13 @@ vf-motion render ./motion/projeto_motion.kdenlive ./motion/preview.mp4 --mode pr
   reutilizada em applies com vários gráficos.
 - 2.5D: presets `tilt_left`/`tilt_right` via `frei0r.c0rners`.
 - Texto Atrás do Apresentador: letreiro atrás do apresentador recortado
-  (janela ≤ 8 s) com máscara suavizada; com `fallback_on_matte_error=True`,
+  (janela ≤ 8 s) com máscara suavizada; matte padrão até 15 fps (duração
+  preservada no WebM) e orçamento automático de timeout proporcional;
+  `matte_timeout_sec` configurável; com `fallback_on_matte_error=True`,
   falhas de extração do matte (`ValueError`/`CoreMediaError`/`OSError`)
   preservam o letreiro com alfa real e não abortam o lote.
+- Dock face-safe: `dock="auto"` nunca cobre o rosto; em gravação de tela
+  usa bordas não intrusivas (`bottom`/`top_left`) sem warning falso.
 
 ## Desenvolvimento
 

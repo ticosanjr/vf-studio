@@ -39,8 +39,16 @@ USER_AGENT = (
     "VFStudio/2.0 (https://github.com/ticosanjr/vf-studio; "
     "contact@bernardes.ai) httpx"
 )
-MAX_VIDEO_BYTES = 40 * 1024 * 1024
+_DEFAULT_MAX_VIDEO_BYTES = 40 * 1024 * 1024
+MAX_VIDEO_BYTES = _DEFAULT_MAX_VIDEO_BYTES
+MAX_DOWNLOAD_BYTES = _DEFAULT_MAX_VIDEO_BYTES
 MAX_VIDEO_DURATION_SEC = 180.0
+
+
+def _max_video_bytes_limit() -> int:
+    if MAX_DOWNLOAD_BYTES != _DEFAULT_MAX_VIDEO_BYTES:
+        return int(MAX_DOWNLOAD_BYTES)
+    return int(MAX_VIDEO_BYTES)
 _UNSAFE_CONTENT_TERMS = (
     "shooting",
     "gunman",
@@ -298,13 +306,11 @@ def _relevance_score(query: str, title: str) -> float:
 
 def _resolution_bonus(width: int) -> float:
     """Deterministic image-resolution ranking bonus (tie-break)."""
-    if width <= 0:
-        return 0.0
     if width >= 1920:
-        return 0.25
-    if width >= 1280:
-        return 0.05
-    return -0.12
+        return 3.0
+    if width >= 1600:
+        return 0.0
+    return -1.5
 
 
 def _license_version_from_text(raw: object) -> str:
@@ -416,6 +422,61 @@ def _pexels_candidates(
     return candidates
 
 
+def _pixabay_stream_size(entry: dict[str, Any]) -> int:
+    raw = entry.get("size")
+    try:
+        return int(raw) if raw not in (None, "") else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _pixabay_stream_fits(entry: dict[str, Any]) -> bool:
+    if not entry.get("url"):
+        return False
+    size = _pixabay_stream_size(entry)
+    return size <= _max_video_bytes_limit()
+
+
+def _pixabay_medium_dims_ok(entry: dict[str, Any]) -> bool:
+    try:
+        width = int(entry.get("width") or 0)
+        height = int(entry.get("height") or 0)
+    except (TypeError, ValueError):
+        return False
+    return width >= 1280 and height >= 720
+
+
+def _pixabay_video_stream(
+    videos: Any,
+) -> dict[str, Any] | None:
+    if not isinstance(videos, dict):
+        return None
+    large = videos.get("large")
+    medium = videos.get("medium")
+    large = large if isinstance(large, dict) else {}
+    medium = medium if isinstance(medium, dict) else {}
+    if large.get("url"):
+        if _pixabay_stream_fits(large):
+            return large
+        if medium.get("url") and _pixabay_medium_dims_ok(medium):
+            return medium
+    for name in ("large", "medium", "small", "tiny"):
+        entry = videos.get(name)
+        if not isinstance(entry, dict) or not entry.get("url"):
+            continue
+        if name == "large" and not _pixabay_stream_fits(entry):
+            continue
+        if name == "medium" and not _pixabay_medium_dims_ok(entry):
+            continue
+        if _pixabay_stream_fits(entry):
+            return entry
+    for name in ("medium", "large"):
+        entry = videos.get(name)
+        if isinstance(entry, dict) and entry.get("url"):
+            return entry
+    return None
+
+
 def _pixabay_candidates(
     client: httpx.Client,
     query: str,
@@ -448,13 +509,7 @@ def _pixabay_candidates(
                 item.get("tags"),
             ):
                 continue
-            videos = item.get("videos") or {}
-            chosen: dict[str, Any] | None = None
-            for name in ("large", "medium", "small", "tiny"):
-                entry = videos.get(name) or {}
-                if entry.get("url"):
-                    chosen = entry
-                    break
+            chosen = _pixabay_video_stream(item.get("videos"))
             if chosen is None:
                 continue
             candidates.append(
@@ -962,6 +1017,7 @@ def _download_with_limit(
     *,
     is_video: bool,
 ) -> int:
+    max_video_bytes = _max_video_bytes_limit()
     if is_video:
         try:
             head = client.head(url, timeout=60.0)
@@ -974,7 +1030,7 @@ def _download_with_limit(
                     declared = int(length_header)
                 except ValueError:
                     declared = 0
-                if declared > MAX_VIDEO_BYTES:
+                if declared > max_video_bytes:
                     raise ValueError("broll_video_too_large")
     total = 0
     with client.stream("GET", url, timeout=60.0) as response:
@@ -984,7 +1040,7 @@ def _download_with_limit(
                 if not chunk:
                     continue
                 total += len(chunk)
-                if is_video and total > MAX_VIDEO_BYTES:
+                if is_video and total > max_video_bytes:
                     raise ValueError("broll_video_too_large")
                 handle.write(chunk)
     return total
@@ -1326,19 +1382,53 @@ def _provider_order(
     providers: Sequence[str] | None,
     query: str = "",
 ) -> list[str]:
-    default = ["pexels", "pixabay"]
     if kind == "image":
-        default.extend(
-            ["unsplash", "openverse", "wikimedia", "local"]
-        )
-    else:
-        default.extend(
-            ["coverr", "wikimedia", "archive", "nasa", "local"]
-        )
+        image_allowed = {
+            "unsplash",
+            "pexels",
+            "pixabay",
+            "openverse",
+            "wikimedia",
+            "local",
+        }
+        image_base = [
+            "unsplash",
+            "pexels",
+            "pixabay",
+            "openverse",
+            "wikimedia",
+            "local",
+        ]
+        priority = [
+            name
+            for name, env_name in (
+                ("unsplash", "UNSPLASH_ACCESS_KEY"),
+                ("pexels", "PEXELS_API_KEY"),
+                ("pixabay", "PIXABAY_API_KEY"),
+            )
+            if os.environ.get(env_name)
+        ]
+        default = [
+            *priority,
+            *(
+                name
+                for name in image_base
+                if name not in priority
+            ),
+        ]
+        if providers is None:
+            return default
+        return [
+            name for name in providers if name in image_allowed
+        ]
+    default = ["pexels", "pixabay"]
+    default.extend(
+        ["coverr", "wikimedia", "archive", "nasa", "local"]
+    )
     if providers is None:
         # Explicit allowlist always wins; without one, NASA only
         # serves space-themed queries.
-        if kind == "video" and not _is_space_query(query):
+        if not _is_space_query(query):
             default = [name for name in default if name != "nasa"]
         return default
     allowed = set(default)
@@ -2083,10 +2173,19 @@ def search_broll(
                     OSError,
                     ValueError,
                 ) as exc:
-                    warnings.append(
-                        f"{provider}: "
-                        f"{type(exc).__name__}: {exc}"
-                    )
+                    if (
+                        isinstance(exc, ValueError)
+                        and "broll_video_too_large" in str(exc)
+                    ):
+                        warnings.append(
+                            "broll_video_too_large_skipped:"
+                            f"{candidate.candidate_id}"
+                        )
+                    else:
+                        warnings.append(
+                            f"{provider}: "
+                            f"{type(exc).__name__}: {exc}"
+                        )
                     continue
                 results.append(validated)
                 if (

@@ -239,6 +239,21 @@ def _clip_ids_at(
     return []
 
 
+def _clip_ids_at_half_open(
+    mapping: Sequence[dict[str, object]],
+    edit_sec: float,
+) -> list[int]:
+    sample = int(round(edit_sec * VERIFY_SAMPLE_RATE))
+    for item in mapping:
+        if (
+            int(item["edit_start_sample"])
+            <= sample
+            < int(item["edit_end_sample"])
+        ):
+            return list(item["clip_ids"])  # type: ignore[arg-type]
+    return _clip_ids_at(mapping, edit_sec)
+
+
 def _dead_silences(
     audio: np.ndarray,
     mapping: Sequence[dict[str, object]],
@@ -913,6 +928,13 @@ def _heard_repetitions(
                 f"{heard[index].get('word')}"
             )
             clip_ids = _clip_ids_at(mapping, edit_sec)
+            boundary_action = _boundary_heard_tail_action(
+                mapping,
+                clips_by_id,
+                first_sec=previous_sec,
+                second_sec=edit_sec,
+                phrase_tokens=[token],
+            )
             item: dict[str, object] = {
                 "kind": "consecutive_word",
                 "words": phrase,
@@ -923,10 +945,8 @@ def _heard_repetitions(
                     clip_ids,
                     clips_by_id,
                 ),
-                "suggested_action": _repetition_action(
-                    mapping,
-                    edit_sec,
-                ),
+                "suggested_action": boundary_action
+                or _repetition_action(mapping, edit_sec),
             }
             _attach_discard_suggestion(
                 item,
@@ -996,6 +1016,13 @@ def _heard_repetitions(
                 continue
             seen.add(key)
             clip_ids = _clip_ids_at(mapping, right_sec)
+            boundary_action = _boundary_heard_tail_action(
+                mapping,
+                clips_by_id,
+                first_sec=edit_sec,
+                second_sec=right_sec,
+                phrase_tokens=list(gram),
+            )
             item = {
                 "kind": "ngram_repeat",
                 "words": phrase,
@@ -1006,10 +1033,8 @@ def _heard_repetitions(
                     clip_ids,
                     clips_by_id,
                 ),
-                "suggested_action": _repetition_action(
-                    mapping,
-                    right_sec,
-                ),
+                "suggested_action": boundary_action
+                or _repetition_action(mapping, right_sec),
             }
             _attach_discard_suggestion(
                 item,
@@ -1076,6 +1101,13 @@ def _heard_repetitions(
             )
             second_start_sec = starts[second]
             clip_ids = _clip_ids_at(mapping, second_start_sec)
+            boundary_action = _boundary_heard_tail_action(
+                mapping,
+                clips_by_id,
+                first_sec=starts[index],
+                second_sec=second_start_sec,
+                phrase_tokens=tokens[index : second + 1],
+            )
             item = {
                 "kind": "fuzzy_restart",
                 "words": phrase,
@@ -1086,10 +1118,8 @@ def _heard_repetitions(
                     clip_ids,
                     clips_by_id,
                 ),
-                "suggested_action": _repetition_action(
-                    mapping,
-                    second_start_sec,
-                ),
+                "suggested_action": boundary_action
+                or _repetition_action(mapping, second_start_sec),
             }
             _attach_discard_suggestion(
                 item,
@@ -1143,32 +1173,108 @@ def _ordered_token_match_count(
     return matched
 
 
-def _tail_echo_action(
+def _junction_tail_action(
     left_clip: AtomicClip | None,
-    echo_token_count: int,
-    *,
+    phrase_tokens: Sequence[str],
     fallback: dict[str, object],
 ) -> dict[str, object]:
-    """Trim suggestion for a short tail echo on a long left clip.
+    if left_clip is not None:
+        trim_action = _boundary_prev_tail_trim_action(
+            left_clip, phrase_tokens
+        )
+        if trim_action:
+            return trim_action
+    return fallback
 
-    Long clip (>= 8 words) whose repeated tail is < 50% of its
-    words: suggest trimming before the first echoed word instead
-    of dropping the whole clip. Falls back to ``fallback`` (drop)
-    when the clip has no words or the echo is not a short tail.
+
+def _boundary_prev_tail_trim_action(
+    left_clip: AtomicClip,
+    phrase_tokens: Sequence[str],
+) -> dict[str, object]:
+    """Trim suggestion for a repeated tail on a long previous clip.
+
+    A previous clip with at least 5 words is trimmed before the
+    repeated tail instead of dropping the whole clip. Returns an
+    empty dict when the clip is short or the tail cannot be located.
     """
     words = list(getattr(left_clip, "words", None) or [])
+    if len(words) < 5:
+        return {}
+    normalized_words = [
+        _accent_token(word.text) for word in words
+    ]
+    phrase = [
+        token
+        for token in (
+            _accent_token(str(raw_token))
+            for raw_token in phrase_tokens
+        )
+        if token
+    ]
+    if not phrase:
+        return {}
+    cut_index: int | None = None
     if (
-        left_clip is not None
-        and len(words) >= 8
-        and 0 < echo_token_count < len(words) * 0.5
+        len(phrase) <= len(normalized_words)
+        and normalized_words[-len(phrase):] == phrase
     ):
-        cut_word = words[len(words) - echo_token_count]
-        return {
-            "clip_id": left_clip.clip_id,
-            "trim_end_before_word_index": cut_word.index,
-            "expected_end_before_word": cut_word.text,
-        }
-    return fallback
+        cut_index = len(words) - len(phrase)
+    if cut_index is None:
+        max_len = min(len(words) - 1, len(phrase))
+        for length in range(max_len, 0, -1):
+            if normalized_words[-length:] == phrase[:length]:
+                cut_index = len(words) - length
+                break
+    if cut_index is None:
+        for start in range(
+            len(normalized_words) - len(phrase), -1, -1
+        ):
+            if (
+                normalized_words[start : start + len(phrase)]
+                == phrase
+            ):
+                cut_index = start
+                break
+    if cut_index is None and 0 < len(phrase) < len(words):
+        last_token = phrase[-1]
+        for start in range(len(normalized_words) - 1, 0, -1):
+            if normalized_words[start] == last_token:
+                cut_index = start
+                break
+    if cut_index is None or not 0 < cut_index < len(words):
+        return {}
+    cut_word = words[cut_index]
+    return {
+        "clip_id": left_clip.clip_id,
+        "trim_end_before_word_index": cut_word.index,
+        "expected_end_before_word": cut_word.text,
+    }
+
+
+def _boundary_heard_tail_action(
+    mapping: Sequence[dict[str, object]],
+    clips_by_id: dict[int, AtomicClip],
+    *,
+    first_sec: float,
+    second_sec: float,
+    phrase_tokens: Sequence[str],
+) -> dict[str, object] | None:
+    first_ids = _clip_ids_at_half_open(mapping, first_sec)
+    second_ids = _clip_ids_at_half_open(mapping, second_sec)
+    if not first_ids or not second_ids:
+        return None
+    left_id = first_ids[-1]
+    if left_id == second_ids[0]:
+        return None
+    left_clip = clips_by_id.get(left_id)
+    if left_clip is None:
+        return None
+    trim_action = _boundary_prev_tail_trim_action(
+        left_clip, phrase_tokens
+    )
+    if trim_action:
+        return trim_action
+    return {"drop_clip_ids": [left_id]}
 
 
 def _junction_text_repetitions(
@@ -1265,10 +1371,10 @@ def _junction_text_repetitions(
                     "edit_sec": round(edit_sec, 3),
                     "clip_ids": pair_ids,
                     "numbered_words": numbered,
-                    "suggested_action": _tail_echo_action(
+                    "suggested_action": _junction_tail_action(
                         left_clip,
-                        _overlap_matched,
-                        fallback=action,
+                        left_tokens[-_overlap_matched:],
+                        action,
                     ),
                 }
             )
@@ -1289,10 +1395,8 @@ def _junction_text_repetitions(
                     "edit_sec": round(edit_sec, 3),
                     "clip_ids": pair_ids,
                     "numbered_words": numbered,
-                    "suggested_action": _tail_echo_action(
-                        left_clip,
-                        len(left_tokens),
-                        fallback=action,
+                    "suggested_action": _junction_tail_action(
+                        left_clip, left_tokens, action
                     ),
                 }
             )
@@ -1326,10 +1430,8 @@ def _junction_text_repetitions(
                         "edit_sec": round(edit_sec, 3),
                         "clip_ids": pair_ids,
                         "numbered_words": numbered,
-                        "suggested_action": _tail_echo_action(
-                            left_clip,
-                            len(left_tokens),
-                            fallback=action,
+                        "suggested_action": _junction_tail_action(
+                            left_clip, left_tokens, action
                         ),
                     }
                 )
@@ -1356,8 +1458,8 @@ def _junction_text_repetitions(
                     "edit_sec": round(edit_sec, 3),
                     "clip_ids": pair_ids,
                     "numbered_words": numbered,
-                    "suggested_action": _tail_echo_action(
-                        left_clip, 2, fallback=action
+                    "suggested_action": _junction_tail_action(
+                        left_clip, left_tokens[-2:], action
                     ),
                 }
             )
@@ -1394,8 +1496,8 @@ def _junction_text_repetitions(
                     "edit_sec": round(edit_sec, 3),
                     "clip_ids": pair_ids,
                     "numbered_words": numbered,
-                    "suggested_action": _tail_echo_action(
-                        left_clip, best, fallback=action
+                    "suggested_action": _junction_tail_action(
+                        left_clip, left_tokens[-best:], action
                     ),
                 }
             )

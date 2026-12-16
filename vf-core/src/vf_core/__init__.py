@@ -1,6 +1,6 @@
 """vf-core: shared media, transcript and review primitives."""
 
-__version__ = "1.18.0"
+__version__ = "1.19.0"
 
 from .approved_media import (
     ApprovedKind,

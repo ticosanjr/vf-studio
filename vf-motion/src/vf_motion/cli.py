@@ -69,6 +69,12 @@ def main(argv: list[str] | None = None) -> int:
     camera_fx_parser.add_argument("--min-gap", type=float, default=35.0)
     camera_fx_parser.add_argument("--mode", default="")
     camera_fx_parser.add_argument("--allowed-effects", default="")
+    camera_fx_parser.add_argument(
+        "--allow-cadence-fill",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        dest="allow_cadence_fill",
+    )
 
     graphic_parser = subparsers.add_parser("render-graphic")
     graphic_parser.add_argument("--output-dir", required=True)
@@ -126,6 +132,14 @@ def main(argv: list[str] | None = None) -> int:
     apply_parser.add_argument(
         "--per-item-timeout", type=float, default=120.0
     )
+    apply_parser.add_argument(
+        "--matte-timeout",
+        "--matte-timeout-sec",
+        type=float,
+        default=None,
+        dest="matte_timeout_sec",
+        help="matte extraction timeout in seconds (> 0)",
+    )
 
     review_parser = subparsers.add_parser("apply-review")
     review_parser.add_argument("job_state")
@@ -179,6 +193,7 @@ def main(argv: list[str] | None = None) -> int:
                     ]
                     or None
                 ),
+                allow_cadence_fill=args.allow_cadence_fill,
             )
         )
     if args.command == "templates":
@@ -275,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
                 allow_matte_download=args.allow_matte_download,
                 background=args.background,
                 per_item_timeout_sec=args.per_item_timeout,
+                matte_timeout_sec=args.matte_timeout_sec,
             )
         )
     if args.command == "apply-review":

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 from vf_core.contracts import (
     EditedSentence,
     EditedTranscript,
@@ -114,6 +114,59 @@ def _make_screen_facecam_video(
         timeout=120.0,
         stage="shorts_e2e_screen_facecam",
     )
+    return path
+
+
+def _make_pattern_bottom_video(path: Path) -> Path:
+    ffmpeg = find_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x30C050:s=1280x720:d=8:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=8",
+            "-vf",
+            (
+                "drawbox=x=120:y=80:w=220:h=180:"
+                "color=0xFF3030:t=fill,"
+                "drawbox=x=760:y=300:w=300:h=220:"
+                "color=0xFFFF30:t=fill,"
+                "drawbox=x=480:y=420:w=240:h=160:"
+                "color=0xFFFFFF:t=fill"
+            ),
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="shorts_bottom_pattern_video",
+    )
+    return path
+
+
+def _make_pattern_bottom_image(path: Path) -> Path:
+    image = Image.new("RGB", (800, 600), (230, 120, 20))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([60, 60, 260, 240], fill=(255, 240, 40))
+    draw.rectangle([460, 300, 740, 540], fill=(220, 40, 160))
+    draw.rectangle([500, 80, 700, 220], fill=(250, 250, 250))
+    image.save(path, format="PNG")
     return path
 
 
@@ -388,11 +441,36 @@ def test_split_screen_short_project_and_melt(tmp_path: Path) -> None:
         _xml_property(item, "mlt_service")
         for item in root.findall(".//playlist/entry/filter")
     ]
-    # Bottom half is cover-cropped with avfilter.crop (full-frame rect
-    # anchored at y=640), not a static 720x640 placement.
-    assert crop_services.count("avfilter.crop") >= 2
+    # V2 is a prepared 720x640 cover+Ken Burns MKV placed with a
+    # static rect (no avfilter.crop on V2).
+    sliced = read_json_model(
+        Path(result.base_timeline_path), BaseTimeline
+    )
+    tracks = {track.name: track for track in sliced.tracks}
+    v2_clip = tracks["V2"].clips[0]
+    assert v2_clip.crop is None
+    v2_rect = v2_clip.transform_keyframes[0]
+    assert (v2_rect.x, v2_rect.y, v2_rect.width, v2_rect.height) == (
+        0,
+        640,
+        720,
+        640,
+    )
+    v2_asset = next(
+        asset
+        for asset in sliced.assets
+        if asset.asset_id == v2_clip.asset_id
+    )
+    v2_path = Path(v2_asset.path)
+    assert v2_path.is_file()
+    assert v2_path.suffix == ".mkv"
+    assert v2_path.parent == (
+        short_dir / "_dados" / "assets" / "broll"
+    )
+    assert (v2_asset.width, v2_asset.height) == (720, 640)
+    assert crop_services.count("avfilter.crop") == 1
     assert any(
-        rect.split("=", 1)[-1].startswith("-209 640 1138 640")
+        rect.split("=", 1)[-1].startswith("-209 0 1138 640")
         for rect in rects
     )
 
@@ -420,6 +498,124 @@ def test_split_screen_short_project_and_melt(tmp_path: Path) -> None:
     bottom_corner = frame[1270, 10].astype(int)
     assert top_corner[2] > top_corner[0] + 20
     assert bottom_corner[1] > bottom_corner[0] + 20
+
+
+@pytest.mark.integration
+def test_split_screen_cover_kenburns_mkv_melt_pixels(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4", color="blue", seconds=8.0
+    )
+    bottom_video = _make_pattern_bottom_video(
+        tmp_path / "broll16x9.mp4"
+    )
+    bottom_image = _make_pattern_bottom_image(
+        tmp_path / "broll4x3.png"
+    )
+    job_path = _job_multi_cut(tmp_path, video, cuts=2)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=0.0,
+        end_sec=8.0,
+        job_state_path=job_path,
+        layout="split_screen",
+        bottom_media_paths=[str(bottom_image), str(bottom_video)],
+        track_face=False,
+        short_name="cover_kb",
+    )
+    short_dir = tmp_path / "shorts out" / "cover_kb"
+    assert not list(short_dir.rglob("*.mp4"))
+    sliced = read_json_model(
+        Path(result.base_timeline_path), BaseTimeline
+    )
+    tracks = {
+        track.name: track
+        for track in sliced.tracks
+        if track.kind == "video"
+    }
+    v1_clips = tracks["V1"].clips
+    v2_clips = tracks["V2"].clips
+    assert len(v1_clips) == 2
+    assert len(v2_clips) >= 2
+    assets = {asset.asset_id: asset for asset in sliced.assets}
+    v2_asset_paths: set[str] = set()
+    for clip in v2_clips:
+        assert clip.crop is None
+        rect = clip.transform_keyframes[0]
+        assert (
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+        ) == (0, 960, 1080, 960)
+        asset = assets[clip.asset_id]
+        path = Path(asset.path)
+        assert path.is_file()
+        assert path.suffix == ".mkv"
+        assert path.parent == (
+            short_dir / "_dados" / "assets" / "broll"
+        )
+        assert (asset.width, asset.height) == (1080, 960)
+        v2_asset_paths.add(str(path))
+    assert len(v2_asset_paths) == 2
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    assert report["video_tracks"] == 2
+    if find_melt() is None:
+        return
+    rendered = render_short_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "cover_kb.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    image_a = _extract_frame(
+        Path(rendered.output_path),
+        0.2,
+        width=1080,
+        height=1920,
+        tmp_path=tmp_path,
+    )
+    image_b = _extract_frame(
+        Path(rendered.output_path),
+        2.0,
+        width=1080,
+        height=1920,
+        tmp_path=tmp_path,
+    )
+    video_a = _extract_frame(
+        Path(rendered.output_path),
+        4.2,
+        width=1080,
+        height=1920,
+        tmp_path=tmp_path,
+    )
+    video_b = _extract_frame(
+        Path(rendered.output_path),
+        5.8,
+        width=1080,
+        height=1920,
+        tmp_path=tmp_path,
+    )
+    for frame in (image_a, image_b, video_a, video_b):
+        bottom = frame[960:]
+        black = (bottom < 10).all(axis=2)
+        assert float(black.mean()) < 0.01
+        top = frame[:960].astype(int)
+        blue = (
+            (top[:, :, 2] > top[:, :, 0] + 20)
+            & (top[:, :, 2] > top[:, :, 1] + 20)
+        )
+        assert float(blue.mean()) >= 0.99
+    image_diff = np.abs(
+        image_a[960:].astype(int) - image_b[960:].astype(int)
+    )
+    assert float(image_diff.mean()) > 0.0
+    video_diff = np.abs(
+        video_a[960:].astype(int) - video_b[960:].astype(int)
+    )
+    assert float(video_diff.mean()) > 0.0
 
 
 def test_create_short_validation_errors(tmp_path: Path) -> None:
@@ -487,20 +683,37 @@ def test_split_screen_bottom_video_loops_to_fill_short(
     from vf_core.contracts import read_json_model as _read_model
 
     sliced = _read_model(Path(result.base_timeline_path), BaseTimeline)
-    bottom_assets = [
-        asset
-        for asset in sliced.assets
-        if asset.path.endswith("green.mp4")
-    ]
-    assert len(bottom_assets) == 1
     bottom_track = next(
         track for track in sliced.tracks if track.name == "V2"
     )
     assert len(bottom_track.clips) >= 3
+    bottom_asset_id = bottom_track.clips[0].asset_id
+    bottom_assets = [
+        asset
+        for asset in sliced.assets
+        if asset.asset_id == bottom_asset_id
+    ]
+    assert len(bottom_assets) == 1
+    bottom_path = Path(bottom_assets[0].path)
+    assert bottom_path.is_file()
+    assert bottom_path.suffix == ".mkv"
+    assert bottom_path.parent == (
+        tmp_path
+        / "shorts out"
+        / "split_loop"
+        / "_dados"
+        / "assets"
+        / "broll"
+    )
+    assert (bottom_assets[0].width, bottom_assets[0].height) == (
+        720,
+        640,
+    )
     cursor = 0
     for clip in bottom_track.clips:
         assert clip.timeline_in_frame == cursor
-        assert clip.asset_id == bottom_assets[0].asset_id
+        assert clip.asset_id == bottom_asset_id
+        assert clip.crop is None
         cursor += clip.duration_frames
     assert cursor == 120
 
@@ -1206,7 +1419,12 @@ def test_aligned_words_propagated_to_short_job(tmp_path: Path) -> None:
 
 
 def _job_multi_cut(
-    tmp_path: Path, video: Path, *, cuts: int
+    tmp_path: Path,
+    video: Path,
+    *,
+    cuts: int,
+    width: int = WIDTH,
+    height: int = HEIGHT,
 ) -> Path:
     work = tmp_path / "job"
     work.mkdir(parents=True, exist_ok=True)
@@ -1230,7 +1448,7 @@ def _job_multi_cut(
         source_video=str(video.resolve()),
         edited_duration_sec=8.0,
         profile=KdenliveProfile(
-            width=WIDTH, height=HEIGHT, fps_num=FPS, fps_den=1
+            width=width, height=height, fps_num=FPS, fps_den=1
         ),
         assets=[
             KdenliveAsset(
@@ -1238,8 +1456,8 @@ def _job_multi_cut(
                 path=str(video.resolve()),
                 kind="video",
                 duration_frames=total_frames,
-                width=WIDTH,
-                height=HEIGHT,
+                width=width,
+                height=height,
                 fps_num=FPS,
                 fps_den=1,
             )
@@ -1544,6 +1762,34 @@ def test_faceless_broll_layout_and_requires_media(
     }
     assert tracks["V1"]["clips"] == []
     assert len(tracks["V2"]["clips"]) >= 2
+    assets = {
+        asset["asset_id"]: asset for asset in payload["assets"]
+    }
+    v2_asset_paths = set()
+    for clip in tracks["V2"]["clips"]:
+        assert clip.get("crop") is None
+        rect = clip["transform_keyframes"][0]
+        assert (
+            rect["x"],
+            rect["y"],
+            rect["width"],
+            rect["height"],
+        ) == (0, 0, 1080, 1920)
+        asset = assets[clip["asset_id"]]
+        path = Path(asset["path"])
+        assert path.is_file()
+        assert path.suffix == ".mkv"
+        assert path.parent == (
+            tmp_path
+            / "shorts out"
+            / "short_dark"
+            / "_dados"
+            / "assets"
+            / "broll"
+        )
+        assert (asset["width"], asset["height"]) == (1080, 1920)
+        v2_asset_paths.add(str(path))
+    assert len(v2_asset_paths) == 2
     job = read_json_model(
         Path(result.job_state_path), JobState
     )
@@ -2275,6 +2521,132 @@ def test_screen_speaker_split_only_mirrors_screen_segments(
     assert v1_clips[1].get("crop") is None
     rect = v1_clips[1]["transform_keyframes"][0]
     assert rect["height"] == 1920
+
+
+@pytest.mark.integration
+def test_screen_speaker_split_fallback_pip_first_frame(
+    tmp_path: Path,
+) -> None:
+    from vf_core.scene_map import SceneSegment
+
+    video = _make_screen_facecam_video(
+        tmp_path / "screen_fallback.mp4",
+        facecam_x=1460,
+    )
+    job_path = _job_multi_cut(
+        tmp_path,
+        video,
+        cuts=2,
+        width=1920,
+        height=1080,
+    )
+    job_path = _with_scene_map(
+        job_path,
+        [
+            SceneSegment(
+                start_sec=0.0,
+                end_sec=4.0,
+                cx=0.5,
+                cy=0.5,
+                has_face=False,
+                is_screen_recording=True,
+            ),
+            SceneSegment(
+                start_sec=4.0,
+                end_sec=8.0,
+                cx=0.88,
+                cy=0.20,
+                bw=0.11,
+                bh=0.16,
+                has_face=True,
+                in_corner=True,
+                is_screen_recording=True,
+            ),
+        ],
+        video,
+    )
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=0.0,
+        end_sec=8.0,
+        job_state_path=job_path,
+        layout="screen_speaker_split",
+        track_face=False,
+        short_name="short_fallback",
+    )
+    assert (
+        "screen_speaker_split_adapted_non_screen_segments"
+        not in result.warnings
+    )
+    payload = json.loads(
+        Path(result.base_timeline_path).read_text(
+            encoding="utf-8-sig"
+        )
+    )
+    tracks = {
+        track["name"]: track
+        for track in payload["tracks"]
+        if track["kind"] == "video"
+    }
+    assert len(tracks["V1"]["clips"]) == 2
+    assert len(tracks["V2"]["clips"]) == 2
+    v1_clip = tracks["V1"]["clips"][0]
+    v2_clip = tracks["V2"]["clips"][0]
+    assert v1_clip.get("crop") is None
+    assert v2_clip.get("crop") is None
+    top_rect = v1_clip["transform_keyframes"][0]
+    assert top_rect["x"] < 0
+    assert top_rect["width"] > 1080
+    bottom_rect = v2_clip["transform_keyframes"][0]
+    assert (
+        bottom_rect["x"],
+        bottom_rect["y"],
+        bottom_rect["width"],
+        bottom_rect["height"],
+    ) == (0, 960, 1080, 960)
+    report = validate_kdenlive_file(Path(result.kdenlive_path))
+    assert report["ok"] is True
+    if find_melt() is None:
+        pytest.skip("melt is required for the pixel proof")
+    rendered = render_short_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / "fallback_pip.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_frame(
+        Path(rendered.output_path),
+        0.5,
+        width=1080,
+        height=1920,
+        tmp_path=tmp_path,
+    )
+    top = frame[:960].astype(int)
+    bottom = frame[960:].astype(int)
+    red_top = (
+        (top[:, :, 0] > 150)
+        & (top[:, :, 0] > top[:, :, 1] + 40)
+        & (top[:, :, 0] > top[:, :, 2] + 40)
+    )
+    red_bottom = (
+        (bottom[:, :, 0] > 150)
+        & (bottom[:, :, 0] > bottom[:, :, 1] + 40)
+        & (bottom[:, :, 0] > bottom[:, :, 2] + 40)
+    )
+    green_bottom = (
+        (bottom[:, :, 1] > 120)
+        & (bottom[:, :, 1] > bottom[:, :, 0] + 40)
+        & (bottom[:, :, 1] > bottom[:, :, 2] + 40)
+    )
+    black_top = (
+        (top[:, :, 0] < 10)
+        & (top[:, :, 1] < 10)
+        & (top[:, :, 2] < 10)
+    )
+    assert float(red_top.mean()) >= 0.35
+    assert int(black_top.sum()) == 0
+    assert float(red_bottom.mean()) < 0.005
+    assert float(green_bottom.mean()) >= 0.90
 
 
 def _write_rotated_video(path: Path) -> Path:

@@ -1220,3 +1220,55 @@ def test_suggest_short_hooks_clamps_float_scene_ratios() -> None:
     assert hook.has_face_ratio == 1.0
     assert hook.pip_corner_ratio == 1.0
     assert hook.screen_recording_ratio == 1.0
+
+
+def test_suggest_short_hooks_screen_open_face_bonus() -> None:
+    from vf_core.scene_map import SceneMap, SceneSegment
+
+    from vf_shorts.hook_selector import _candidate
+
+    scene_map = SceneMap(
+        source_video="/tmp/source.mp4",
+        segments=[
+            SceneSegment(
+                start_sec=0.0,
+                end_sec=10.0,
+                cx=0.5,
+                cy=0.4,
+                has_face=True,
+            ),
+            SceneSegment(
+                start_sec=10.0,
+                end_sec=20.0,
+                has_face=False,
+            ),
+        ],
+    )
+    text = "olha aqui na tela o código completo funcionando"
+    face_open = _candidate(
+        start_sec=0.0,
+        end_sec=10.0,
+        text=text,
+        scene_map=scene_map,
+    )
+    no_face_open = _candidate(
+        start_sec=10.0,
+        end_sec=20.0,
+        text=text,
+        scene_map=scene_map,
+    )
+    assert face_open.recommended_layout == "screen_speaker_split"
+    assert no_face_open.recommended_layout == "screen_speaker_split"
+    assert "screen_open_face_bonus" in face_open.signals
+    assert "screen_open_face_bonus" not in no_face_open.signals
+    assert face_open.score == pytest.approx(
+        no_face_open.score + 0.35
+    )
+    plain = _candidate(
+        start_sec=0.0,
+        end_sec=10.0,
+        text="olha aqui o recado completo funcionando",
+        scene_map=scene_map,
+    )
+    assert plain.recommended_layout == "full_face"
+    assert "screen_open_face_bonus" not in plain.signals

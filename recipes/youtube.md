@@ -37,10 +37,14 @@ pasta raiz"*.
     `vf-core scene-map <job_state>` uma única vez após o export
     (alimenta broll/motion/shorts) →
    export `targets=["kdenlive"]` (grava `_dados/intermediarios/stages/<stem>_cut.kdenlive` +
-   `<stem>_final.kdenlive`). Guarde o `job_state_path`.
+   `<stem>_final.kdenlive`). Guarde o `job_state_path`. Se restarem
+   grafias residuais pontuais do ASR, passe `text_corrections={...}` no
+   `cut_export` (ex.: `{"team minis": "Gemini"}`) para corrigir `text` e
+   `words` sem 3ª passada de Whisper.
 2. **B-roll (`vf-broll`)**: `broll_health` →
    `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.15, variable_pacing=True)`
-   (alinhado à `anchor_word`, nunca antes da sentença) +
+   (alinhado à `anchor_word`, nunca antes da sentença; sincronia B-roll
+   `0.5 s` antes da palavra-alvo é o ideal, máximo `1.0 s` antes) +
    `broll_search_batch` em lote (`shared_cache_dir` persistente +
     `source_mode="auto"`: aprovados de `~/.vf-studio/approved/broll`
     primeiro, completa online só o necessário; guias preservam

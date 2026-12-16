@@ -460,6 +460,7 @@ def suggest_camera_fx(
     mode: str = "semantic",
     allowed_effects: Sequence[CameraFxKind] | None = None,
     occupancy: Any = None,
+    allow_cadence_fill: bool = True,
 ) -> list[CameraFxSuggestion]:
     """Suggest V1 camera effects on semantic emphasis (default).
 
@@ -524,6 +525,8 @@ def suggest_camera_fx(
         spoken_text: str,
         trigger_reason: str,
     ) -> None:
+        if not spoken_text.strip():
+            return
         candidates.append(
             (
                 float(start),
@@ -626,7 +629,11 @@ def suggest_camera_fx(
 
     suggestions.sort(key=lambda item: item.start_sec)
     selected = suggestions[:quota]
-    if mode in ("hybrid", "cadence") and len(selected) < quota:
+    if (
+        allow_cadence_fill
+        and mode in ("hybrid", "cadence")
+        and len(selected) < quota
+    ):
         selected = _cadence_fill(
             transcript,
             selected,
@@ -644,6 +651,20 @@ def suggest_camera_fx(
     return selected
 
 
+def _sentence_covering(
+    sentences: Sequence[EditedSentence],
+    at_sec: float,
+) -> EditedSentence | None:
+    for sentence in sentences:
+        if (
+            float(sentence.edited_start_sec)
+            <= at_sec
+            < float(sentence.edited_end_sec)
+        ):
+            return sentence
+    return None
+
+
 def _cadence_fill(
     transcript: EditedTranscript,
     selected: list[CameraFxSuggestion],
@@ -652,9 +673,17 @@ def _cadence_fill(
     allowed_effects: Sequence[CameraFxKind],
     quota: int,
 ) -> list[CameraFxSuggestion]:
-    """Fill free stretches every ~18 s without repeating effects."""
+    """Fill free stretches every ~18 s without repeating effects.
+
+    Each fill carries the real spoken text of the sentence covering the
+    fill start; stretches without speech are skipped (never silent).
+    """
     if not allowed_effects:
         return selected
+    sentences = sorted(
+        transcript.sentences,
+        key=lambda item: item.edited_start_sec,
+    )
     duration = float(transcript.edited_duration_sec)
     occupied = sorted(
         [(float(item.start_sec), float(item.end_sec)) for item in selected]
@@ -673,6 +702,15 @@ def _cadence_fill(
     for free_start, free_end in free:
         at = free_start + 18.0
         while len(result) < quota and at + 3.0 <= free_end + 1e-9:
+            sentence = _sentence_covering(sentences, at)
+            spoken_text = (
+                _sentence_text(sentence).strip()
+                if sentence is not None
+                else ""
+            )
+            if not spoken_text:
+                at += 18.0
+                continue
             effect = next(
                 (
                     candidate
@@ -689,7 +727,7 @@ def _cadence_fill(
                     reason="cadence_fill",
                     score=1.0,
                     signals=["cadence"],
-                    spoken_text="",
+                    spoken_text=spoken_text,
                     trigger_reason="cadence_fill_18s",
                 )
             )

@@ -1324,11 +1324,17 @@ def _norm(value: str) -> str:
     return value.casefold()
 
 
-def cleanup_unused_audio_pool(output_dir: Path) -> dict[str, Any]:
-    """Delete ``audio_pool/`` files not referenced by the audio manifest.
+_AUDIO_POOL_DELETION_EXTENSIONS = frozenset(
+    {".wav", ".mp3", ".ogg", ".flac", ".m4a", ".opus"}
+)
 
-    Fails closed when ``manifests/audio.json`` is missing. The pool
-    catalog JSON is never removed.
+
+def cleanup_unused_audio_pool(output_dir: Path) -> dict[str, Any]:
+    """Delete unreferenced audio files from ``audio_pool/``.
+
+    Fails closed when ``manifests/audio.json`` is missing. Only audio
+    extensions are ever considered for deletion; JSON/HTML/TXT
+    metadata (``progress*.json``, catalogs, reports) is never touched.
     """
     output = Path(output_dir)
     manifest_path = next(
@@ -1376,19 +1382,24 @@ def cleanup_unused_audio_pool(output_dir: Path) -> dict[str, Any]:
     removed: list[str] = []
     _pool_dirs = [pool_dir, output / "_dados" / "assets" / "audio"]
     for _pool in _pool_dirs:
-          if not _pool.is_dir():
+        if not _pool.is_dir():
             continue
-          for candidate in sorted(_pool.iterdir()):
-                if not candidate.is_file():
-                    continue
-                if candidate.name == "audio_catalog.json":
-                    continue
-                if _norm(str(candidate.resolve())) in referenced_paths:
-                    continue
-                if _norm(candidate.name) in referenced_names:
-                    continue
-                candidate.unlink()
-                removed.append(candidate.name)
+        for candidate in sorted(_pool.iterdir()):
+            if not candidate.is_file():
+                continue
+            if (
+                candidate.suffix.casefold()
+                not in _AUDIO_POOL_DELETION_EXTENSIONS
+            ):
+                continue
+            if candidate.name == "audio_catalog.json":
+                continue
+            if _norm(str(candidate.resolve())) in referenced_paths:
+                continue
+            if _norm(candidate.name) in referenced_names:
+                continue
+            candidate.unlink()
+            removed.append(candidate.name)
     return {
         "ok": True,
         "pool_dir": str(pool_dir.resolve()),

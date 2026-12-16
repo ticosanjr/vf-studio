@@ -460,7 +460,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         "taskkill /f /im vf-audio-mcp.exe",
         "taskkill /f /im vf-shorts-mcp.exe",
         "taskkill /f /im vf-motion-mcp.exe",
-        "vf-studio v3.5.0",
+        "vf-studio v3.6.0",
         "where ffmpeg",
         "where ffprobe",
         "winget install gyan.ffmpeg",
@@ -480,16 +480,16 @@ def test_unified_bats_and_wrappers_contract() -> None:
     assert "pause" in prepared
     assert "--profile" in preparer
     assert "PROFILE" in preparer
-    assert "vf-studio v3.5.0" in preparer
+    assert "vf-studio v3.6.0" in preparer
 
     for package, version, root_bat, root_prepare in (
-        ("vf-core", "v1.18.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-cut", "v5.3.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-core", "v1.19.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-cut", "v5.4.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
         ("vf-captions", "v1.18.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-broll", "v1.18.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-audio", "v1.18.1", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-shorts", "v1.16.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
-        ("vf-motion", "v1.16.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-broll", "v1.19.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-audio", "v1.18.2", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-shorts", "v1.17.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
+        ("vf-motion", "v1.17.0", "instalar_vf_studio.bat", "preparar_pasta_vf_studio.bat"),
     ):
         install_wrapper = (
             REPO_ROOT / package / f"instalar_{package.replace('-', '_')}.bat"
@@ -505,7 +505,7 @@ def test_unified_bats_and_wrappers_contract() -> None:
         assert root_prepare in prepare_wrapper.lower()
         assert "call" in install_wrapper.lower()
         assert "call" in prepare_wrapper.lower()
-    assert "vf-studio v3.5.0" in preparer
+    assert "vf-studio v3.6.0" in preparer
 
 
 def test_register_recipes_preserve_custom_agents_and_commands(
@@ -983,7 +983,7 @@ def test_recipe_v290_pipeline_order_and_terms() -> None:
         _src_config_path.read_text(encoding="utf-8")
     )
     assert _src_config["output"]["filePath"] == (
-        "releases/repomix-vf-studio-v3.5.0-src.md"
+        "releases/repomix-vf-studio-v3.6.0-src.md"
     )
     _src_patterns = _src_config.get("ignore", {}).get(
         "customPatterns", []
@@ -1021,11 +1021,11 @@ def test_recipe_v290_pipeline_order_and_terms() -> None:
     for _split_config_name, _split_file in (
         (
             "repomix.src-core-cut.config.json",
-            "releases/repomix-vf-studio-v3.5.0-src-core-cut.md",
+            "releases/repomix-vf-studio-v3.6.0-src-core-cut.md",
         ),
         (
             "repomix.src-media.config.json",
-            "releases/repomix-vf-studio-v3.5.0-src-media.md",
+            "releases/repomix-vf-studio-v3.6.0-src-media.md",
         ),
     ):
         _split_path = REPO_ROOT / _split_config_name
@@ -1166,13 +1166,13 @@ def test_v350_consolidation_guards() -> None:
     assert r'"%ROOT%\tools\fetch_assets.py"' in baixar
 
     expected_configs = {
-        "repomix.config.json": "releases/repomix-vf-studio-v3.5.0.md",
-        "repomix.src.config.json": "releases/repomix-vf-studio-v3.5.0-src.md",
+        "repomix.config.json": "releases/repomix-vf-studio-v3.6.0.md",
+        "repomix.src.config.json": "releases/repomix-vf-studio-v3.6.0-src.md",
         "repomix.src-core-cut.config.json": (
-            "releases/repomix-vf-studio-v3.5.0-src-core-cut.md"
+            "releases/repomix-vf-studio-v3.6.0-src-core-cut.md"
         ),
         "repomix.src-media.config.json": (
-            "releases/repomix-vf-studio-v3.5.0-src-media.md"
+            "releases/repomix-vf-studio-v3.6.0-src-media.md"
         ),
     }
     for name, target in expected_configs.items():
@@ -1182,6 +1182,53 @@ def test_v350_consolidation_guards() -> None:
         assert config["output"]["filePath"] == target
         if "src-" in name:
             assert config["output"]["compress"] is False
+    assert not list(REPO_ROOT.glob("PLAN-vf-studio-*.md"))
+
+
+def test_v360_consolidation_guards() -> None:
+    recipe = (REPO_ROOT / "recipes" / "teste_completo.md").read_text(
+        encoding="utf-8"
+    )
+    etapa6 = recipe[recipe.index("## Etapa 6") : recipe.index("## Etapa 7")]
+    for number in (1, 2, 3):
+        expected = (
+            f"qa-sheet teste_completo_out/short_0{number}/"
+            f"short_0{number}.kdenlive --output-dir "
+            f"teste_completo_out/short_0{number}"
+        )
+        assert expected in etapa6
+    for qa_line in etapa6.splitlines():
+        if "vf-core qa-sheet" in qa_line and "teste_completo_out/short_" in qa_line:
+            assert "--output-dir" in qa_line
+
+    for name in ("shorts.md", "short_viral.md", "short_demo.md",
+                 "short_split_broll.md", "short_dark.md"):
+        body = (REPO_ROOT / "recipes" / name).read_text(encoding="utf-8")
+        normalized = " ".join(body.split())
+        assert "vf-core qa-sheet" in normalized
+        assert "--output-dir <pasta-do-short>" in normalized
+
+    for name in ("teste_completo.md", "decupar.md", "youtube.md"):
+        body = (REPO_ROOT / "recipes" / name).read_text(encoding="utf-8")
+        assert "text_corrections={...}" in body, name
+        assert "cut_export" in body, name
+        assert "3ª" in body or "terceira" in body, name
+        assert "0.5 s" in body, name
+        assert "1.0 s" in body, name
+        assert "palavra-alvo" in body, name
+
+    for path in sorted(REPO_ROOT.glob("*/src/**/*.py")):
+        text = path.read_text(encoding="utf-8")
+        assert '"-vsync"' not in text and "'-vsync'" not in text
+    for split_name in (
+        "repomix.src-core-cut.config.json",
+        "repomix.src-media.config.json",
+    ):
+        cfg = json.loads(
+            (REPO_ROOT / split_name).read_text(encoding="utf-8")
+        )
+        assert "v3.6.0" in cfg["output"]["filePath"]
+        assert cfg["output"]["compress"] is False
     assert not list(REPO_ROOT.glob("PLAN-vf-studio-*.md"))
 
 

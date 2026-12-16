@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.18.0"
+    assert vf_core.__version__ == "1.19.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -1113,6 +1113,7 @@ def test_clean_project_cache_preserves_short_referenced(
     assert (pool / "used_by_short.mp4").is_file()
     assert not (pool / "orphan.mp4").exists()
     assert "broll_pool/orphan.mp4" in result["removed"]
+    assert result["kept_referenced_count"] == 1
 
 
 def test_refresh_downstream_stages_replays_and_clears(

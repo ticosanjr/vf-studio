@@ -63,6 +63,8 @@ _CTA_PATTERNS = (
     "clica no link",
 )
 _CTA_PENALTY = 2.5
+_SCREEN_OPEN_FACE_BONUS = 0.35
+_SCREEN_OPEN_WINDOW_SEC = 2.5
 
 
 _DANGLING_END_TOKENS = frozenset(
@@ -246,6 +248,19 @@ def _candidate(
             )
         if screen_ratio >= 0.5:
             layout = "screen_speaker_split"
+        if layout == "screen_speaker_split":
+            open_end = min(
+                end_sec, start_sec + _SCREEN_OPEN_WINDOW_SEC
+            )
+            opens_with_face = any(
+                segment.has_face
+                and min(open_end, float(segment.end_sec))
+                > max(start_sec, float(segment.start_sec))
+                for segment in scene_map.segments
+            )
+            if opens_with_face:
+                score += _SCREEN_OPEN_FACE_BONUS
+                signals.append("screen_open_face_bonus")
     return ShortHookCandidate(
         start_sec=start_sec,
         end_sec=end_sec,

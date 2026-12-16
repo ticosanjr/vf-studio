@@ -1707,8 +1707,9 @@ def test_slot_anchor_word_preroll_and_covered() -> None:
     slot = slots[0]
     assert slot.anchor_word == "xadrez"
     assert slot.anchor_word_sec == pytest.approx(10.0)
-    # Default pre-roll is now 0.15 s (was 0.75 s): 10.0 - 0.15.
-    assert slot.start_sec == pytest.approx(9.85)
+    # Default anchor lead is 0.5 s (maximum 1.0 s): 10.0 - 0.5.
+    assert slot.start_sec == pytest.approx(9.5)
+    assert slot.anchor_lead_sec == pytest.approx(0.5)
     assert slot.end_sec >= 11.5
     assert slot.covered_text == "xadrez com meu irmao"
 
@@ -2095,6 +2096,15 @@ def test_apply_records_query_provider_meta_and_guide(
     ]
     assert main[0].meta.get("query") == "typing keyboard"
     assert main[0].meta.get("provider") == "wikimedia"
+    for key in (
+        "motion",
+        "fit_mode",
+        "candidate_id",
+        "anchor_lead_sec",
+    ):
+        assert key in main[0].meta
+        assert main[0].meta[key] is not None
+    assert isinstance(main[0].meta["candidate_id"], str)
     root = ET.parse(result.kdenlive_path).getroot()
     guides_prop = root.find(
         ".//property[@name='kdenlive:sequenceproperties.guides']"
@@ -2356,6 +2366,141 @@ def test_anchor_phrase_duration_none_defaults_32(
     assert manifest.assets[0].duration_sec == pytest.approx(
         3.2, abs=0.05
     )
+
+
+def test_apply_anchor_lead_default_custom_and_validation(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=8.0, color="blue"
+    )
+    job_path = _anchor_job(tmp_path, video)
+    image = _make_red_square_png(tmp_path / "img.png")
+    match_start = 2.4
+
+    default_result = apply_broll_project(
+        output_dir=tmp_path / "out_default",
+        placements=[
+            BrollPlacement(
+                local_path=str(image),
+                kind="image",
+                anchor_phrase="transforma tudo",
+                duration_sec=2.0,
+            )
+        ],
+        job_state_path=job_path,
+    )
+    default_manifest = read_json_model(
+        Path(default_result.manifest_path), StageManifest
+    )
+    default_asset = default_manifest.assets[0]
+    assert default_asset.start_sec == pytest.approx(
+        match_start - 0.5, abs=1e-6
+    )
+    assert default_asset.meta["anchor_lead_sec"] == pytest.approx(0.5)
+    assert default_asset.meta["anchor_word_sec"] == pytest.approx(
+        match_start
+    )
+    assert default_asset.meta["fit_mode"] is not None
+    assert default_asset.meta["candidate_id"] == ""
+
+    custom_result = apply_broll_project(
+        output_dir=tmp_path / "out_custom",
+        placements=[
+            BrollPlacement(
+                local_path=str(image),
+                kind="image",
+                anchor_phrase="transforma tudo",
+                anchor_lead_sec=0.8,
+                duration_sec=2.0,
+            )
+        ],
+        job_state_path=job_path,
+    )
+    custom_manifest = read_json_model(
+        Path(custom_result.manifest_path), StageManifest
+    )
+    custom_asset = custom_manifest.assets[0]
+    assert custom_asset.start_sec == pytest.approx(
+        match_start - 0.8, abs=1e-6
+    )
+    assert custom_asset.meta["anchor_lead_sec"] == pytest.approx(0.8)
+
+    with pytest.raises(ValidationError):
+        BrollPlacement(
+            local_path=str(image),
+            kind="image",
+            start_sec=0.0,
+            end_sec=1.0,
+            anchor_lead_sec=1.1,
+        )
+
+
+def test_apply_adjusts_anchor_word_lead_and_warns_on_collision(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=8.0, color="blue"
+    )
+    job_path = _anchor_job(tmp_path, video)
+    first = _make_red_square_png(tmp_path / "first.png")
+    second = _make_small_png(tmp_path / "second.png", (20, 180, 40))
+
+    adjusted = apply_broll_project(
+        output_dir=tmp_path / "out_adjusted",
+        placements=[
+            BrollPlacement(
+                asset_id="far",
+                local_path=str(first),
+                kind="image",
+                start_sec=1.0,
+                end_sec=3.0,
+                anchor_word="transforma",
+                anchor_word_sec=5.0,
+            )
+        ],
+        job_state_path=job_path,
+    )
+    adjusted_manifest = read_json_model(
+        Path(adjusted.manifest_path), StageManifest
+    )
+    far_asset = adjusted_manifest.assets[0]
+    assert far_asset.start_sec == pytest.approx(4.5)
+    assert far_asset.end_sec == pytest.approx(6.5)
+    assert far_asset.meta["anchor_lead_sec"] == pytest.approx(0.5)
+
+    collided = apply_broll_project(
+        output_dir=tmp_path / "out_collided",
+        placements=[
+            BrollPlacement(
+                asset_id="far",
+                local_path=str(first),
+                kind="image",
+                start_sec=1.0,
+                end_sec=3.0,
+                anchor_word="transforma",
+                anchor_word_sec=5.0,
+            ),
+            BrollPlacement(
+                asset_id="blocker",
+                local_path=str(second),
+                kind="image",
+                start_sec=5.0,
+                end_sec=7.0,
+            ),
+        ],
+        job_state_path=job_path,
+    )
+    assert "broll_anchor_lead_exceeded:far" in collided.warnings
+    collided_manifest = read_json_model(
+        Path(collided.manifest_path), StageManifest
+    )
+    by_id = {
+        asset.asset_id: asset for asset in collided_manifest.assets
+    }
+    assert by_id["far"].start_sec == pytest.approx(1.0)
+    assert by_id["far"].end_sec == pytest.approx(3.0)
+    assert float(by_id["far"].meta["anchor_lead_sec"]) > 1.0
 
 
 def test_suggest_slots_screen_warnings_out(

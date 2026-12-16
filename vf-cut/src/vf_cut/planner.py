@@ -76,6 +76,7 @@ _PT_NUMBER_WORDS = planner_gates._PT_NUMBER_WORDS
 _PT_MONTHS = planner_gates._PT_MONTHS
 _clip_numbers_match = planner_gates._clip_numbers_match
 _clip_number_tokens = planner_gates._clip_number_tokens
+_canonical_number_token = planner_gates._canonical_number_token
 _clip_numbers_subset = planner_gates._clip_numbers_subset
 _clip_ordinals_match = planner_gates._clip_ordinals_match
 _is_content_token = planner_gates._is_content_token
@@ -533,13 +534,16 @@ def build_cut_plan(
     planning_clips = loaded_clips
     aligned_clip_ids: list[int] = []
     aligner_error: str | None = None
-    _exclude_align = set(base_drop)
+    _exclude_align = set(base_drop) | set(add_discard_clip_ids)
     if auto_drop_hallucinations:
         _exclude_align |= {
             clip.clip_id
             for clip in loaded_clips
             if "HALLUCINATION" in (clip.flags or [])
         }
+    _exclude_align -= set(remove_discard_clip_ids)
+    _exclude_align -= set(base_keep)
+    _exclude_align -= set(add_confirm_keep_clip_ids)
     (
         planning_clips,
         aligned_clip_ids,

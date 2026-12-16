@@ -21,6 +21,7 @@ from urllib.parse import unquote, urlparse
 from .contracts import write_json_atomic
 from .ffmpeg import probe_media, probe_webm_has_alpha
 from .kdenlive import validate_kdenlive_file
+from .scene_map import load_scene_map
 from .workspace import resolve_project_root, uses_dados_layout, write_text_atomic
 
 USER_FILTER_SERVICES = {
@@ -492,6 +493,72 @@ def _producer_resources(root: ET.Element) -> dict[str, str]:
     return resources
 
 
+def _video_track_clip_counts(root: ET.Element | None) -> list[int]:
+    """Per-video-track clip counts in the order tracks appear in XML."""
+    if root is None:
+        return []
+    playlists = {
+        playlist.get("id"): playlist
+        for playlist in root.findall("playlist")
+    }
+    counts: list[int] = []
+    for tractor in root.findall("tractor"):
+        track_elems = tractor.findall("track")
+        if not track_elems:
+            continue
+        if _property_text(tractor, "kdenlive:audio_track") == "1":
+            continue
+        if _property_text(tractor, "kdenlive:projectTractor") == "1":
+            continue
+        if not any(track.get("hide") for track in track_elems):
+            continue
+        total = 0
+        for track in track_elems:
+            playlist = playlists.get(track.get("producer", ""))
+            if playlist is not None:
+                total += len(playlist.findall("entry"))
+        counts.append(total)
+    return counts
+
+
+def _load_scene_segments(
+    job: dict[str, Any],
+    job_path: Path,
+    bases: list[Path],
+) -> list[Any]:
+    """Resolve ``scene_map.json`` segments from job metadata or sibling paths."""
+    candidates: list[Path] = []
+    raw = str(job.get("scene_map_path") or "") if isinstance(job, dict) else ""
+    resolve_bases = [job_path.parent, *bases]
+    if raw:
+        raw_path = Path(raw).expanduser()
+        if raw_path.is_absolute():
+            candidates.append(raw_path)
+        else:
+            candidates.extend(base / raw_path for base in resolve_bases)
+    for base in resolve_bases:
+        candidates.append(base / "scene_map.json")
+        candidates.append(base / "_dados" / "state" / "scene_map.json")
+    seen: set[str] = set()
+    for candidate in candidates:
+        try:
+            key = os.path.normcase(str(candidate.resolve()))
+        except OSError:
+            key = os.path.normcase(str(candidate))
+        if key in seen:
+            continue
+        seen.add(key)
+        if not candidate.is_file():
+            continue
+        try:
+            scene_map = load_scene_map(candidate)
+        except (OSError, ValueError):
+            continue
+        if scene_map is not None:
+            return list(scene_map.segments)
+    return []
+
+
 def _short_framing_checks(
     root: ET.Element | None,
     *,
@@ -694,6 +761,8 @@ def _dark_channel_stats(
 def _editorial_checks(
     manifests: list[tuple[str, Path, dict[str, Any]]],
     bases: list[Path],
+    *,
+    scene_segments: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Editorial sanity checks over motion/broll manifests.
 
@@ -706,6 +775,7 @@ def _editorial_checks(
     broll_source_keys: set[str] = set()
     motion_source_keys: set[str] = set()
     broll_assets: list[dict[str, Any]] = []
+    broll_anchor_lead_warnings: list[str] = []
     v3_assets: list[tuple[str, float, float]] = []
     v4_assets: list[tuple[str, float, float]] = []
     max_end = 0.0
@@ -763,9 +833,41 @@ def _editorial_checks(
                     key = os.path.normcase(str(resolved.resolve()))
                     source_counts[key] = source_counts.get(key, 0) + 1
                     broll_source_keys.add(key)
+                _meta = asset.get("meta")
+                if isinstance(_meta, dict):
+                    _lead = _float_or_none(_meta.get("anchor_lead_sec"))
+                    if _lead is not None and _lead > 1.0:
+                        broll_anchor_lead_warnings.append(
+                            asset_id or raw_path
+                        )
     windows_total = int(math.ceil(max_end / 45.0)) if max_end > 0 else 0
     windows_with_video = 0
     windows_with_image = 0
+    screen_intervals: list[tuple[float, float]] = []
+    for segment in scene_segments or ():
+        if isinstance(segment, dict):
+            is_screen = bool(segment.get("is_screen_recording"))
+            raw_start = segment.get("start_sec")
+            raw_end = segment.get("end_sec")
+        else:
+            is_screen = bool(
+                getattr(segment, "is_screen_recording", False)
+            )
+            raw_start = getattr(segment, "start_sec", 0.0)
+            raw_end = getattr(segment, "end_sec", 0.0)
+        if not is_screen or isinstance(raw_start, bool):
+            continue
+        if isinstance(raw_end, bool):
+            continue
+        try:
+            seg_start = float(raw_start)
+            seg_end = float(raw_end)
+        except (TypeError, ValueError):
+            continue
+        if seg_end > seg_start:
+            screen_intervals.append((seg_start, seg_end))
+    screen_intervals.sort()
+    screen_skipped = 0
     for window_index in range(windows_total):
         win_start = window_index * 45.0
         win_end = win_start + 45.0
@@ -779,6 +881,31 @@ def _editorial_checks(
             windows_with_video += 1
         if "image" in kinds:
             windows_with_image += 1
+        if not screen_intervals:
+            continue
+        cover_end = min(win_end, max_end) if max_end > win_start else win_end
+        if cover_end <= win_start + 1e-9:
+            continue
+        clipped = sorted(
+            (max(seg_start, win_start), min(seg_end, cover_end))
+            for seg_start, seg_end in screen_intervals
+            if min(seg_end, cover_end) > max(seg_start, win_start)
+        )
+        covered = 0.0
+        cur_start: float | None = None
+        cur_end = 0.0
+        for seg_start, seg_end in clipped:
+            if cur_start is None:
+                cur_start, cur_end = seg_start, seg_end
+            elif seg_start <= cur_end + 1e-9:
+                cur_end = max(cur_end, seg_end)
+            else:
+                covered += cur_end - cur_start
+                cur_start, cur_end = seg_start, seg_end
+        if cur_start is not None:
+            covered += cur_end - cur_start
+        if covered >= (cover_end - win_start) - 1e-6:
+            screen_skipped += 1
     overlaps: list[dict[str, Any]] = []
     for v3_id, v3_start, v3_end in v3_assets:
         for v4_id, v4_start, v4_end in v4_assets:
@@ -805,6 +932,11 @@ def _editorial_checks(
         "broll_windows_total": windows_total,
         "broll_windows_with_video": windows_with_video,
         "broll_windows_with_image": windows_with_image,
+        "broll_windows_screen_skipped": screen_skipped,
+        "broll_windows_eligible": max(0, windows_total - screen_skipped),
+        "broll_anchor_lead_warnings": sorted(
+            set(broll_anchor_lead_warnings)
+        ),
         "v3_v4_graphic_overlaps": overlaps,
     }
 
@@ -1001,10 +1133,14 @@ def validate_final_project(
         [project_root, job_path.parent, kdenlive.parent, out_dir],
     )
     video_track_roles: dict[str, str] = {}
-    if kdenlive_report is not None and int(
-        kdenlive_report.get("video_tracks") or 0
-    ) > 0:
-        video_track_roles["V1"] = "source"
+    video_track_count = (
+        int(kdenlive_report.get("video_tracks") or 0)
+        if kdenlive_report is not None
+        else 0
+    )
+    _video_track_clips = _video_track_clip_counts(root)
+    if video_track_count <= 0 and _video_track_clips:
+        video_track_count = len(_video_track_clips)
     _z_by_band: dict[str, bool] = {}
     for _stage, _mpath, _payload in manifests:
         _assets = _payload.get("assets")
@@ -1027,18 +1163,58 @@ def validate_final_project(
                 "card",
             }:
                 _z_by_band["V4"] = True
+    if video_track_count > 0:
+        video_track_roles["V1"] = "source"
+    for _track_number in range(2, video_track_count + 1):
+        _track_key = f"V{_track_number}"
+        if _track_key == "V2":
+            video_track_roles[_track_key] = (
+                "broll" if _z_by_band.get("V2") else "unused"
+            )
+        elif _track_key == "V3":
+            video_track_roles[_track_key] = (
+                "graphics" if _z_by_band.get("V3") else "unused"
+            )
+        elif _track_key == "V4":
+            _has_v4_clips = (
+                len(_video_track_clips) >= 4
+                and _video_track_clips[3] > 0
+            )
+            video_track_roles[_track_key] = (
+                "presenter_matte"
+                if (_z_by_band.get("V4") or _has_v4_clips)
+                else "unused"
+            )
+        else:
+            video_track_roles[_track_key] = "unused"
     if _z_by_band.get("V2"):
         video_track_roles["V2"] = "broll"
     if _z_by_band.get("V3"):
         video_track_roles["V3"] = "graphics"
-    if _z_by_band.get("V4"):
-        video_track_roles["V4"] = "presenter_matte"
+    _v4_has_clips = (
+        len(_video_track_clips) >= 4 and _video_track_clips[3] > 0
+    )
+    video_track_roles["V4"] = (
+        "presenter_matte"
+        if (_z_by_band.get("V4") or _v4_has_clips)
+        else "unused"
+    )
     if incomplete:
         warnings.append(
             "incomplete_attributions: " + ", ".join(incomplete)
         )
+    _editorial_bases = [
+        project_root,
+        job_path.parent,
+        kdenlive.parent,
+        out_dir,
+    ]
     editorial_checks = _editorial_checks(
-        manifests, [project_root, job_path.parent, kdenlive.parent, out_dir]
+        manifests,
+        _editorial_bases,
+        scene_segments=_load_scene_segments(
+            job, job_path, _editorial_bases
+        ),
     )
     if editorial_checks["motion_missing_alpha"]:
         warnings.append("motion_webm_missing_alpha")

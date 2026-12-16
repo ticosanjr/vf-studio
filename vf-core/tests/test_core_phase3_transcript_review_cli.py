@@ -412,7 +412,7 @@ def test_cli_health_and_check_transcript(
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.18.0"
+    assert health_payload["version"] == "1.19.0"
     assert health_payload["ffmpeg"]
     assert "melt_path" in health_payload
     assert "melt_ok" in health_payload
@@ -749,6 +749,80 @@ def test_sanitize_transcript_text_fixes_decimals_and_glossary(
     merged = cleaned.sentences[0].words[texts.index("5.5")]
     assert merged.edited_start_sec == 0.5
     assert merged.edited_end_sec == 0.9
+
+
+def test_sanitize_transcript_text_multi_word_replacements(
+    tmp_path: Path,
+) -> None:
+    from vf_core.transcript import sanitize_transcript_text
+
+    sentence = EditedSentence(
+        id=0,
+        edited_start_sec=0.0,
+        edited_end_sec=1.2,
+        source_start_sec=10.0,
+        source_end_sec=11.2,
+        text="Muse dá meta Agent Tab fim",
+        words=[
+            _word_at("Muse", 0.0, 0.2),
+            _word_at("dá", 0.2, 0.4),
+            _word_at("meta", 0.4, 0.6),
+            _word_at("Agent", 0.6, 0.8),
+            _word_at("Tab", 0.8, 1.0),
+            _word_at("fim", 1.0, 1.2),
+        ],
+    )
+    text_only = EditedSentence(
+        id=1,
+        edited_start_sec=1.2,
+        edited_end_sec=2.0,
+        source_start_sec=11.2,
+        source_end_sec=12.0,
+        text="Muse dá meta Agent Tab",
+        words=[],
+    )
+    original = EditedTranscript(
+        source_video=str(tmp_path / "source.mp4"),
+        fps_num=30,
+        fps_den=1,
+        width=320,
+        height=180,
+        edited_duration_sec=2.0,
+        sentences=[sentence, text_only],
+    )
+    cleaned = sanitize_transcript_text(
+        original,
+        replacements={
+            "Muse dá meta": "Muse da Meta",
+            "Agent Tab": "AgentTab",
+        },
+    )
+    first = cleaned.sentences[0]
+    assert first.text == "Muse da Meta AgentTab fim"
+    assert [word.word for word in first.words] == [
+        "Muse",
+        "da",
+        "Meta",
+        "AgentTab",
+        "fim",
+    ]
+    assert first.words[0].edited_start_sec == pytest.approx(0.0)
+    assert first.words[2].edited_end_sec == pytest.approx(0.6)
+    agent = first.words[3]
+    assert agent.edited_start_sec == pytest.approx(0.6)
+    assert agent.edited_end_sec == pytest.approx(1.0)
+    assert agent.source_start_sec == pytest.approx(10.6)
+    assert agent.source_end_sec == pytest.approx(11.0)
+    span = [
+        (word.edited_start_sec, word.edited_end_sec)
+        for word in first.words
+    ]
+    assert all(start <= end for start, end in span)
+    assert all(
+        left[1] <= right[0] + 1e-6
+        for left, right in zip(span, span[1:], strict=False)
+    )
+    assert cleaned.sentences[1].text == "Muse da Meta AgentTab"
 
 
 def test_cli_locate_phrase(tmp_path: Path) -> None:

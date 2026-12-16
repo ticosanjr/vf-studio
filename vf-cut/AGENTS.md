@@ -1,4 +1,4 @@
-# vf-cut v5.3.0 — Kdenlive-first, cache compartilhado e gate blindado
+# vf-cut v5.4.0 — Kdenlive-first, cache compartilhado e gate blindado
 Você opera o motor `vf-cut` via MCP. Trabalhe dentro da pasta do vídeo.
 ## Pergunta única no início (NUNCA pergunte depois)
 Padrão do usuário: `aggressiveness="tight"`, `cut_mode="hard"`; Retakes: remover takes repetidos mantendo o último (padrão); patrocínio e `[FILLER]` mantidos; silêncios e B-roll mudo cortados; `targets=["kdenlive"]` (preview/final são opt-in; para tela de código/terminal use `preview_height=720`).
@@ -16,12 +16,12 @@ Padrão do usuário: `aggressiveness="tight"`, `cut_mode="hard"`; Retakes: remov
    Se `destructive_drop_warnings` apontar conteúdo único/data, **aparar ou restaurar**; só use `confirm_drop_clip_ids` para retake 100% coberto. `confirm_drop_clip_ids` **não** libera inversão de take, inversão via `trim_start` nem conteúdo único `>= 5`; eco de 1 palavra após `.!?` é bloqueante. Gaps `long_silent_gaps`/`active_visual_broll`: cortar automaticamente. Repita até `repetition_gate_passed == true` e sem avisos pendentes.
 5. Leia `dropped_clips_diff.md`, `review_flags` e `review_script.md` (`[EDIT` | SRC], `C{id}`): `## Cortes Arriscados` e demais seções.
 6. Segunda passada: rode `cut_plan(..., update_mode="merge", verify_audio=True, dry_run=False)`. Leia 100% de `verify_script.md` (`## Problemas Ouvidos`, `## Emendas para Conferência`). Para cada `pending_heard_repetitions`, use `numbered_words` + `trim_clips`/`excise_ranges`/`discard_clip_ids`; se o trecho não estiver em `clip.words`, aplique `discard_range_suggestion` em `discard_ranges`. **Proibido** usar `confirm_verify_clip_ids` em autocorreção/troca de palavra (`autocorrection: true`); só em ênfase retórica idêntica, e liste no relatório final. Repita até `verify_passed == true` (verify incremental por *source* ±3,0 s reutiliza chunks inalterados entre passadas).
-7. `cut_export(work_dir, output_dir, targets=["kdenlive"], preview_height=480, preview_fps=30, output_names=None, filename_prefix="")` (estado/relatórios em `_dados/state` + `_dados/relatorios`; a base verificada é publicada no `_vf_cache/` para reuso).
+7. `cut_export(work_dir, output_dir, targets=["kdenlive"], preview_height=480, preview_fps=30, output_names=None, filename_prefix="", text_corrections=None)` (estado/relatórios em `_dados/state` + `_dados/relatorios`; a base verificada é publicada no `_vf_cache/` para reuso). `text_corrections` (dict `grafia -> correção`) aplica correções pontuais em transcript+roteiro sem 3ª passada de ASR.
    A tool usa `require_verify=True` e bloqueia se `verify_passed != true`, `repetition_gate_passed == false` ou houver aviso destrutivo. Arquivos finais usam `<video_stem>_final.kdenlive` (default) e `<video_stem>_preview.mp4`/`_final.mp4` só no opt-in, renderizados do `.kdenlive` via melt (sem melt: `error_code="melt_missing"`); targets legados são rejeitados com `unsupported_export_target`. `cleanup_temp=False` preserva blocos.
 ## Regras
 - Não faça perguntas depois do bloco inicial; execute até o export.
 - Nunca exporte com `repetition_gate_passed == false` ou `verify_passed != true`.
-- `cut_plan.json` é a fonte da verdade; use caminhos absolutos. Áudio puro vira canvas `.mkv` preto; `text_corrections` no export corrige transcript+roteiro.
+- `cut_plan.json` é a fonte da verdade; use caminhos absolutos. Áudio puro vira canvas `.mkv` preto; `text_corrections` no `cut_export` corrige transcript+roteiro sem re-rodar ASR.
 - Não faça perguntas depois do início; use `confirm_drop_clip_ids` só para retake 100% coberto (nunca para inversão/conteúdo único) e `confirm_verify_clip_ids` só para ênfase retórica idêntica, sempre listando no relatório final.
 - Em grupos de retake, se o último take é completo, descarte os takes anteriores fragmentados em vez de aparar o início do último take.
 - `dry_run=True` não persiste estado; envie a lista completa ou use `dry_run=False` com `update_mode="merge"`. Em trims de fala colada, use `force=True`.
@@ -29,4 +29,4 @@ Padrão do usuário: `aggressiveness="tight"`, `cut_mode="hard"`; Retakes: remov
 - Também são bloqueantes: sujeito apagado antes de pronome anafórico, eco com `, tá?`/`, né?`, prefixo curto `2..4` e overlap `14/24`.
 - Se `ok: false`, leia `error_code` e `fix_hint`; não apague arquivos.
 - Ao terminar, mostre `profile_used`, flags, gate, `applied_trims`, `long_silent_gaps`, `verify_summary`, avisos e saídas.
-- No verify, eco de cauda em clipe longo sugere `trim_end_before_word_index` (não descarte); `cut_plan` com `update_mode="replace"` avisa `replace_dropped_previous_trims`.
+- No verify, eco de cauda em clipe anterior longo (`>= 5` palavras) sugere `trim_end_before_word_index` (não descarte; clipes `<= 4` mantêm drop); `cut_plan` com `update_mode="replace"` avisa `replace_dropped_previous_trims` com `fix_hint` apontando `update_mode="merge"` + `add_trim_clips`. Erros de trim retornam `error_code` semântico com `fix_hint` (`trim_bounds_conflict`, `trim_word_mismatch`, `trim_index_out_of_range`, `overlapping_excisions`). Merge realinha automaticamente clipes restaurados via `remove_discard_clip_ids`; `4`↔`quatro` são equivalentes no gate numérico e o glossário ignora ruído coloquial.

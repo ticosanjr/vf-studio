@@ -18,6 +18,8 @@ from .models import BrollKind, BrollSlotSuggestion, KenBurnsMotion
 
 _TOKEN_RE = re.compile(r"[A-Za-zÀ-ÿ0-9]+")
 _UPPER_ENTITY_RE = re.compile(r"\b[A-Z]{2,}\b")
+DEFAULT_ANCHOR_LEAD_SEC = 0.5
+MAX_ANCHOR_LEAD_SEC = 1.0
 
 _STOPWORDS = {
     "a",
@@ -482,7 +484,9 @@ _PT_EN_TERMS: dict[str, str] = {
     "crianca": "child",
     "criança": "child",
     "dados": "data",
-    "dia": "day",
+    "dia": "person working desk morning laptop",
+    "manha": "person working desk morning laptop",
+    "manhã": "person working desk morning laptop",
     "dinheiro": "money",
     "drone": "drone",
     "equipe": "team",
@@ -496,14 +500,14 @@ _PT_EN_TERMS: dict[str, str] = {
     "grafico": "chart",
     "gráfico": "chart",
     "inteligencia": "intelligence",
-    "internet": "internet",
+    "internet": "data center server room technology",
     "janela": "window",
     "livro": "book",
     "loja": "store",
     "luz": "light",
     "mapa": "map",
     "mar": "sea",
-    "mercado": "market",
+    "mercado": "digital business analytics laptop",
     "mesa": "desk",
     "montanha": "mountain",
     "musica": "music",
@@ -662,6 +666,22 @@ _GENERIC_BANNED_QUERIES = frozenset(
 
 _GENERIC_BANNED_FOLDED = frozenset(
     _fold(term) for term in _GENERIC_BANNED_QUERIES
+)
+_ABSTRACT_SINGLE_NOUNS = frozenset(
+    {
+        "market",
+        "internet",
+        "software",
+        "system",
+        "ai",
+        "cloud",
+        "network",
+        "economy",
+        "screen",
+        "day",
+        "data",
+        "digital",
+    }
 )
 
 _SCENE_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
@@ -885,8 +905,11 @@ def _ensure_concrete_queries(
             scene = _scene_for_folded(folded) or _scene_for_folded(
                 folded_text
             )
-            expanded = scene or f"{query} closeup view"
-            if expanded not in out:
+            if folded in _ABSTRACT_SINGLE_NOUNS:
+                expanded = scene or ""
+            else:
+                expanded = scene or f"{query} closeup view"
+            if expanded and expanded not in out:
                 out.append(expanded)
             continue
         out.append(query)
@@ -1000,6 +1023,22 @@ def _clamp_start(
     return max(half_start, min(wanted, latest))
 
 
+def _anchor_lead_for(
+    anchor_word: str,
+    anchor_word_sec: float,
+    start_sec: float,
+) -> float:
+    if not anchor_word:
+        return 0.0
+    return round(
+        min(
+            MAX_ANCHOR_LEAD_SEC,
+            max(0.0, float(anchor_word_sec) - float(start_sec)),
+        ),
+        3,
+    )
+
+
 def _make_slot(
     *,
     start: float,
@@ -1013,9 +1052,20 @@ def _make_slot(
     anchor_word: str = "",
     anchor_word_sec: float = 0.0,
     covered_text: str = "",
+    anchor_lead_sec: float | None = None,
 ) -> BrollSlotSuggestion:
     if anchor_word:
         anchor_word_sec = min(max(anchor_word_sec, start), end)
+        if anchor_lead_sec is None:
+            anchor_lead_sec = _anchor_lead_for(
+                anchor_word, anchor_word_sec, start
+            )
+    else:
+        anchor_lead_sec = 0.0 if anchor_lead_sec is None else anchor_lead_sec
+    anchor_lead_sec = round(
+        min(MAX_ANCHOR_LEAD_SEC, max(0.0, float(anchor_lead_sec))),
+        3,
+    )
     return BrollSlotSuggestion(
         start_sec=start,
         end_sec=end,
@@ -1027,6 +1077,7 @@ def _make_slot(
         signals=signals,
         anchor_word=anchor_word,
         anchor_word_sec=anchor_word_sec,
+        anchor_lead_sec=anchor_lead_sec,
         covered_text=covered_text,
     )
 
@@ -1074,7 +1125,7 @@ def _best_slot_in_half(
     motion: KenBurnsMotion,
     slot_duration_sec: float,
     skip_initial_sec: float,
-    pre_roll_sec: float = 0.15,
+    pre_roll_sec: float = DEFAULT_ANCHOR_LEAD_SEC,
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
@@ -1114,20 +1165,28 @@ def _best_slot_in_half(
     if best is None:
         return None
     score, sentence, terms, signals = best
-    anchor = _pick_anchor_word(sentence)
+    anchor = _pick_anchor_word(sentence, window=(allow_start, half_end))
     sentence_floor = float(sentence.edited_start_sec)
-    wanted = (
-        max(sentence_floor, anchor.edited_start_sec - pre_roll_sec)
-        if anchor is not None
-        else sentence_floor
-    )
     lower_bound = max(allow_start, sentence_floor)
-    start = _clamp_start(
-        max(wanted, lower_bound),
-        half_start=lower_bound,
-        half_end=half_end,
-        slot_duration_sec=slot_duration_sec,
-    )
+    anchor_word = ""
+    anchor_sec_value: float | None = None
+    if anchor is not None:
+        anchor_word = anchor.word
+        anchor_sec_value = min(
+            max(float(anchor.edited_start_sec), allow_start),
+            half_end,
+        )
+        start = max(
+            lower_bound,
+            round(anchor_sec_value - DEFAULT_ANCHOR_LEAD_SEC, 3),
+        )
+    else:
+        start = _clamp_start(
+            max(sentence_floor, lower_bound),
+            half_start=lower_bound,
+            half_end=half_end,
+            slot_duration_sec=slot_duration_sec,
+        )
     effective = _effective_slot_duration(
         start,
         anchor,
@@ -1136,10 +1195,7 @@ def _best_slot_in_half(
         min_slot_duration_sec=min_slot_duration_sec,
         max_slot_duration_sec=max_slot_duration_sec,
     )
-    end = max(start + effective, start)
-    if anchor is not None:
-        end = max(end, anchor.edited_end_sec + 1.0)
-    end = min(end, half_end)
+    end = min(half_end, start + effective)
     min_dur = _slot_min_duration(
         transcript,
         min_slot_duration_sec=min_slot_duration_sec,
@@ -1147,8 +1203,13 @@ def _best_slot_in_half(
         allow_start=allow_start,
     )
     if end - start < min_dur:
-        start = max(allow_start, float(half_end) - min_dur)
-        end = max(end, min(float(half_end), start + min_dur))
+        earliest = lower_bound
+        if anchor_sec_value is not None:
+            earliest = max(
+                earliest, anchor_sec_value - MAX_ANCHOR_LEAD_SEC
+            )
+        start = max(earliest, float(half_end) - min_dur)
+        end = min(float(half_end), max(end, start + min_dur))
     if end <= start:
         return None
     if (
@@ -1156,9 +1217,12 @@ def _best_slot_in_half(
         and end - start < 2.0 - 1e-9
     ):
         return None
-    anchor_word, anchor_sec, covered = _anchor_fields(
-        transcript, sentence, start, end
-    )
+    if anchor_word and anchor_sec_value is not None:
+        covered = _covered_text(transcript, start, end)
+    else:
+        anchor_word, anchor_sec_value, covered = _anchor_fields(
+            transcript, sentence, start, end
+        )
     return _make_slot(
         start=start,
         end=end,
@@ -1169,7 +1233,11 @@ def _best_slot_in_half(
         score=score,
         signals=signals,
         anchor_word=anchor_word,
-        anchor_word_sec=anchor_sec,
+        anchor_word_sec=(
+            float(anchor_sec_value)
+            if anchor_sec_value is not None
+            else (start + end) / 2.0
+        ),
         covered_text=covered,
     )
 
@@ -1183,7 +1251,7 @@ def _anchor_slot(
     motion: KenBurnsMotion,
     slot_duration_sec: float,
     skip_initial_sec: float,
-    pre_roll_sec: float = 0.15,
+    pre_roll_sec: float = DEFAULT_ANCHOR_LEAD_SEC,
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
@@ -1198,22 +1266,34 @@ def _anchor_slot(
         if sentence.edited_start_sec <= center < sentence.edited_end_sec
     ]
     sentence = overlapping[0] if overlapping else None
-    anchor = _pick_anchor_word(sentence) if sentence else None
+    anchor = (
+        _pick_anchor_word(sentence, window=(allow_start, half_end))
+        if sentence
+        else None
+    )
     sentence_floor = (
         float(sentence.edited_start_sec) if sentence is not None else allow_start
     )
-    wanted = (
-        max(sentence_floor, anchor.edited_start_sec - pre_roll_sec)
-        if anchor is not None
-        else center - slot_duration_sec / 2.0
-    )
     lower_bound = max(allow_start, sentence_floor)
-    start = _clamp_start(
-        max(wanted, lower_bound),
-        half_start=lower_bound,
-        half_end=half_end,
-        slot_duration_sec=slot_duration_sec,
-    )
+    anchor_word = ""
+    anchor_sec_value: float | None = None
+    if anchor is not None:
+        anchor_word = anchor.word
+        anchor_sec_value = min(
+            max(float(anchor.edited_start_sec), allow_start),
+            half_end,
+        )
+        start = max(
+            lower_bound,
+            round(anchor_sec_value - DEFAULT_ANCHOR_LEAD_SEC, 3),
+        )
+    else:
+        start = _clamp_start(
+            max(center - slot_duration_sec / 2.0, lower_bound),
+            half_start=lower_bound,
+            half_end=half_end,
+            slot_duration_sec=slot_duration_sec,
+        )
     effective = _effective_slot_duration(
         start,
         anchor,
@@ -1222,10 +1302,7 @@ def _anchor_slot(
         min_slot_duration_sec=min_slot_duration_sec,
         max_slot_duration_sec=max_slot_duration_sec,
     )
-    end = start + effective
-    if anchor is not None:
-        end = max(end, anchor.edited_end_sec + 1.0)
-    end = min(end, half_end)
+    end = min(half_end, start + effective)
     min_dur = _slot_min_duration(
         transcript,
         min_slot_duration_sec=min_slot_duration_sec,
@@ -1233,8 +1310,13 @@ def _anchor_slot(
         allow_start=allow_start,
     )
     if end - start < min_dur:
-        start = max(allow_start, float(half_end) - min_dur)
-        end = max(end, min(float(half_end), start + min_dur))
+        earliest = lower_bound
+        if anchor_sec_value is not None:
+            earliest = max(
+                earliest, anchor_sec_value - MAX_ANCHOR_LEAD_SEC
+            )
+        start = max(earliest, float(half_end) - min_dur)
+        end = min(float(half_end), max(end, start + min_dur))
     if end <= start:
         return None
     if (
@@ -1244,12 +1326,14 @@ def _anchor_slot(
         return None
     text = _sentence_text(sentence) if sentence else ""
     terms = _content_terms(text)
-    if sentence is not None:
-        anchor_word, anchor_sec, covered = _anchor_fields(
+    if anchor_word and anchor_sec_value is not None:
+        covered = _covered_text(transcript, start, end)
+    elif sentence is not None:
+        anchor_word, anchor_sec_value, covered = _anchor_fields(
             transcript, sentence, start, end
         )
     else:
-        anchor_word, anchor_sec, covered = "", center, ""
+        anchor_word, anchor_sec_value, covered = "", center, ""
     return _make_slot(
         start=start,
         end=end,
@@ -1260,7 +1344,11 @@ def _anchor_slot(
         score=0.5,
         signals=["density_anchor"],
         anchor_word=anchor_word,
-        anchor_word_sec=anchor_sec,
+        anchor_word_sec=(
+            float(anchor_sec_value)
+            if anchor_sec_value is not None
+            else center
+        ),
         covered_text=covered,
     )
 
@@ -1346,7 +1434,7 @@ def _paired_slots(
     min_gap_sec: float,
     slot_duration_sec: float,
     skip_initial_sec: float,
-    pre_roll_sec: float = 0.15,
+    pre_roll_sec: float = DEFAULT_ANCHOR_LEAD_SEC,
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
@@ -1509,10 +1597,27 @@ def _paired_slots(
                         slot.end_sec - slot.start_sec
                     )
                     if shifted_end <= half_end:
+                        updated_anchor_sec = (
+                            min(
+                                max(
+                                    float(slot.anchor_word_sec),
+                                    shifted_start,
+                                ),
+                                shifted_end,
+                            )
+                            if slot.anchor_word
+                            else float(slot.anchor_word_sec)
+                        )
                         slot = slot.model_copy(
                             update={
                                 "start_sec": shifted_start,
                                 "end_sec": shifted_end,
+                                "anchor_word_sec": updated_anchor_sec,
+                                "anchor_lead_sec": _anchor_lead_for(
+                                    slot.anchor_word,
+                                    updated_anchor_sec,
+                                    shifted_start,
+                                ),
                                 "covered_text": _covered_text(
                                     transcript, shifted_start, shifted_end
                                 ),
@@ -1529,7 +1634,7 @@ def _legacy_slots(
     min_gap_sec: float,
     slot_duration_sec: float,
     skip_initial_sec: float,
-    pre_roll_sec: float = 0.15,
+    pre_roll_sec: float = DEFAULT_ANCHOR_LEAD_SEC,
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
@@ -1539,14 +1644,26 @@ def _legacy_slots(
     for sentence in transcript.sentences:
         if sentence.edited_start_sec < skip_initial_sec:
             continue
-        anchor = _pick_anchor_word(sentence)
-        sentence_floor = float(sentence.edited_start_sec)
-        wanted = (
-            max(sentence_floor, anchor.edited_start_sec - pre_roll_sec)
-            if anchor is not None
-            else sentence_floor
+        allow_start = max(
+            float(sentence.edited_start_sec), float(skip_initial_sec)
         )
-        start = max(sentence_floor, min(wanted, duration))
+        anchor = _pick_anchor_word(sentence, window=(allow_start, duration))
+        sentence_floor = float(sentence.edited_start_sec)
+        lower_bound = max(allow_start, sentence_floor)
+        anchor_word = ""
+        anchor_sec_value: float | None = None
+        if anchor is not None:
+            anchor_word = anchor.word
+            anchor_sec_value = min(
+                max(float(anchor.edited_start_sec), allow_start),
+                duration,
+            )
+            start = max(
+                lower_bound,
+                round(anchor_sec_value - DEFAULT_ANCHOR_LEAD_SEC, 3),
+            )
+        else:
+            start = min(max(lower_bound, sentence_floor), duration)
         effective = _effective_slot_duration(
             start,
             anchor,
@@ -1555,10 +1672,7 @@ def _legacy_slots(
             min_slot_duration_sec=min_slot_duration_sec,
             max_slot_duration_sec=max_slot_duration_sec,
         )
-        end = start + effective
-        if anchor is not None:
-            end = max(end, anchor.edited_end_sec + 1.0)
-        end = min(end, duration)
+        end = min(duration, start + effective)
         if end <= start:
             continue
         text = _sentence_text(sentence)
@@ -1568,8 +1682,16 @@ def _legacy_slots(
             if "visual_term" in signals or score >= 3.0
             else "image"
         )
-        anchor_word, anchor_sec, covered = _anchor_fields(
-            transcript, sentence, start, end
+        if anchor_word and anchor_sec_value is not None:
+            covered = _covered_text(transcript, start, end)
+        else:
+            anchor_word, anchor_sec_value, covered = _anchor_fields(
+                transcript, sentence, start, end
+            )
+        anchor_sec = (
+            float(anchor_sec_value)
+            if anchor_sec_value is not None
+            else (start + end) / 2.0
         )
         candidates.append(
             _make_slot(
@@ -1688,7 +1810,7 @@ def suggest_broll_slots(
     skip_initial_sec: float = 2.0,
     density_sec: float = 45.0,
     pair_video_and_image: bool = True,
-    pre_roll_sec: float = 0.15,
+    pre_roll_sec: float = DEFAULT_ANCHOR_LEAD_SEC,
     variable_pacing: bool = True,
     min_slot_duration_sec: float = 2.5,
     max_slot_duration_sec: float = 5.5,
@@ -1885,10 +2007,29 @@ def _dense_slots(
                 new_end = min(
                     part_end, new_start + min_slot_duration_sec
                 )
+                rounded_start = round(float(new_start), 6)
+                rounded_end = round(float(new_end), 6)
+                updated_anchor_sec = (
+                    min(
+                        max(
+                            float(slot.anchor_word_sec),
+                            rounded_start,
+                        ),
+                        rounded_end,
+                    )
+                    if slot.anchor_word
+                    else float(slot.anchor_word_sec)
+                )
                 slot = slot.model_copy(
                     update={
-                        "start_sec": round(float(new_start), 6),
-                        "end_sec": round(float(new_end), 6),
+                        "start_sec": rounded_start,
+                        "end_sec": rounded_end,
+                        "anchor_word_sec": updated_anchor_sec,
+                        "anchor_lead_sec": _anchor_lead_for(
+                            slot.anchor_word,
+                            updated_anchor_sec,
+                            rounded_start,
+                        ),
                     }
                 )
             if slot.end_sec <= slot.start_sec:

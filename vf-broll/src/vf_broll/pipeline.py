@@ -59,7 +59,11 @@ from vf_core.workspace import (
 
 from .models import BrollApplyResult, BrollCandidate, BrollPlacement
 from .motion import build_ken_burns_keyframes
-from .slot_selector import _pick_anchor_word
+from .slot_selector import (
+    DEFAULT_ANCHOR_LEAD_SEC,
+    MAX_ANCHOR_LEAD_SEC,
+    _pick_anchor_word,
+)
 
 
 def _clean_source_url(value: str) -> str:
@@ -488,6 +492,25 @@ def _background_asset_entry(
         source_url="",
         approved=placement.approved,
         meta={
+            "motion": placement.motion,
+            "fit_mode": "custom_bg",
+            "candidate_id": str(placement.candidate_id or ""),
+            "anchor_word": str(placement.anchor_word or ""),
+            "anchor_word_sec": (
+                float(placement.anchor_word_sec)
+                if placement.anchor_word_sec is not None
+                else None
+            ),
+            "anchor_lead_sec": round(
+                max(
+                    0.0,
+                    min(
+                        MAX_ANCHOR_LEAD_SEC,
+                        float(placement.anchor_lead_sec),
+                    ),
+                ),
+                3,
+            ),
             "width": width,
             "height": height,
             "asset_duration_frames": duration_frames,
@@ -572,6 +595,24 @@ def _asset_from_placement(
     )
     meta: dict[str, object] = {
         "motion": placement.motion,
+        "fit_mode": str(fit_mode),
+        "candidate_id": str(placement.candidate_id or ""),
+        "anchor_word": str(placement.anchor_word or ""),
+        "anchor_word_sec": (
+            float(placement.anchor_word_sec)
+            if placement.anchor_word_sec is not None
+            else None
+        ),
+        "anchor_lead_sec": round(
+            max(
+                0.0,
+                min(
+                    MAX_ANCHOR_LEAD_SEC,
+                    float(placement.anchor_lead_sec),
+                ),
+            ),
+            3,
+        ),
         "video_fade_in_frames": fade_in_frames,
         "video_fade_out_frames": fade_out_frames,
         "transition": placement.transition,
@@ -1212,31 +1253,79 @@ def _resolve_anchor_phrases(
             resolved.append(placement)
             continue
         match = matches[0]
-        sentence = next(
-            (
-                item
-                for item in transcript.sentences
-                if item.id == match.sentence_id
-            ),
-            None,
+        lead = min(
+            MAX_ANCHOR_LEAD_SEC,
+            max(0.0, float(placement.anchor_lead_sec)),
         )
-        floor = (
-            float(sentence.edited_start_sec)
-            if sentence is not None
-            else float(match.start_sec)
-        )
-        start = max(floor, float(match.start_sec) - 0.15)
+        start = max(0.0, float(match.start_sec) - lead)
         duration = float(placement.duration_sec or 3.2)
+        actual_lead = round(
+            max(0.0, float(match.start_sec) - start), 3
+        )
         update: dict[str, Any] = {
             "start_sec": round(start, 6),
             "end_sec": round(start + duration, 6),
             "anchor_word_sec": float(match.start_sec),
+            "anchor_lead_sec": min(MAX_ANCHOR_LEAD_SEC, actual_lead),
             "covered_text": match.matched_text or placement.covered_text,
         }
         if not placement.anchor_word and match.matched_text:
             update["anchor_word"] = match.matched_text.split()[0]
         resolved.append(placement.model_copy(update=update))
     return resolved
+
+
+def _resolve_anchor_lead(
+    placements: list[BrollPlacement],
+) -> tuple[list[BrollPlacement], list[str]]:
+    warnings: list[str] = []
+    updated = list(placements)
+    for index, placement in enumerate(placements):
+        anchored = bool(placement.anchor_phrase or placement.anchor_word)
+        if not anchored or placement.anchor_word_sec is None:
+            continue
+        anchor_sec = float(placement.anchor_word_sec)
+        start_sec = float(placement.start_sec)
+        if anchor_sec - start_sec <= MAX_ANCHOR_LEAD_SEC:
+            actual_lead = round(
+                max(0.0, anchor_sec - start_sec), 3
+            )
+            if actual_lead != float(placement.anchor_lead_sec):
+                updated[index] = placement.model_copy(
+                    update={"anchor_lead_sec": actual_lead}
+                )
+            continue
+        duration = max(
+            0.0, float(placement.end_sec) - start_sec
+        )
+        new_start = max(
+            0.0,
+            round(anchor_sec - DEFAULT_ANCHOR_LEAD_SEC, 3),
+        )
+        new_end = round(new_start + duration, 6)
+        collision = any(
+            other_index != index
+            and new_start < float(other.end_sec)
+            and new_end > float(other.start_sec)
+            for other_index, other in enumerate(updated)
+        )
+        if collision:
+            warnings.append(
+                "broll_anchor_lead_exceeded:"
+                f"{placement.asset_id or placement.candidate_id or f'broll_{index:02d}'}"
+            )
+            continue
+        new_lead = round(max(0.0, anchor_sec - new_start), 3)
+        updated[index] = placement.model_copy(
+            update={
+                "start_sec": new_start,
+                "end_sec": new_end,
+                "anchor_lead_sec": min(
+                    MAX_ANCHOR_LEAD_SEC, new_lead
+                ),
+            }
+        )
+    return updated, warnings
 
 
 def _close_full_cover_gaps(
@@ -1344,6 +1433,7 @@ def apply_broll_project(
     )
     if overrides_path is not None:
         parsed = _apply_review_overrides(parsed, Path(overrides_path))
+    parsed, _anchor_warnings = _resolve_anchor_lead(parsed)
     parsed, _overlap_warnings = _resolve_v2_overlaps(
         parsed, min_gap_sec=0.0 if is_full_cover else 0.10
     )
@@ -1425,7 +1515,7 @@ def apply_broll_project(
     prepared_dir.mkdir(parents=True, exist_ok=True)
     assets: list[AssetEntry] = []
     review_items: list[ReviewItem] = []
-    warnings: list[str] = list(_overlap_warnings)
+    warnings: list[str] = [*_overlap_warnings, *_anchor_warnings]
     _seen_sources: set[str] = set()
     duplicate_sources: list[str] = []
     for _placement, _local in resolved:
@@ -1533,9 +1623,6 @@ def apply_broll_project(
         entry, bg_entry, upscaled_warning = prepared[task_index]
         if upscaled_warning is not None:
             warnings.append(upscaled_warning)
-        if bg_entry is not None:
-            assets.append(bg_entry)
-        assets.append(entry)
         anchor_word = placement.anchor_word
         anchor_word_sec = placement.anchor_word_sec
         if transcript is not None:
@@ -1574,6 +1661,58 @@ def apply_broll_project(
                 if word.edited_start_sec < placement.end_sec
                 and word.edited_end_sec > placement.start_sec
             )
+        if anchor_word_sec is not None:
+            lead_actual = round(
+                max(
+                    0.0,
+                    float(anchor_word_sec)
+                    - float(placement.start_sec),
+                ),
+                3,
+            )
+        else:
+            lead_actual = round(
+                max(
+                    0.0,
+                    min(
+                        MAX_ANCHOR_LEAD_SEC,
+                        float(placement.anchor_lead_sec),
+                    ),
+                ),
+                3,
+            )
+        resolved_meta: dict[str, object] = {
+            "motion": placement.motion,
+            "fit_mode": str(
+                entry.meta.get("fit_mode") or "cover"
+            ),
+            "candidate_id": str(placement.candidate_id or ""),
+            "anchor_word": str(anchor_word or ""),
+            "anchor_word_sec": (
+                float(anchor_word_sec)
+                if anchor_word_sec is not None
+                else None
+            ),
+            "anchor_lead_sec": lead_actual,
+        }
+        entry = entry.model_copy(
+            update={"meta": {**entry.meta, **resolved_meta}}
+        )
+        if bg_entry is not None:
+            bg_entry = bg_entry.model_copy(
+                update={
+                    "meta": {
+                        **bg_entry.meta,
+                        **resolved_meta,
+                        "fit_mode": str(
+                            bg_entry.meta.get("fit_mode")
+                            or resolved_meta["fit_mode"]
+                        ),
+                    }
+                }
+            )
+            assets.append(bg_entry)
+        assets.append(entry)
         alternatives = placement.alternatives or _catalog_alternatives(
             placement, catalog
         )

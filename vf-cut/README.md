@@ -1,4 +1,4 @@
-# vf-cut v5.3.0
+# vf-cut v5.4.0
 
 Motor standalone de decupagem **Clipe-Primeiro / Silêncio-Primeiro** para
 vídeos falados. Detecta fala com gate dual-band, transcreve apenas os clipes,
@@ -36,7 +36,7 @@ No Windows, o instalador encerra `vf-cut-mcp.exe`, seta `PYTHONUTF8=1` e
 `PYTHONIOENCODING=utf-8` e grava essas variáveis no `opencode.json`; o
 `setup_local.py` preserva outras configurações existentes.
 
-## Arquitetura real v5.3.0
+## Arquitetura real v5.4.0
 
 1. **Gate dual-band** (`clips.py`): RMS + fricativas `2,5–7,5 kHz`,
    snap acústico, proteção de `/s/` final, offset A/V OBS clampado em
@@ -143,7 +143,7 @@ Ajustes editoriais/acústicos da v4.3.0:
 6. `planner_gates` blinda `C56`, `C88`, `C90`, `C98`, `C61`, `C89`, `C34`,
    `C69`, `C10`, `C58` e `C120→C124`.
 
-### Instaladores separados v5.3.0
+### Instaladores separados v5.4.0
 
 O core e o cut têm instaladores e pastas independentes:
 
@@ -156,12 +156,22 @@ O core e o cut têm instaladores e pastas independentes:
 A ponte entre os dois é feita pelos arquivos `edited_transcript.json` e
 `job_state.json` gerados no `cut_plan`/`cut_export`.
 
-**Aplicando o preset v5.3.0:** rode `instalar_vf_cut.bat` e
+**Aplicando o preset v5.4.0:** rode `instalar_vf_cut.bat` e
 `preparar_pasta_vf_cut.bat` uma vez; depois rode
 `cut_health(work_dir, probe_aligner=True)` e confirme `aligner.probe.ok: true`.
 O `opencode.json` deve conter `PYTHONUTF8=1` e `PYTHONIOENCODING=utf-8`.
 Use `cut_analyze(..., force=True)` se o extra `align` tiver mudado; nas
 próximas execuções o cache do ASR é reutilizado.
+
+
+### Correções v5.4.0
+
+1. `cut_plan(update_mode="merge", remove_discard_clip_ids=[...])` realinha automaticamente clipes restaurados (inclusive `HALLUCINATION`), refletindo em `aligned_clip_ids` e `aligned_words.json`.
+2. `add_trim_clips` conflitante retorna erro estruturado com `fix_hint` (`trim_bounds_conflict`, `trim_word_mismatch`, `trim_index_out_of_range`, `overlapping_excisions`), nunca `internal_error`.
+3. `cut_plan(update_mode="replace", dry_run=True)` com `trim_clips` explícito avisa `replace_dropped_previous_trims` e orienta `update_mode="merge"` + `add_trim_clips`.
+4. No verify, eco de cauda em clipe anterior com `>= 5` palavras sugere `trim_end_before_word_index` em vez de `drop_clip_ids`; clipes curtos (`<= 4`) mantêm o drop.
+5. O gate numérico trata `4`↔`quatro` (e demais números PT 0–20, dezenas 30–90, `cem`/`cento`, `mil`) como equivalentes; o pós-glossário filtra ruído coloquial e exige recorrência para termos comuns.
+6. `cut_export(..., text_corrections={...})` corrige grafias pontuais no transcript+roteiro sem re-rodar ASR.
 
 ## Tools MCP
 
@@ -171,7 +181,7 @@ próximas execuções o cache do ASR é reutilizado.
 | `cut_analyze` | Detecta clipes e transcreve fala; aceita `sample_only`. |
 | `cut_transcript` | Lista clipes com `start_sec`/`end_sec`, flags e palavras. |
 | `cut_plan` | Gate Triplo, `excise_ranges`, gaps visuais, `verify_audio`, `verify_passed`, `confirm_verify_clip_ids`, `aligned_clip_ids`, `aligner_error` e `dry_run`. |
-| `cut_export` | Kdenlive (default) e MP4 `preview`/`final` opt-in via melt; `require_verify=True` bloqueia gates pendentes. |
+| `cut_export` | Kdenlive (default) e MP4 `preview`/`final` opt-in via melt; `require_verify=True` bloqueia gates pendentes; aceita `text_corrections` (dict `grafia -> correção`) para corrigir transcript+roteiro sem 3ª passada de ASR. |
 | `cut_reuse_or_status` | Reusa a base verificada do `_vf_cache/` (clone) ou diagnostica cache miss sem rodar Whisper. |
 | `cut_locate_phrase` | Localiza palavra/frase no transcript pré-corte com `clip_id`, índices de palavra e `numbered_words` exatos. |
 

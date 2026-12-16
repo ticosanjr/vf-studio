@@ -594,7 +594,7 @@ def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
 
 
 def test_public_phase5_api() -> None:
-    assert vf_core.__version__ == "1.18.0"
+    assert vf_core.__version__ == "1.19.0"
     assert callable(vf_core.configure_clean_cli)
     assert callable(vf_core.map_edited_window_to_source)
     assert callable(vf_core.canonical_final_kdenlive_path)
@@ -1434,7 +1434,7 @@ def test_validator_v4_only_at_z30(tmp_path: Path) -> None:
         _json.dumps(payload), encoding="utf-8"
     )
     result28 = validate_final_project(kdenlive, job_path)
-    assert "V4" not in result28["video_track_roles"]
+    assert result28["video_track_roles"]["V4"] == "unused"
     asset["z_hint"] = 30
     payload["assets"][-1] = asset
     broll_manifest.write_text(
@@ -1520,6 +1520,73 @@ def test_validate_editorial_checks_detects_problems(
         kdenlive, job_path, strict_editorial=True
     )
     assert strict["ok"] is False
+
+
+def test_validate_v360_editorial_screen_windows_and_anchor_lead(
+    tmp_path: Path,
+) -> None:
+    kdenlive, job_path, _out_dir = _project(tmp_path)
+    manifests_dir = job_path.parent / "manifests"
+    broll_path = manifests_dir / "broll.json"
+    payload = json.loads(broll_path.read_text(encoding="utf-8"))
+    payload["assets"][0].setdefault("meta", {})["anchor_lead_sec"] = 1.25
+    broll_path.write_text(json.dumps(payload), encoding="utf-8")
+    scene_path = job_path.parent / "scene_map.json"
+    scene_path.write_text(
+        json.dumps(
+            {
+                "segments": [
+                    {
+                        "start_sec": 0.0,
+                        "end_sec": 100.0,
+                        "is_screen_recording": True,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = validate_final_project(
+        kdenlive, job_path, write_reports=False
+    )
+    checks = result["editorial_checks"]
+    assert "V4" in result["video_track_roles"]
+    assert result["video_track_roles"]["V4"] in {
+        "presenter_matte",
+        "unused",
+    }
+    assert checks["broll_windows_total"] >= 1
+    assert (
+        checks["broll_windows_screen_skipped"]
+        == checks["broll_windows_total"]
+    )
+    assert checks["broll_windows_eligible"] == 0
+    assert "broll_clip" in checks["broll_anchor_lead_warnings"]
+
+    scene_path.write_text(
+        json.dumps(
+            {
+                "segments": [
+                    {
+                        "start_sec": 0.0,
+                        "end_sec": 0.2,
+                        "is_screen_recording": True,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    partial = validate_final_project(
+        kdenlive, job_path, write_reports=False
+    )
+    partial_checks = partial["editorial_checks"]
+    assert partial_checks["broll_windows_screen_skipped"] == 0
+    assert (
+        partial_checks["broll_windows_eligible"]
+        == partial_checks["broll_windows_total"]
+    )
 
 
 def test_directed_samples_include_all_motion_assets(
@@ -2077,3 +2144,40 @@ def test_qa_sheet_min_frames_complements_directed_samples(
 
     assert result["ok"] is True, result
     assert result["frame_count"] >= 6
+
+
+def test_cli_qa_sheet_output_dir_defaults_to_project_parent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from vf_core import cli as cli_module
+
+    project_dir = tmp_path / "short_01"
+    project_dir.mkdir()
+    project = project_dir / "short_01.kdenlive"
+    project.write_text("<mlt/>", encoding="utf-8")
+    calls: list[tuple[Path, Path]] = []
+
+    def fake_generate(kdenlive: Path, output_dir: Path, **kwargs):
+        calls.append((Path(kdenlive), Path(output_dir)))
+        return {"ok": True, "qa_sheet_path": str(output_dir)}
+
+    monkeypatch.setattr(
+        cli_module, "generate_qa_contact_sheet", fake_generate
+    )
+    assert cli_module.main(["qa-sheet", str(project)]) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["ok"] is True
+    assert calls == [(project, project_dir.resolve())]
+
+    calls.clear()
+    assert cli_module.main(
+        [
+            "qa-sheet",
+            str(project),
+            "--output-dir",
+            str(tmp_path / "custom-qa"),
+        ]
+    ) == 0
+    assert calls[-1][1] == tmp_path / "custom-qa"

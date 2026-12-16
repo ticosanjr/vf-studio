@@ -126,6 +126,16 @@ def _merge_clip_trim(existing: ClipTrim, incoming: ClipTrim) -> ClipTrim:
                 f"{right.start_word_index}:"
                 f"{right.end_before_word_index} overlap"
             )
+    if (
+        start_index is not None
+        and end_index is not None
+        and start_index >= end_index
+    ):
+        raise PlannerError(
+            f"trim_bounds_conflict: clip {existing.clip_id} "
+            f"trim_start_at_word_index {start_index} must be less "
+            f"than trim_end_before_word_index {end_index}"
+        )
     return ClipTrim(
         clip_id=existing.clip_id,
         trim_start_at_word_index=start_index,

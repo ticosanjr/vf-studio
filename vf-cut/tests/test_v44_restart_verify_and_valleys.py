@@ -239,6 +239,89 @@ def test_verify_junction_tail_echo_short_clip_keeps_drop() -> None:
     }
 
 
+def test_verify_junction_tail_echo_five_word_clip_suggests_trim() -> None:
+    left = _clip(70, "alpha bravo charlie delta echo")
+    right = _clip(
+        71,
+        "delta echo foxtrot golf hotel",
+        start=2.0,
+    )
+
+    items = verify._junction_text_repetitions(
+        [left, right],
+        _junction_mapping(left, right),
+    )
+
+    assert items
+    action = items[0]["suggested_action"]
+    assert "drop_clip_ids" not in action
+    assert action["clip_id"] == 70
+    assert action["trim_end_before_word_index"] == 3
+    assert action["expected_end_before_word"] == "delta"
+
+
+def test_verify_heard_boundary_long_clip_suggests_trim() -> None:
+    left = _clip(
+        97,
+        "alpha bravo charlie delta echo foxtrot",
+    )
+    right = _clip(
+        98,
+        "delta echo foxtrot golf hotel india juliet",
+        start=2.0,
+    )
+    mapping = [
+        {
+            "edit_start_sample": 0,
+            "edit_end_sample": 16000,
+            "source_start_sample": int(
+                left.start_sample
+                * verify.VERIFY_SAMPLE_RATE
+                / models.SAMPLE_RATE
+            ),
+            "source_end_sample": int(
+                left.end_sample
+                * verify.VERIFY_SAMPLE_RATE
+                / models.SAMPLE_RATE
+            ),
+            "clip_ids": [97],
+        },
+        {
+            "edit_start_sample": 16000,
+            "edit_end_sample": 48000,
+            "source_start_sample": int(
+                right.start_sample
+                * verify.VERIFY_SAMPLE_RATE
+                / models.SAMPLE_RATE
+            ),
+            "source_end_sample": int(
+                right.end_sample
+                * verify.VERIFY_SAMPLE_RATE
+                / models.SAMPLE_RATE
+            ),
+            "clip_ids": [98],
+        },
+    ]
+    heard = _heard(
+        "alpha bravo charlie delta echo foxtrot "
+        "delta echo foxtrot golf hotel india juliet"
+    )
+
+    items = verify._heard_repetitions(heard, mapping, [left, right])
+
+    repeated = next(
+        item
+        for item in items
+        if item.get("kind") == "ngram_repeat"
+        and "delta echo foxtrot" in str(item.get("words"))
+    )
+    action = repeated["suggested_action"]
+    assert "drop_clip_ids" not in action
+    assert action["clip_id"] == 97
+    assert action["trim_end_before_word_index"] == 3
+    assert action["expected_end_before_word"] == "delta"
+
+
 def test_aligned_tail_uses_shallow_valley_and_stops_before_peak() -> None:
     clip = _clip(80, "palpiteiro novo", end=1.5)
     lower = models.seconds_to_samples(0.8)

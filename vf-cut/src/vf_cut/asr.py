@@ -1931,6 +1931,75 @@ def _is_sentence_initial(text: str, start: int) -> bool:
     return not prefix or prefix[-1] in ".!?"
 
 
+_GLOSSARY_NOISE_FOLDED = frozenset(
+    {
+        "nem",
+        "meio",
+        "resolve",
+        "resolver",
+        "escreve",
+        "escrever",
+        "bonitinho",
+        "bonito",
+        "legal",
+        "otimo",
+        "facil",
+        "dificil",
+        "rapido",
+        "grande",
+        "pequeno",
+        "melhor",
+        "pior",
+        "certo",
+        "errado",
+        "simples",
+        "basico",
+        "claro",
+        "obvio",
+        "muito",
+        "pouco",
+        "bastante",
+        "quase",
+        "sempre",
+        "nunca",
+        "ainda",
+        "agora",
+        "depois",
+        "antes",
+        "aqui",
+        "ali",
+        "entao",
+        "assim",
+        "talvez",
+        "apenas",
+        "somente",
+        "tipo",
+        "fala",
+        "mostra",
+        "abre",
+        "fecha",
+        "manda",
+        "pega",
+        "coloca",
+        "tira",
+        "passa",
+        "entra",
+        "sai",
+        "fica",
+        "volta",
+        "muda",
+        "cria",
+        "gera",
+        "funciona",
+        "acontece",
+        "parece",
+        "comeca",
+        "termina",
+        "continua",
+    }
+)
+
+
 _COMMON_VERBS_FOLDED = frozenset(
     {
         "dar",
@@ -1976,7 +2045,7 @@ _COMMON_VERBS_FOLDED = frozenset(
         "tarde",
         "nunca",
     }
-)
+) | _GLOSSARY_NOISE_FOLDED
 
 
 
@@ -2056,7 +2125,7 @@ _GLOSSARY_COMMON_FOLDED = frozenset(
         "antes",
         "ainda",
     }
-)
+) | _GLOSSARY_NOISE_FOLDED
 _GLOSSARY_BLOCKED_FOLDED = frozenset(
     {
         "nao",
@@ -2266,10 +2335,24 @@ def extract_post_transcript_glossary_candidates(
     ):
         if key in seen_keys or key in existing_keys:
             continue
-        if content[key]["count"] < 2:
+        count = int(content[key]["count"])
+        if count < 2:
+            continue
+        surface = str(content[key]["surface"] or "")
+        has_digit = any(character.isdigit() for character in key)
+        is_acronym = (
+            len(surface) >= 2
+            and surface.isupper()
+            and any(character.isalpha() for character in surface)
+        )
+        if (
+            not has_digit
+            and not is_acronym
+            and (len(key) < 4 or count < 3)
+        ):
             continue
         seen_keys.add(key)
-        candidates.append(content[key]["surface"])
+        candidates.append(surface)
     return candidates[:max_candidates]
 
 

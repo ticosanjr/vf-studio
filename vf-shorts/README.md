@@ -1,4 +1,4 @@
-# vf-shorts v1.16.0
+# vf-shorts v1.17.0
 
 Projetos `.kdenlive` verticais 9:16 (Shorts) a partir do envelope do vídeo
 longo, em modo Kdenlive-first (`2b`, sem MP4 intermediário).
@@ -38,8 +38,9 @@ vf-shorts render ./shorts/short_01/short_01.kdenlive ./short_01.mp4 --mode previ
 - `shorts_health` — FFmpeg, melt, NVENC, OpenCV e versões.
 - `shorts_suggest_hooks` — ganchos virais com layout recomendado
   (`screen_speaker_split` quando o trecho menciona tela/código);
-  trechos com CTA ("deixa o like", "seja membro"…) penalizam −2,5 e
-  vídeos ≥180 s mantêm ≥15 s entre hooks selecionados.
+  trechos com CTA ("deixa o like", "seja membro"…) penalizam −2,5,
+  vídeos ≥180 s mantêm ≥15 s entre hooks selecionados e hooks
+  `screen_speaker_split` com rosto nos primeiros 2,5 s recebem +0,35.
 - `shorts_create` — fatia timeline/transcript e compila o Short 9:16
   (cover-fill qtblend por segmento sem duplo-crop, envelope de áudio fatiado
   do job pai e internos em `_dados/`, só o `.kdenlive` na raiz)
@@ -52,14 +53,21 @@ vf-shorts render ./shorts/short_01/short_01.kdenlive ./short_01.mp4 --mode previ
 - `full_face`: apresentador em tela cheia 9:16 seguindo o rosto rastreado
   (Haar OpenCV, deadzone + EMA, ≤25 keyframes `qtblend`).
 - `split_screen`: apresentador recortado na metade superior; metade
-  inferior com `bottom_media_path` (imagem cover-cropped ou vídeo) ou
-  segunda instância do vídeo original.
+  inferior com `bottom_media_path`/`bottom_media_paths` preparados uma
+  vez em `_dados/assets/broll/*.mkv` (1080×960) com cover total + Ken
+  Burns suave (`motion_index % 4`), `crop=None` e rect estático
+  `0 960 1080 960 1.0` (zero tarjas pretas e zero `avfilter.crop` em V2).
+  `bottom_fit_mode="blur_bg"` compõe fundo desfocado em proxy.
+- `faceless_broll`: sem V1, B-rolls 1080×1920 preparados em `.mkv` com
+  cover + Ken Burns, `crop=None` e rect estático `0 0 1080 1920 1.0`.
 - `screen_speaker_split`: close-up fechado no rosto do apresentador na
   metade superior V1 (`qtblend` puro, sem `avfilter.crop`) e a tela em
   zoom na metade inferior V2 — clipes `.mkv` 1080×960 pré-cortados longe
   da facecam do canto (zero vazamento do apresentador), ou
-  `bottom_media_path` explícito. Segmentos de apresentador full (sem
-  tela no `scene_map`) usam `full_face` em V1 com V2 vazia.
+  `bottom_media_path` explícito. Só segmentos genuinamente de câmera
+  cheia (`not is_screen_recording and has_face and not in_corner`) viram
+  `full_face`; os demais usam o `fallback_pip` mediano para manter o
+  apresentador em V1 e a tela em V2.
 - Rosto nunca cortado na borda: nos layouts com `avfilter.crop`
   (`full_face`/`split_screen`), `compute_safe_face_crop` garante 100%
   da caixa facial (`bw`/`bh` do tracker) dentro do crop; no

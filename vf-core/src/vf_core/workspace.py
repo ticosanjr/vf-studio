@@ -998,6 +998,7 @@ def clean_project_cache(
                 )
     removed: list[str] = []
     kept = 0
+    kept_referenced_count = 0
     freed_bytes = 0
     remaining_bytes = 0
 
@@ -1017,10 +1018,12 @@ def clean_project_cache(
             in referenced_paths
         ):
             kept += 1
+            kept_referenced_count += 1
             remaining_bytes += _size(candidate)
             continue
         if os.path.normcase(candidate.name) in referenced_names:
             kept += 1
+            kept_referenced_count += 1
             remaining_bytes += _size(candidate)
             continue
         try:
@@ -1037,6 +1040,7 @@ def clean_project_cache(
         "removed": removed,
         "removed_count": len(removed),
         "kept_count": kept,
+        "kept_referenced_count": kept_referenced_count,
         "freed_bytes": int(freed_bytes),
         "remaining_bytes": int(remaining_bytes),
         "retention_reason": "retained_referenced_or_processed_assets",

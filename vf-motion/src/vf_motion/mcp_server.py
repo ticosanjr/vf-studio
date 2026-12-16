@@ -84,6 +84,10 @@ _FIX_HINTS = {
         "Instale vf-motion[matte] ou use text_behind sem matte."
     ),
     "matte_window_too_long": "Use janelas text_behind de no máximo 8 s.",
+    "invalid_matte_timeout_sec": (
+        "Use matte_timeout_sec > 0 (em segundos) ou omita para o "
+        "orçamento automático."
+    ),
     "matte_model_not_cached": (
         "Baixe o modelo u2net_human_seg com allow_matte_download=True "
         "uma vez ou rode text_behind com fallback_on_matte_error=True."
@@ -149,6 +153,8 @@ def _error_code(exc: Exception) -> str:
                 return code
         return "media_error"
     message = str(exc)
+    if "invalid_matte_timeout_sec" in message:
+        return "invalid_matte_timeout_sec"
     for code in (
         "missing_motion_input",
         "empty_motion_items",
@@ -161,6 +167,7 @@ def _error_code(exc: Exception) -> str:
         "matte_timeout",
         "motion_render_timeout",
         "matte_window_too_long",
+        "invalid_matte_timeout_sec",
         "transcript_not_found",
         "invalid_transcript_schema",
         "melt_not_found",
@@ -564,6 +571,7 @@ def motion_suggest_camera_fx_impl(
     min_gap_sec: float = 35.0,
     mode: str = "",
     allowed_effects: list[str] | None = None,
+    allow_cadence_fill: bool = True,
 ) -> dict[str, Any]:
     """Suggest semantic V1 camera effects, avoiding B-roll and WebMs."""
     transcript, broll_manifest, motion_manifest = (
@@ -615,6 +623,7 @@ def motion_suggest_camera_fx_impl(
         min_gap_sec=min_gap_sec,
         mode=effective_mode,
         allowed_effects=effective_allowed,  # type: ignore[arg-type]
+        allow_cadence_fill=bool(allow_cadence_fill),
     )
     return {
         "ok": True,
@@ -634,6 +643,7 @@ def motion_suggest_camera_fx(
     min_gap_sec: float = 35.0,
     mode: str = "",
     allowed_effects: list[str] | None = None,
+    allow_cadence_fill: bool = True,
 ) -> dict[str, Any]:
     """Suggest semantic V1 camera effects, avoiding B-roll and WebMs.
 
@@ -641,7 +651,8 @@ def motion_suggest_camera_fx(
     somente em ênfases semânticas reais (hook, pivô, métrica com
     unidade, pergunta direta, fechamento). ``mode`` aceita
     ``semantic`` (default do perfil), ``hybrid`` ou ``cadence``;
-    ``allowed_effects`` restringe os efeitos emitidos.
+    ``allowed_effects`` restringe os efeitos emitidos;
+    ``allow_cadence_fill=False`` desliga os preenchimentos periódicos.
     """
     return motion_suggest_camera_fx_impl(
         job_state_path=job_state_path,
@@ -651,6 +662,7 @@ def motion_suggest_camera_fx(
         min_gap_sec=min_gap_sec,
         mode=mode,
         allowed_effects=allowed_effects,
+        allow_cadence_fill=allow_cadence_fill,
     )
 
 
@@ -667,6 +679,7 @@ def motion_apply_impl(
     allow_matte_download: bool = False,
     background: bool = False,
     per_item_timeout_sec: float = 120.0,
+    matte_timeout_sec: float | None = None,
 ) -> dict[str, Any]:
     """Apply motion items to a cumulative Kdenlive project."""
     result = apply_motion_project(
@@ -687,6 +700,7 @@ def motion_apply_impl(
         allow_matte_download=allow_matte_download,
         background=background,
         per_item_timeout_sec=float(per_item_timeout_sec),
+        matte_timeout_sec=matte_timeout_sec,
     )
     return {"ok": True, **result.model_dump()}
 
@@ -704,6 +718,7 @@ def motion_apply(
     allow_matte_download: bool = False,
     background: bool = False,
     per_item_timeout_sec: float = 120.0,
+    matte_timeout_sec: float | None = None,
 ) -> dict[str, Any]:
     """Apply motion items to a cumulative Kdenlive project.
 
@@ -729,6 +744,7 @@ def motion_apply(
         allow_matte_download=allow_matte_download,
         background=background,
         per_item_timeout_sec=per_item_timeout_sec,
+        matte_timeout_sec=matte_timeout_sec,
     )
 
 

@@ -30,11 +30,16 @@ Digite `/decupar` ou peça *"decupa o vídeo na pasta raiz"*.
    completa, `"merge"` apenas com `add_*` / `verify_audio=True`) →
    `cut_export(targets=["kdenlive"], output_dir="decupar_out")`.
    Passe `channel_profile` 1 vez no analyze/export (herdado via
-   `JobState`) e use `cut_locate_phrase` para trims cirúrgicos.
+   `JobState`) e use `cut_locate_phrase` para trims cirúrgicos. Para
+   grafias residuais pontuais do ASR, passe `text_corrections={...}` no
+   `cut_export` (ex.: `{"team minis": "Gemini"}`) — corrige `text` e
+   `words` sem 3ª passada de Whisper.
 3. Confira `*_job_state.json`, `*_base_timeline.json`,
    `*_edited_transcript.json` e `0` `.mp4` gerados. Opcionalmente,
    rode `vf-core scene-map <job_state>` 1 vez para alimentar as
-   etapas seguintes com o mapa de cena.
+   etapas seguintes com o mapa de cena. Nas etapas seguintes, a
+   sincronia B-roll deve entrar `0.5 s` antes da palavra-alvo (ideal;
+   máximo `1.0 s` antes), nunca antes do início da sentença.
 
 ## Entrega
 

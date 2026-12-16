@@ -78,6 +78,7 @@ class BrollSlotSuggestion(BaseModel):
     signals: list[str] = Field(default_factory=list)
     anchor_word: str = ""
     anchor_word_sec: float = 0.0
+    anchor_lead_sec: float = Field(default=0.5, ge=0.0, le=1.0)
     covered_text: str = ""
     transition: Literal["auto", "fade", "cut"] = "auto"
 
@@ -118,6 +119,7 @@ class BrollPlacement(BaseModel):
     background_image_path: str = ""
     anchor_word: str = ""
     anchor_word_sec: float | None = None
+    anchor_lead_sec: float = Field(default=0.5, ge=0.0, le=1.0)
     covered_text: str = ""
     query: str = ""
     anchor_phrase: str = ""

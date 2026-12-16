@@ -444,6 +444,53 @@ def test_foreground_matte_with_segment_fn(tmp_path: Path) -> None:
         )
 
 
+def test_foreground_matte_caps_15fps_and_progress_callback_best_effort(
+    tmp_path: Path,
+) -> None:
+    video = _make_blue_video(tmp_path / "presenter_cap.mp4")
+    seen_frames: list[int] = []
+
+    def segment(frame: np.ndarray) -> np.ndarray:
+        seen_frames.append(1)
+        mask = np.zeros(frame.shape[:2], dtype=np.uint8)
+        mask[45:135, 80:240] = 255
+        return mask
+
+    events: list[tuple[int, int, str]] = []
+    probe = render_foreground_alpha_webm(
+        video,
+        0.0,
+        1.0,
+        tmp_path / "capped_foreground.webm",
+        fps=30,
+        segment_frame_fn=segment,
+        progress_callback=lambda current, total, message: events.append(
+            (current, total, message)
+        ),
+    )
+    assert probe.has_video is True
+    assert len(seen_frames) == 15
+    assert events[0] == (0, 15, "matte_start")
+    assert events[-1][2] == "matte_done"
+    assert events[-1][0] == events[-1][1] == 15
+    assert all(0 <= current <= total for current, total, _msg in events)
+    assert all(total > 0 for _current, total, _msg in events)
+
+    def failing_callback(_current: int, _total: int, _message: str) -> None:
+        raise OSError("progress file transiently locked")
+
+    fallback_probe = render_foreground_alpha_webm(
+        video,
+        0.0,
+        0.5,
+        tmp_path / "callback_error_foreground.webm",
+        fps=10,
+        segment_frame_fn=segment,
+        progress_callback=failing_callback,
+    )
+    assert fallback_probe.has_video is True
+
+
 def test_foreground_matte_missing_dependency_fails_closed(
     tmp_path: Path,
 ) -> None:
@@ -1846,6 +1893,61 @@ def test_suggest_camera_fx_hybrid_fills_without_repeat() -> None:
         assert current.effect != previous.effect
     assert any(item.start_sec < 30.0 for item in suggestions)
     assert any(item.start_sec >= 60.0 for item in suggestions)
+
+
+def test_suggest_camera_fx_hybrid_spoken_text_and_allow_cadence_fill() -> None:
+    specs = [
+        (index * 5.0, f"frase comum numero {index} aqui")
+        for index in range(24)
+    ]
+    transcript = _fx_transcript(specs, duration=120.0)
+    allowed = [
+        "zoom_in",
+        "zoom_out",
+        "drop_in",
+        "drop_out",
+        "drop_in_slow_zoom_out",
+        "slow_zoom_in_drop_out",
+    ]
+    suggestions = suggest_camera_fx(
+        transcript,
+        max_effects=20,
+        mode="hybrid",
+        allowed_effects=allowed,  # type: ignore[arg-type]
+    )
+    assert suggestions
+    assert any(item.reason == "cadence_fill" for item in suggestions)
+    assert all(item.spoken_text.strip() for item in suggestions)
+    sentence_texts = {sentence.text for sentence in transcript.sentences}
+    for item in suggestions:
+        if item.reason == "cadence_fill":
+            assert item.spoken_text in sentence_texts
+
+    disabled = suggest_camera_fx(
+        transcript,
+        max_effects=20,
+        mode="hybrid",
+        allowed_effects=allowed,  # type: ignore[arg-type]
+        allow_cadence_fill=False,
+    )
+    assert disabled
+    assert all(item.reason != "cadence_fill" for item in disabled)
+    assert all(item.spoken_text.strip() for item in disabled)
+
+    sparse = _fx_transcript(
+        [(0.0, "gancho inicial forte aqui")],
+        duration=80.0,
+    )
+    sparse_suggestions = suggest_camera_fx(
+        sparse,
+        max_effects=20,
+        mode="cadence",
+        allowed_effects=allowed,  # type: ignore[arg-type]
+    )
+    assert all(item.spoken_text.strip() for item in sparse_suggestions)
+    assert all(
+        item.reason != "cadence_fill" for item in sparse_suggestions
+    )
 
 
 def test_placement_duration_sec_derives_end() -> None:

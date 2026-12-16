@@ -64,7 +64,10 @@ output_dir="teste_completo_out")` (grava o cumulativo em
 Passe `channel_profile` uma única vez no `cut_analyze`/`cut_export`
 (gravado no `JobState` e herdado por todos os MCPs seguintes) e use
 `cut_locate_phrase` para achar `clip_id`/`word_index` exatos em trims
-cirúrgicos, sem paginar o JSON gigante.
+cirúrgicos, sem paginar o JSON gigante. Havendo grafias residuais pontuais
+do ASR, passe `text_corrections={...}` no `cut_export` (ex.:
+`{"team minis": "Gemini"}`) para corrigir `text` e `words` sem 3ª passada
+de Whisper.
 
 Confira a criação de `*_job_state.json`, `*_base_timeline.json` e
 `*_edited_transcript.json`, e `0` arquivos `.mp4` gerados nesta etapa.
@@ -84,8 +87,9 @@ alimentando `vf-broll`, `vf-motion` e `vf-shorts` sem re-varrer o vídeo.
 `broll_health` → `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.15)`
 (alinhado à `anchor_word`: o B-roll entra 0,15 s **antes** da
 palavra-chave — nunca antes do início da sentença — e sai depois
-dela, com `covered_text` na janela; `variable_pacing=True` dá
-durações de 2.5–5.5 s pelo arco da frase)
+dela, com `covered_text` na janela; **sincronia B-roll**: `0.5 s` antes
+da palavra-alvo é o ideal, máximo `1.0 s` antes; `variable_pacing=True`
+dá durações de 2.5–5.5 s pelo arco da frase)
 → `broll_search_batch` em lote (1 cliente/catálogo, até 2 por slot;
 `shared_cache_dir` compartilhado — default persistente entre
 vídeos) e `source_mode="auto"` (todos os aprovados de
@@ -299,9 +303,9 @@ e inspecione visualmente antes da Etapa 7 (6+ quadros cobrindo
 início, meio e fim do Short, com as legendas visíveis):
 
 ```bash
-uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/short_01/short_01.kdenlive --job-state <job_state_short_01> --timeout 0
-uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/short_02/short_02.kdenlive --job-state <job_state_short_02> --timeout 0
-uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/short_03/short_03.kdenlive --job-state <job_state_short_03> --timeout 0
+uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/short_01/short_01.kdenlive --output-dir teste_completo_out/short_01 --job-state <job_state_short_01> --timeout 0
+uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/short_02/short_02.kdenlive --output-dir teste_completo_out/short_02 --job-state <job_state_short_02> --timeout 0
+uv run --project <raiz>/vf-core vf-core qa-sheet teste_completo_out/short_03/short_03.kdenlive --output-dir teste_completo_out/short_03 --job-state <job_state_short_03> --timeout 0
 ```
 
 Se o vídeo for curto demais (< 90 s) para 3 janelas sem sobreposição,

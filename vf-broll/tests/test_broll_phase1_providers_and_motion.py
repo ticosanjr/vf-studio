@@ -119,6 +119,16 @@ def test_contracts_and_placement_validation() -> None:
     assert placement.motion == "zoom_in"
     assert placement.zoom_factor == 1.06
     assert placement.approved is True
+    assert placement.anchor_lead_sec == 0.5
+    with pytest.raises(ValidationError):
+        BrollPlacement(
+            asset_id="broll_1",
+            local_path="/tmp/a.png",
+            kind="image",
+            start_sec=0.0,
+            end_sec=1.0,
+            anchor_lead_sec=1.1,
+        )
     with pytest.raises(
         ValidationError,
         match="placement_invalid_bounds",
@@ -161,6 +171,14 @@ def test_contracts_and_placement_validation() -> None:
         suggested_queries=["cidade", "rua"],
     )
     assert slot.recommended_kind == "video"
+    assert slot.anchor_lead_sec == 0.5
+    with pytest.raises(ValidationError):
+        BrollSlotSuggestion(
+            start_sec=1.0,
+            end_sec=2.0,
+            suggested_queries=["city street"],
+            anchor_lead_sec=1.1,
+        )
     with pytest.raises(ValidationError, match="slot_invalid_bounds"):
         BrollSlotSuggestion(
             start_sec=2.0,
@@ -1944,16 +1962,66 @@ def test_anchor_word_sanitization_and_sentence_floor() -> None:
     )
     by_anchor = {slot.anchor_word: slot for slot in slots}
     assert by_anchor["mercado"].start_sec == pytest.approx(
-        11.1 - 0.15
+        11.1 - 0.5
     )
+    assert by_anchor["mercado"].anchor_lead_sec == pytest.approx(0.5)
     # Anchor is the first word: start never precedes the sentence.
     city_slot = by_anchor["cidade"]
     assert city_slot.start_sec == pytest.approx(30.0)
     assert city_slot.start_sec >= 30.0
+    assert city_slot.anchor_lead_sec == pytest.approx(0.0)
     banned = {"stock footage", "technology innovation", "abstract background"}
     for slot in slots:
         assert not (set(slot.suggested_queries) & banned)
     assert "city" in " ".join(by_anchor["cidade"].suggested_queries)
+
+
+def test_anchor_lead_half_second_on_long_sentence() -> None:
+    from vf_core.contracts import EditedSentence as _Sentence
+
+    from vf_broll.slot_selector import suggest_broll_slots
+
+    words = [
+        _word_at("hoje", 0.0, 0.5),
+        _word_at("eu", 0.5, 0.8),
+        _word_at("falei", 0.8, 1.4),
+        _word_at("muito", 1.4, 2.0),
+        _word_at("sobre", 2.0, 2.6),
+        _word_at("cidade", 3.8, 4.2),
+        _word_at("isso", 4.2, 4.6),
+        _word_at("aqui", 4.6, 5.0),
+    ]
+    sentence = _Sentence(
+        id=0,
+        edited_start_sec=0.0,
+        edited_end_sec=5.0,
+        source_start_sec=0.0,
+        source_end_sec=5.0,
+        text=" ".join(word.word for word in words),
+        words=words,
+    )
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=20.0,
+        sentences=[sentence],
+    )
+    slots = suggest_broll_slots(
+        transcript,
+        max_slots=1,
+        min_gap_sec=0.0,
+        skip_initial_sec=0.0,
+    )
+    assert slots
+    slot = slots[0]
+    assert slot.anchor_word == "cidade"
+    assert slot.anchor_word_sec == pytest.approx(3.8)
+    assert slot.start_sec == pytest.approx(3.3)
+    assert slot.anchor_lead_sec == pytest.approx(0.5)
+    assert 0.0 <= slot.anchor_word_sec - slot.start_sec <= 1.0
 
 
 def _openverse_handler(calls: dict | None = None, title_infix: str = ""):
@@ -2208,10 +2276,26 @@ def test_search_broll_shared_downloads_cache_single_http(
     assert Path(second[0].local_path).is_file()
 
 
+def test_provider_order_and_resolution_band_bonus(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vf_broll.providers import _provider_order, _resolution_bonus
+
+    assert _resolution_bonus(1920) == 3.0
+    assert _resolution_bonus(1600) == 0.0
+    assert _resolution_bonus(1599) == -1.5
+    monkeypatch.setenv("UNSPLASH_ACCESS_KEY", "u-key")
+    monkeypatch.setenv("PEXELS_API_KEY", "p-key")
+    monkeypatch.setenv("PIXABAY_API_KEY", "x-key")
+    order = _provider_order("image", None)
+    assert order.index("unsplash") < order.index("pexels")
+    assert order.index("pexels") < order.index("pixabay")
+
+
 def test_search_broll_image_ranking_prefers_higher_resolution(
     tmp_path: Path,
 ) -> None:
-    small_bytes = _png_bytes(1024, 576)
+    small_bytes = _png_bytes(1280, 720)
     big_bytes = _png_bytes(1920, 1080)
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -2229,8 +2313,8 @@ def test_search_broll_image_ranking_prefers_higher_resolution(
                             "foreign_landing_url": (
                                 "https://openverse.test/small"
                             ),
-                            "width": 1024,
-                            "height": 576,
+                            "width": 1280,
+                            "height": 720,
                         },
                         {
                             "id": "ov-big",
@@ -2262,7 +2346,7 @@ def test_search_broll_image_ranking_prefers_higher_resolution(
         transport=httpx.MockTransport(handler),
         use_cache=False,
     )
-    assert [c.width for c in candidates] == [1920, 1024]
+    assert [c.width for c in candidates] == [1920, 1280]
 
 
 def _approved_dir(tmp_path: Path, names: list[str]) -> Path:
@@ -2925,6 +3009,173 @@ def test_search_broll_reuses_global_pool_without_download(
     assert Path(second[0].local_path).is_file()
 
 
+def test_pixabay_video_large_too_big_falls_back_to_medium(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vf_broll.providers as providers_module
+
+    monkeypatch.setenv("PIXABAY_API_KEY", "test-key")
+    monkeypatch.setenv(
+        "VF_STUDIO_MEDIA_POOL_DIR", str(tmp_path / "pool")
+    )
+    video_bytes = _write_mp4(tmp_path / "source.mp4", seconds=1.0).read_bytes()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://pixabay.com/api/videos/"):
+            return httpx.Response(
+                200,
+                json={
+                    "hits": [
+                        {
+                            "id": 501,
+                            "tags": "robot machine",
+                            "user": "tester",
+                            "pageURL": "https://pixabay.test/501",
+                            "duration": 2,
+                            "videos": {
+                                "large": {
+                                    "url": "https://cdn.test/501-large.mp4",
+                                    "width": 1920,
+                                    "height": 1080,
+                                    "size": (
+                                        providers_module.MAX_DOWNLOAD_BYTES
+                                        + 1
+                                    ),
+                                },
+                                "medium": {
+                                    "url": "https://cdn.test/501-medium.mp4",
+                                    "width": 1280,
+                                    "height": 720,
+                                    "size": 1024,
+                                },
+                            },
+                        }
+                    ]
+                },
+            )
+        if url.endswith("/501-large.mp4"):
+            raise AssertionError("large stream must not be downloaded")
+        if url.endswith("/501-medium.mp4"):
+            if request.method == "HEAD":
+                return httpx.Response(
+                    200,
+                    headers={
+                        "content-length": str(len(video_bytes))
+                    },
+                )
+            return httpx.Response(200, content=video_bytes)
+        return httpx.Response(404)
+
+    candidates, warnings = search_broll(
+        "robot",
+        tmp_path / "out",
+        kind="video",
+        orientation="landscape",
+        limit=1,
+        providers=["pixabay"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+    )
+    assert len(candidates) == 1
+    candidate = candidates[0]
+    assert candidate.candidate_id == "pixabay-video-501"
+    assert candidate.download_url.endswith("501-medium.mp4")
+    assert (candidate.width, candidate.height) == (1280, 720)
+    assert Path(candidate.local_path).is_file()
+    assert not any("too_large" in warning for warning in warnings)
+
+
+def test_pixabay_video_too_large_skips_only_candidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PIXABAY_API_KEY", "test-key")
+    monkeypatch.setenv(
+        "VF_STUDIO_MEDIA_POOL_DIR", str(tmp_path / "pool")
+    )
+    video_bytes = _write_mp4(tmp_path / "source.mp4", seconds=1.0).read_bytes()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://pixabay.com/api/videos/"):
+            return httpx.Response(
+                200,
+                json={
+                    "hits": [
+                        {
+                            "id": 601,
+                            "tags": "robot machine",
+                            "user": "tester",
+                            "pageURL": "https://pixabay.test/601",
+                            "duration": 2,
+                            "videos": {
+                                "large": {
+                                    "url": "https://cdn.test/601-large.mp4",
+                                    "width": 1920,
+                                    "height": 1080,
+                                }
+                            },
+                        },
+                        {
+                            "id": 602,
+                            "tags": "robot technology",
+                            "user": "tester",
+                            "pageURL": "https://pixabay.test/602",
+                            "duration": 2,
+                            "videos": {
+                                "large": {
+                                    "url": "https://cdn.test/602-large.mp4",
+                                    "width": 1920,
+                                    "height": 1080,
+                                }
+                            },
+                        },
+                    ]
+                },
+            )
+        if url.endswith("/601-large.mp4"):
+            if request.method == "HEAD":
+                return httpx.Response(
+                    200,
+                    headers={
+                        "content-length": str(
+                            41 * 1024 * 1024
+                        )
+                    },
+                )
+            raise AssertionError("oversized GET must not run")
+        if url.endswith("/602-large.mp4"):
+            if request.method == "HEAD":
+                return httpx.Response(
+                    200,
+                    headers={
+                        "content-length": str(len(video_bytes))
+                    },
+                )
+            return httpx.Response(200, content=video_bytes)
+        return httpx.Response(404)
+
+    candidates, warnings = search_broll(
+        "robot",
+        tmp_path / "out",
+        kind="video",
+        orientation="landscape",
+        limit=2,
+        providers=["pixabay"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+    )
+    assert [c.candidate_id for c in candidates] == [
+        "pixabay-video-602"
+    ]
+    assert (
+        "broll_video_too_large_skipped:pixabay-video-601"
+        in warnings
+    )
+
+
 def test_suggest_slots_min_two_seconds_near_half_end() -> None:
     from vf_core.contracts import (
         EditedSentence,
@@ -3084,6 +3335,63 @@ def test_queries_never_mix_portuguese_verbs_or_stopwords() -> None:
             assert query.isascii()
             assert not (set(query.casefold().split()) & banned)
             assert len(query.split()) >= 2
+
+
+def test_queries_clean_abstract_translations() -> None:
+    from vf_broll.slot_selector import _PT_EN_TERMS, _queries
+
+    assert (
+        _PT_EN_TERMS["mercado"]
+        == "digital business analytics laptop"
+    )
+    assert (
+        _PT_EN_TERMS["dia"]
+        == "person working desk morning laptop"
+    )
+    assert (
+        _PT_EN_TERMS["manha"]
+        == "person working desk morning laptop"
+    )
+    assert (
+        _PT_EN_TERMS["internet"]
+        == "data center server room technology"
+    )
+    forbidden = {
+        "market closeup view",
+        "screen day",
+        "internet closeup view",
+    }
+    for phrase in ("mercado", "dia na tela", "internet"):
+        queries = _queries(phrase.split(), phrase)
+        assert queries
+        assert not (set(queries) & forbidden)
+        assert all(
+            query.isascii() and len(query.split()) >= 2
+            for query in queries
+        )
+    abstract_terms = {
+        "market",
+        "internet",
+        "software",
+        "system",
+        "ai",
+        "cloud",
+        "network",
+        "economy",
+        "screen",
+        "day",
+        "data",
+        "digital",
+    }
+    for term in abstract_terms:
+        queries = _queries([term], term)
+        assert queries
+        assert all(
+            not query.casefold().endswith(" closeup view")
+            or query.casefold().removesuffix(" closeup view")
+            not in abstract_terms
+            for query in queries
+        )
 
 
 def test_suggest_slots_visual_english_queries_and_anchor() -> None:

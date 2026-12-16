@@ -104,6 +104,17 @@ def _matte_failure_code(exc: BaseException) -> str:
     return ""
 
 
+def _validate_matte_timeout_sec(
+    value: float | None,
+) -> float | None:
+    if value is None:
+        return None
+    timeout = float(value)
+    if timeout <= 0 or timeout != timeout:
+        raise ValueError("invalid_matte_timeout_sec")
+    return timeout
+
+
 def _clean_source_url(value: str) -> str:
     try:
         return validate_source_url(value)
@@ -877,10 +888,11 @@ def _resolve_face_safe_dock(
     """Resolve the on-screen dock that never covers the presenter's face.
 
     Explicit ``dock``/``params.position`` win; footer templates dock
-    at the bottom; screen recordings dock top-right with a warning;
-    face segments dock on the side opposite the face (alternating
-    sides for a centralized presenter). ``center`` is only ever
-    returned when explicitly requested.
+    at the bottom; screen recordings dock at non-intrusive edges
+    (bottom for footer templates, top-left otherwise) without a
+    warning; face segments dock on the side opposite the face
+    (alternating sides for a centralized presenter). ``center`` is
+    only ever returned when explicitly requested.
     """
     explicit = str(getattr(placement, "dock", "auto") or "auto")
     if explicit != "auto":
@@ -893,12 +905,7 @@ def _resolve_face_safe_dock(
     segment = _scene_segment_at(scene_map, float(placement.start_sec))
     horizontal = placement.template in _FOOTER_TEMPLATES
     if segment is not None and segment.is_screen_recording:
-        if warnings is not None:
-            warnings.append(
-                "motion_graphic_over_screen_recording:"
-                f"{placement.asset_id or index}"
-            )
-        return "bottom" if horizontal else "top_right"
+        return "bottom" if horizontal else "top_left"
     if horizontal:
         return "bottom"
     if segment is not None and not segment.has_face:
@@ -1070,6 +1077,7 @@ def apply_motion_project(
 ) -> MotionApplyResult:
     """Apply motion graphics to a cumulative Kdenlive envelope."""
     configure_clean_cli()
+    matte_timeout_sec = _validate_matte_timeout_sec(matte_timeout_sec)
     if job_state_path is None and video_path is None:
         raise ValueError("missing_motion_input")
     parsed = [
@@ -1241,6 +1249,13 @@ def apply_motion_project(
     def _write_result_snapshot(status: str) -> None:
         with snapshot_lock:
             _write_result_snapshot_locked(status)
+
+    def _on_matte_progress(
+        _current: int,
+        _total: int,
+        _message: str,
+    ) -> None:
+        _write_result_snapshot("running")
 
     def _write_result_snapshot_locked(status: str) -> None:
         total = len(parsed)
@@ -1487,6 +1502,7 @@ def apply_motion_project(
             current_kind = placement.kind
             uid = uids[item_index]
             current_uid = uid
+            _write_result_snapshot("running")
             item_has_alpha = False
             duration = float(placement.end_sec - placement.start_sec)
             if placement.kind == "graphic":
@@ -1959,6 +1975,7 @@ def apply_motion_project(
                                 allow_matte_download=(
                                     effective_allow_download
                                 ),
+                                progress_callback=_on_matte_progress,
                             )
                         )
                 except (
@@ -2295,6 +2312,7 @@ def start_motion_apply_job(
     ``motion_job_already_running: <job_id>`` when a job is already
     active for the same output directory.
     """
+    matte_timeout_sec = _validate_matte_timeout_sec(matte_timeout_sec)
     parsed = [
         item
         if isinstance(item, MotionPlacement)
