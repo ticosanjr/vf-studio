@@ -1,4 +1,4 @@
-# vf-shorts v1.15.0
+# vf-shorts v1.16.0
 
 Projetos `.kdenlive` verticais 9:16 (Shorts) a partir do envelope do vídeo
 longo, em modo Kdenlive-first (`2b`, sem MP4 intermediário).
@@ -44,7 +44,7 @@ vf-shorts render ./shorts/short_01/short_01.kdenlive ./short_01.mp4 --mode previ
   (cover-fill qtblend por segmento sem duplo-crop, envelope de áudio fatiado
   do job pai e internos em `_dados/`, só o `.kdenlive` na raiz)
   (avisa/trava loop excessivo de bottom em vídeo e recomenda
-  `caption_size`/`caption_position` por layout).
+  `caption_size="grande"`/`caption_position="lower_third"` em todos os layouts).
 - `shorts_render` — render opt-in via `melt`.
 
 ## Modos
@@ -54,13 +54,17 @@ vf-shorts render ./shorts/short_01/short_01.kdenlive ./short_01.mp4 --mode previ
 - `split_screen`: apresentador recortado na metade superior; metade
   inferior com `bottom_media_path` (imagem cover-cropped ou vídeo) ou
   segunda instância do vídeo original.
-- `screen_speaker_split`: cabeça/ombros do apresentador na metade
-  superior (`tight_head`, rosto inteiro via `compute_safe_face_crop`) e
-  a tela apresentada na inferior — mesma fonte recortada longe da
-  facecam de canto (`in_corner`) ou `bottom_media_path` explícito.
-- Rosto nunca cortado na borda: `compute_safe_face_crop` garante 100%
-  da caixa facial (`bw`/`bh` do tracker) dentro do crop em todos os
-  layouts; `aligned_words.json` do `vf-cut` é propagado ao Short para
+- `screen_speaker_split`: close-up fechado no rosto do apresentador na
+  metade superior V1 (`qtblend` puro, sem `avfilter.crop`) e a tela em
+  zoom na metade inferior V2 — clipes `.mkv` 1080×960 pré-cortados longe
+  da facecam do canto (zero vazamento do apresentador), ou
+  `bottom_media_path` explícito. Segmentos de apresentador full (sem
+  tela no `scene_map`) usam `full_face` em V1 com V2 vazia.
+- Rosto nunca cortado na borda: nos layouts com `avfilter.crop`
+  (`full_face`/`split_screen`), `compute_safe_face_crop` garante 100%
+  da caixa facial (`bw`/`bh` do tracker) dentro do crop; no
+  `screen_speaker_split` o close-up `qtblend` de V1 centraliza a caixa
+  facial. `aligned_words.json` do `vf-cut` é propagado ao Short para
   reuso CTC nas legendas.
 - Cada Short grava `<nome>_base_timeline.json`,
   `<nome>_edited_transcript.json`, `<nome>_job_state.json` e

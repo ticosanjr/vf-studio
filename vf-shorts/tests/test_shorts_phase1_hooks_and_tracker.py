@@ -1164,3 +1164,59 @@ def test_suggest_hooks_scene_map_ratios_and_pip_penalty() -> None:
         assert hook.pip_corner_ratio is None
         assert hook.screen_recording_ratio is None
         assert hook.framing_warning == ""
+
+
+def test_suggest_short_hooks_clamps_float_scene_ratios() -> None:
+    from vf_core.scene_map import SceneMap, SceneSegment
+
+    start = 1.05
+    end = 15.901000000000002
+    bounds = [
+        start + (end - start) * index / 10 for index in range(11)
+    ]
+    total = end - start
+    overlap_sum = sum(
+        max(0.0, min(end, bounds[index + 1]) - max(start, bounds[index]))
+        for index in range(10)
+    )
+    assert overlap_sum > total
+    transcript = _transcript(
+        [
+            _sentence(
+                0,
+                start,
+                end,
+                "gancho com dez segmentos contiguos agora",
+            )
+        ],
+        duration=20.0,
+    )
+    scene_map = SceneMap(
+        source_video="/tmp/source.mp4",
+        segments=[
+            SceneSegment(
+                start_sec=bounds[index],
+                end_sec=bounds[index + 1],
+                has_face=True,
+                in_corner=True,
+                is_screen_recording=True,
+            )
+            for index in range(10)
+        ],
+    )
+    hooks = suggest_short_hooks(
+        transcript,
+        max_hooks=3,
+        scene_map=scene_map,
+    )
+    assert len(hooks) == 1
+    hook = hooks[0]
+    assert hook.has_face_ratio is not None
+    assert hook.pip_corner_ratio is not None
+    assert hook.screen_recording_ratio is not None
+    assert hook.has_face_ratio <= 1.0
+    assert hook.pip_corner_ratio <= 1.0
+    assert hook.screen_recording_ratio <= 1.0
+    assert hook.has_face_ratio == 1.0
+    assert hook.pip_corner_ratio == 1.0
+    assert hook.screen_recording_ratio == 1.0

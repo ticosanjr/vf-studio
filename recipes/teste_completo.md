@@ -78,7 +78,7 @@ uv run --project <raiz>/vf-core vf-core scene-map <job_state_path>
 Ele grava `scene_map.json` no barramento (rostos/tela por segmento),
 alimentando `vf-broll`, `vf-motion` e `vf-shorts` sem re-varrer o vídeo.
 
-## Etapa 2 — `vf-broll` (B-roll denso + Ken Burns + `_dados/revisao/review.html`)
+## Etapa 2 — `vf-broll` (B-roll denso + Ken Burns + `_dados/revisao/review_broll.html`)
 
 
 `broll_health` → `broll_suggest_slots(max_slots=0, density_sec=45.0, pair_video_and_image=True, pre_roll_sec=0.15)`
@@ -114,11 +114,11 @@ em `broll_pool/` (nada de mídia solta na raiz da saída).
 
 **Não** rode `broll_cleanup_unused` ainda: a limpeza dos downloads
 não referenciados só acontece no fim (Etapa 7, após os Shorts), para
-não apagar originais que o `_dados/revisao/review.html` pode querer trocar.
+não apagar originais que o `_dados/revisao/review_broll.html` pode querer trocar.
 
 Confira o `_dados/revisao/broll_candidates.html` do lote (top-3 por query com
 preview, resolução e licença) para curadoria visual rápida, e o
-`_dados/revisao/review.html` (com a `anchor_word` destacada, as
+`_dados/revisao/review_broll.html` (com a `anchor_word` destacada, as
 palavras cobertas e o seletor de mídia alternativa por card; clipes
 `slide_in_*` sem fade duplo), a
 contagem vídeo+imagem por janela de 45 s
@@ -237,8 +237,8 @@ vídeos longos), `smart_hook_preset="opus_punch"`,
 (os 5 estilos alternam ciclicamente nos momentos do corpo; o gancho
 mantém o preset do hook), `preset="editorial_gold"` (base),
 `highlight_mode="active_word"`,
-`size_rotation=["pequena", "media", "grande"]` (1º terço
-`pequena`, 2º `media`, 3º `grande`), `tail_linger_sec=0.22`,
+`caption_size="media"`, `caption_position="bottom"` (padrão
+definitivo de vídeo longo 16:9), `tail_linger_sec=0.22`,
 `min_last_word_sec=0.22`, `align_words="auto"`
 (reusa `aligned_words.json` do `vf-cut` quando presente) e
 `text_corrections` se necessário (ex.: `{"team minis": "Gemini"}`) e,
@@ -264,20 +264,20 @@ ganchos distintos** (sem terminar em conector suspenso) e chame
 seu `qa_contact_sheet.png` vertical 9:16 para conferência visual):
 
 - `short_01/short_01.kdenlive` com `layout="full_face"`
-  (legendas `caption_size="pequena"`);
+  (legendas `caption_size="grande"`, `caption_position="lower_third"`);
 - `short_02/short_02.kdenlive` com `layout="split_screen"` usando
   vários B-rolls distintos da Etapa 2 em `bottom_media_paths`
   (evitando `short_bottom_media_excessive_loop`; legendas
-  `caption_size="media"`) (`.mp4` ou `.mkv` pré-cortado
-  são aceitos; `bottom_fit_mode="cover"`, metade inferior 100%
-  preenchida com `avfilter.crop`);
+  `caption_size="grande"`, `caption_position="lower_third"`) (`.mp4` ou
+  `.mkv` pré-cortado são aceitos; `bottom_fit_mode="cover"`, metade
+  inferior 100% preenchida com `avfilter.crop`);
 - `short_03/short_03.kdenlive` com `layout="screen_speaker_split"`
-  (cabeça/ombros do apresentador na metade superior via crop seguro
-  `tight_head` — rosto inteiro, nunca cortado na borda — e a tela
-  apresentada na metade inferior: mesma fonte recortada longe da
-  facecam de canto, ou `bottom_media_path` se informado;
-  `bottom_fit_mode="blur_bg"` compõe fundo desfocado quando a mídia
-  inferior não for 16:9). Legendas com `caption_size="grande"`.
+  (V1 em close-up fechado no rosto do apresentador via `qtblend` puro,
+  sem `avfilter.crop`; V2 com a tela em zoom em clipes `.mkv` 1080×960
+  pré-cortados longe da facecam — zero vazamento do apresentador; com
+  `bottom_media_path` explícito, `bottom_fit_mode="blur_bg"` compõe
+  fundo desfocado quando a mídia inferior não for 16:9). Legendas com
+  `caption_size="grande"`, `caption_position="lower_third"`.
 
 Confira `tracking_method`/`warnings` de cada Short
 (`face_tracking_fallback_centered` quando o rastreio cai no centro;
@@ -286,11 +286,11 @@ Confira `tracking_method`/`warnings` de cada Short
 `frames_decoded`, `suggested_speaker_x_hint`).
 
 Para cada Short, rode `captions_generate(..., caption_mode="full",
-preset="opus_punch", align_words="auto", caption_position="lower_third")`
-sobre o `job_state_path` daquele Short (`short_01` com
-`caption_size="pequena"`, `short_02` com `caption_size="media"` e
-`short_03` com `caption_size="grande"`), atualizando cada
-`short_0X.kdenlive` **no lugar**
+preset="opus_punch", align_words="auto", caption_size="grande",
+caption_position="lower_third")`
+sobre o `job_state_path` daquele Short (`short_01`, `short_02` e
+`short_03` usam `caption_size="grande"` e `caption_position="lower_third"`),
+atualizando cada `short_0X.kdenlive` **no lugar**
 (in-place, sem criar `<stem>_final.kdenlive` novo) com legendas 9:16.
 
 **QA pós-legenda (obrigatório por Short)**: para cada um dos 3
@@ -350,13 +350,14 @@ Entregue um resumo estruturado contendo:
   `.ass` smart alinhado, A1/A2/A3 de áudio, e os intermediários em
   `_dados/intermediarios/stages/`;
 - caminhos dos 3 projetos de Shorts (`short_01`, `short_02`, `short_03`);
-- caminhos de `_dados/revisao/review.html`, `_dados/revisao/review_audio.html` e `_dados/revisao/review_motion.html`;
+- caminhos de `_dados/revisao/review_broll.html`, `_dados/revisao/review_audio.html` e `_dados/revisao/review_motion.html`;
 - caminhos de `_dados/relatorios/final_validation_report.json` e `_dados/relatorios/CREDITS.md`;
 - caminho de `_dados/state/motion_apply_result.json` e os `qa_contact_sheet.png`
   dos Shorts (`short_01`/`short_02`/`short_03`) — **inspecione
   visualmente** os `qa_contact_sheet.png` (longo e Shorts, que
-  amostram legendas) conferindo a legibilidade dos 3 tamanhos
-  (`pequena`/`media`/`grande`) antes de fechar este relatório;
+  amostram legendas) conferindo a legibilidade (`media` + `bottom`
+  no vídeo longo e `grande` + `lower_third` nos Shorts) antes de
+  fechar este relatório;
 - tabela de licenças/atribuições de todos os assets usados;
 - estatísticas: vídeos/imagens de B-roll aplicados vs. meta `1+1 / 45 s`,
   status do alinhamento CTC (`alignment_applied`/`alignment_reason`/

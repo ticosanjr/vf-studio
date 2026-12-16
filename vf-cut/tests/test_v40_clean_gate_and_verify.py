@@ -536,6 +536,69 @@ def test_heard_repetitions_flags_autocorrection_c63() -> None:
     assert item.get("discard_range_suggestion")
 
 
+def test_heard_repetitions_ignores_ia_acronym_verb_pair() -> None:
+    acronym_verb = verify._heard_repetitions(
+        _heard("a IA ia resolver", 0.0),
+        _mapping(1, 3.0),
+        [],
+    )
+    assert not any(
+        item.get("kind") == "consecutive_word"
+        and str(item.get("words")) == "IA ia"
+        for item in acronym_verb
+    )
+
+    repeated_verb = verify._heard_repetitions(
+        _heard("ia ia resolver", 0.0),
+        _mapping(1, 3.0),
+        [],
+    )
+    assert any(
+        item.get("kind") == "consecutive_word"
+        and "ia ia" in str(item.get("words"))
+        for item in repeated_verb
+    )
+
+
+def test_heard_repetitions_ignores_grammatical_autocorrection_c107() -> None:
+    heard = _heard(
+        "estão perdendo o controle dos cliques, eles estão "
+        "perdendo o controle dos cliques",
+        0.0,
+    )
+    repetitions = verify._heard_repetitions(
+        heard,
+        _mapping(1, 10.0),
+        [],
+    )
+    assert not any(
+        item.get("autocorrection") is True for item in repetitions
+    )
+    assert not verify._is_content_word("estão")
+    assert not verify._is_content_word("eles")
+    assert not verify._is_content_word("fazer")
+    assert verify._is_content_word("estivesse")
+
+
+def test_heard_repetitions_keeps_real_content_word_autocorrection() -> None:
+    heard = _heard(
+        "muito bom resultado muito bom resultado pessimo",
+        0.0,
+    )
+    repetitions = verify._heard_repetitions(
+        heard,
+        _mapping(1, 6.0),
+        [],
+    )
+    item = next(
+        item
+        for item in repetitions
+        if item.get("kind") == "ngram_repeat"
+        and "muito bom resultado" in str(item.get("words"))
+    )
+    assert item.get("autocorrection") is True
+
+
 def test_autocorrection_cannot_be_confirmed() -> None:
     item = {
         "kind": "ngram_repeat",

@@ -11,7 +11,7 @@ def test_installer_is_a_wrapper_for_unified_workspace_installer() -> None:
     text = (ROOT / "instalar_vf_cut.bat").read_text(encoding="utf-8")
     lowered = text.lower()
 
-    assert "v5.2.0" in text
+    assert "v5.3.0" in text
     assert "instalar_vf_studio.bat" in lowered
     assert "call" in lowered
     assert "%*" in text
@@ -25,7 +25,7 @@ def test_prepare_folder_is_a_wrapper_for_unified_preparer() -> None:
     text = (ROOT / "preparar_pasta_vf_cut.bat").read_text(encoding="utf-8")
     lowered = text.lower()
 
-    assert "v5.2.0" in text
+    assert "v5.3.0" in text
     assert "preparar_pasta_vf_studio.bat" in lowered
     assert "call" in lowered
     assert "%*" in text
@@ -63,7 +63,7 @@ def test_pyproject_has_no_aligner_extra_or_qwen() -> None:
     payload = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     raw = (ROOT / "pyproject.toml").read_text(encoding="utf-8").lower()
 
-    assert payload["project"]["version"] == "5.2.0"
+    assert payload["project"]["version"] == "5.3.0"
     optional = payload["project"].get("optional-dependencies", {})
     assert "align" in optional
     assert "aligner" not in optional
@@ -81,7 +81,7 @@ def test_source_has_no_dead_qwen_references() -> None:
 def test_readme_documents_v33_and_both_installers() -> None:
     text = (ROOT / "README.md").read_text(encoding="utf-8")
 
-    assert "v5.2.0" in text
+    assert "v5.3.0" in text
     assert "instalar_vf_cut.bat" in text
     assert "preparar_pasta_vf_cut.bat" in text
     assert "sample_only" in text

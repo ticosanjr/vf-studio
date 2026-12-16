@@ -607,17 +607,23 @@ def generate_captions_project(
             getattr(_job_profile, "captions_allow_over_broll", False)
         )
     )
-    effective_caption_size: CaptionSize = (
-        caption_size
-        or getattr(_job_profile, "caption_size", None)
-        or "pequena"
-    )
     _portrait = transcript.height > transcript.width
-    effective_caption_position: CaptionPosition = (
-        caption_position
-        or getattr(_job_profile, "caption_position", None)
-        or ("lower_third" if _portrait else "bottom")
-    )
+    if caption_size is not None:
+        effective_caption_size: CaptionSize = caption_size
+    elif _portrait:
+        effective_caption_size = "grande"
+    elif _job_profile is not None:
+        effective_caption_size = _job_profile.caption_size
+    else:
+        effective_caption_size = "media"
+    if caption_position is not None:
+        effective_caption_position: CaptionPosition = caption_position
+    elif _portrait:
+        effective_caption_position = "lower_third"
+    elif _job_profile is not None:
+        effective_caption_position = _job_profile.caption_position
+    else:
+        effective_caption_position = "bottom"
     rotation_sizes = [item for item in size_rotation if item]
     for _size in rotation_sizes:
         if _size not in ("pequena", "media", "grande"):

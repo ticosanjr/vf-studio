@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.17.1"
+    assert vf_core.__version__ == "1.18.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -453,6 +453,30 @@ def test_fold_text_strips_accents_and_case() -> None:
     assert vf_core.fold_text(None) == ""  # type: ignore[arg-type]
 
 
+def test_scene_map_classify_four_corner_pip() -> None:
+    from vf_core.scene_map import _classify_segment
+
+    for cx, cy in ((0.15, 0.20), (0.88, 0.20), (0.15, 0.80), (0.88, 0.80)):
+        in_corner, is_screen = _classify_segment(
+            cx=cx,
+            cy=cy,
+            bw=0.12,
+            has_face=True,
+            edge_density=0.0,
+        )
+        assert in_corner is True
+        assert is_screen is True
+    in_corner, is_screen = _classify_segment(
+        cx=0.88,
+        cy=0.50,
+        bw=0.12,
+        has_face=True,
+        edge_density=0.0,
+    )
+    assert in_corner is False
+    assert is_screen is False
+
+
 def test_channel_profile_parity_and_precedence(
     tmp_path: Path,
 ) -> None:
@@ -481,15 +505,15 @@ def test_channel_profile_parity_and_precedence(
         assert load_channel_profile(name) == from_file
 
     expected_caption_profiles = {
-        "default": ("pequena", "bottom"),
-        "bernardes_ai": ("pequena", "bottom"),
-        "canal_principal": ("pequena", "bottom"),
+        "default": ("media", "bottom"),
+        "bernardes_ai": ("media", "bottom"),
+        "canal_principal": ("media", "bottom"),
         "paula_simples": ("media", "bottom"),
         "paula_full": ("media", "bottom"),
         "tech_demo": ("media", "bottom"),
         "aula_limpa": ("media", "bottom"),
-        "news_rapido": ("grande", "bottom"),
-        "dark_channel": ("grande", "lower_third"),
+        "news_rapido": ("media", "bottom"),
+        "dark_channel": ("media", "bottom"),
     }
     for profile_name, (size, position) in (
         expected_caption_profiles.items()
@@ -1442,6 +1466,99 @@ def test_prune_video_cache_dry_run_and_eviction(tmp_path: Path) -> None:
     assert oversized["removed"] == ["new_bbb"]
     assert not new_entry.exists()
     assert keep_dir.exists()
+
+
+def test_prune_media_pool_and_cli_include_pool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from vf_core.cli import main as cli_main
+    from vf_core.video_cache import prune_media_pool
+
+    empty = {
+        "ok": True,
+        "removed": [],
+        "kept": [],
+        "freed_bytes": 0,
+        "remaining_bytes": 0,
+    }
+    assert prune_media_pool(tmp_path / "does-not-exist") == empty
+
+    pool = tmp_path / "pool"
+    (pool / "broll").mkdir(parents=True)
+    (pool / "audio").mkdir(parents=True)
+    other_dir = pool / "other"
+    other_dir.mkdir()
+    old_broll = pool / "broll" / "old.mp4"
+    old_broll.write_bytes(b"x" * 10)
+    new_audio = pool / "audio" / "new.wav"
+    new_audio.write_bytes(b"y" * 12)
+    other_file = other_dir / "old.mp4"
+    other_file.write_bytes(b"z" * 9)
+    loose = pool / "loose.bin"
+    loose.write_bytes(b"l" * 7)
+    old_mtime = time.time() - 40 * 86400
+    for path in (old_broll, other_file, loose):
+        os.utime(path, (old_mtime, old_mtime))
+
+    dry = prune_media_pool(pool, dry_run=True)
+    assert dry == {
+        "ok": True,
+        "removed": ["broll/old.mp4"],
+        "kept": ["audio/new.wav"],
+        "freed_bytes": 10,
+        "remaining_bytes": 12,
+    }
+    assert old_broll.exists()
+
+    oversized = prune_media_pool(pool, max_total_gb=1e-9, dry_run=True)
+    assert oversized["removed"] == ["broll/old.mp4", "audio/new.wav"]
+    assert oversized["kept"] == []
+    assert oversized["freed_bytes"] == 22
+    assert oversized["remaining_bytes"] == 0
+
+    real = prune_media_pool(pool, dry_run=False)
+    assert real["removed"] == ["broll/old.mp4"]
+    assert not old_broll.exists()
+    assert new_audio.exists()
+    assert other_file.exists()
+    assert loose.exists()
+
+    cli_pool = tmp_path / "cli_pool"
+    (cli_pool / "broll").mkdir(parents=True)
+    (cli_pool / "audio").mkdir(parents=True)
+    outside = cli_pool / "outside"
+    outside.mkdir()
+    cli_old = cli_pool / "broll" / "old.mp4"
+    cli_old.write_bytes(b"a" * 5)
+    cli_new = cli_pool / "audio" / "new.wav"
+    cli_new.write_bytes(b"b" * 6)
+    cli_outside = outside / "keep.mp4"
+    cli_outside.write_bytes(b"c" * 4)
+    os.utime(cli_old, (old_mtime, old_mtime))
+    os.utime(cli_outside, (old_mtime, old_mtime))
+    cache_root = tmp_path / "_vf_cache"
+    cache_root.mkdir()
+    monkeypatch.setenv("VF_STUDIO_MEDIA_POOL_DIR", str(cli_pool))
+
+    assert cli_main(
+        ["cache-prune", str(cache_root), "--include-pool", "--dry-run"]
+    ) == 0
+    dry_payload = json.loads(capsys.readouterr().out)
+    assert dry_payload["ok"] is True
+    assert dry_payload["media_pool"]["removed"] == ["broll/old.mp4"]
+    assert dry_payload["media_pool"]["kept"] == ["audio/new.wav"]
+    assert cli_old.exists()
+
+    assert cli_main(
+        ["cache-prune", str(cache_root), "--include-pool"]
+    ) == 0
+    real_payload = json.loads(capsys.readouterr().out)
+    assert real_payload["media_pool"]["removed"] == ["broll/old.mp4"]
+    assert not cli_old.exists()
+    assert cli_new.exists()
+    assert cli_outside.exists()
 
 
 def test_legacy_profiles_glossary_parity() -> None:

@@ -25,6 +25,9 @@ B-rolls do vídeo na pasta raiz"*.
    `shorts_create(layout="split_screen",
    bottom_media_paths=[...])` — a metade inferior roda as mídias
    em sequência a cada 4–6 s cobrindo o Short inteiro.
+   Em `screen_speaker_split`, a V1 faz close-up no rosto do apresentador
+   via `qtblend` puro e a V2 usa tela em zoom 1080×960 pré-cortada longe
+   da facecam, sem vazamento.
 4. **Áudio (`vf-audio`)**: música ducked + SFX sutis nas trocas
    de B-roll.
 5. **Legendas (`vf-captions`)**: `mode="full"` respeitando a

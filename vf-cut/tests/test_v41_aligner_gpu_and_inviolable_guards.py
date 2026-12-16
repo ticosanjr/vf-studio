@@ -280,7 +280,7 @@ def _asr_clip(
 
 
 def test_v41_package_version() -> None:
-    assert __version__ == "5.2.0"
+    assert __version__ == "5.3.0"
 
 
 def test_v41_cut_plan_keeps_version_4_and_adds_aligner_error() -> None:

@@ -295,6 +295,10 @@ def _raising_segment(frame: np.ndarray) -> np.ndarray:
     raise RuntimeError("matte_dependency_missing")
 
 
+def _invalid_matte_segment(frame: np.ndarray) -> np.ndarray:
+    raise ValueError("invalid_matte_source")
+
+
 def _extract_rgb(
     path: Path,
     seconds: float,
@@ -610,7 +614,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.15.1"
+    assert health_payload["version"] == "1.16.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -696,7 +700,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.15.1" in wrapper
+        assert "v1.16.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -1187,7 +1191,8 @@ def test_text_behind_matte_fallback_keeps_sign(tmp_path: Path) -> None:
         fallback_on_matte_error=True,
     )
     assert result.warnings == [
-        "text_behind_matte_fallback:behind_fb:matte_dependency_missing"
+        "text_behind_matte_failed_sign_only_fallback:"
+        "matte_dependency_missing"
     ]
     manifest = read_json_model(Path(result.manifest_path), StageManifest)
     assert len(manifest.assets) == 1
@@ -1196,6 +1201,160 @@ def test_text_behind_matte_fallback_keeps_sign(tmp_path: Path) -> None:
     assert sign.z_hint == 20
     assert Path(sign.path).is_file()
     assert Path(result.kdenlive_path).is_file()
+
+
+@pytest.mark.integration
+def test_text_behind_invalid_matte_valueerror_fallback_continues_batch(
+    tmp_path: Path,
+) -> None:
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    portrait = tmp_path / "portrait.png"
+    Image.new("RGB", (800, 600), (220, 30, 30)).save(portrait)
+    result = apply_motion_project(
+        output_dir=tmp_path / "invalid matte out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "behind_err",
+                "kind": "text_behind",
+                "start_sec": 0.5,
+                "end_sec": 2.0,
+                "text": "SINAL FALHA",
+                "fallback_on_matte_error": True,
+            },
+            {
+                "asset_id": "persp_next",
+                "kind": "perspective_25d",
+                "start_sec": 2.5,
+                "end_sec": 4.0,
+                "local_path": str(portrait),
+                "preset": "tilt_left",
+            },
+            {
+                "asset_id": "fx_next",
+                "kind": "camera_fx",
+                "effect": "zoom_in",
+                "start_sec": 4.5,
+                "end_sec": 5.5,
+            },
+        ],
+        matte_segment_fn=_invalid_matte_segment,
+    )
+    assert result.status == "completed"
+    assert result.items_total == 3
+    assert result.items_completed == 3
+    assert [entry["status"] for entry in result.items_status] == [
+        "ok",
+        "ok",
+        "ok",
+    ]
+    assert any(
+        warning.startswith(
+            "text_behind_matte_failed_sign_only_fallback"
+        )
+        for warning in result.warnings
+    )
+    manifest = read_json_model(Path(result.manifest_path), StageManifest)
+    by_id = {asset.asset_id: asset for asset in manifest.assets}
+    assert "behind_err" in by_id
+    assert "behind_err_fg" not in by_id
+    assert by_id["behind_err"].meta.get("text_behind") is True
+    assert by_id["behind_err"].meta.get("has_alpha") is True
+    assert Path(by_id["behind_err"].path).is_file()
+    assert "persp_next" in by_id
+    fx_items = manifest.meta.get("v1_camera_fx") or []
+    assert [item["asset_id"] for item in fx_items] == ["fx_next"]
+    persisted = json.loads(
+        Path(result.result_json_path).read_text(encoding="utf-8")
+    )
+    assert persisted["status"] == "completed"
+    assert all(
+        entry["status"] == "ok"
+        for entry in persisted["items_status"]
+    )
+
+
+def test_apply_writes_intermediate_snapshots_for_non_html_items(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vf_motion.pipeline as pipeline_module
+
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    portrait = tmp_path / "portrait.png"
+    Image.new("RGB", (800, 600), (220, 30, 30)).save(portrait)
+    snapshots: list[tuple[int, list[str]]] = []
+    original_write = pipeline_module.write_json_atomic
+
+    def recording_write(path, payload, *args, **kwargs):
+        if (
+            Path(path).name == "motion_apply_result.json"
+            and isinstance(payload, dict)
+            and payload.get("status") == "running"
+        ):
+            snapshots.append(
+                (
+                    int(payload.get("items_completed") or 0),
+                    [
+                        str(entry.get("asset_id") or "")
+                        for entry in payload.get("items_status") or []
+                    ],
+                )
+            )
+        return original_write(path, payload, *args, **kwargs)
+
+    monkeypatch.setattr(
+        pipeline_module, "write_json_atomic", recording_write
+    )
+    result = apply_motion_project(
+        output_dir=tmp_path / "snapshot out",
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "persp_snap",
+                "kind": "perspective_25d",
+                "start_sec": 0.5,
+                "end_sec": 2.0,
+                "local_path": str(portrait),
+                "preset": "tilt_left",
+            },
+            {
+                "asset_id": "fx_snap",
+                "kind": "camera_fx",
+                "effect": "zoom_in",
+                "start_sec": 2.5,
+                "end_sec": 4.0,
+            },
+            {
+                "asset_id": "persp_snap2",
+                "kind": "perspective_25d",
+                "start_sec": 4.5,
+                "end_sec": 5.5,
+                "local_path": str(portrait),
+                "preset": "tilt_right",
+            },
+        ],
+    )
+    assert result.status == "completed"
+    assert result.items_total == 3
+    assert result.items_completed == 3
+    progress = [
+        (completed, ids)
+        for completed, ids in snapshots
+        if completed > 0
+    ]
+    assert [completed for completed, _ids in progress] == [1, 2, 3]
+    assert progress[0][1] == ["persp_snap"]
+    assert progress[1][1] == ["persp_snap", "fx_snap"]
+    assert progress[2][1] == [
+        "persp_snap",
+        "fx_snap",
+        "persp_snap2",
+    ]
 
 
 def test_perspective_inherits_creator_from_broll_catalog(
@@ -1498,7 +1657,10 @@ def test_text_behind_not_cached_exact_sign_fallback_warning(
         ],
         fallback_on_matte_error=True,
     )
-    assert "matte_model_not_cached_sign_only_fallback" in result.warnings
+    assert (
+        "text_behind_matte_failed_sign_only_fallback:"
+        "matte_model_not_cached"
+    ) in result.warnings
     manifest = read_json_model(Path(result.manifest_path), StageManifest)
     assert len(manifest.assets) == 1
     sign = manifest.assets[0]

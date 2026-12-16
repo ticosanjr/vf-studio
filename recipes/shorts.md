@@ -38,26 +38,27 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
      B-roll da etapa de vídeo longo em `bottom_media_path` (`.mp4` ou
      `.mkv`; `bottom_fit_mode="cover"`, metade inferior 100% preenchida);
    - `short_03/short_03.kdenlive` com `layout="screen_speaker_split"`
-     (cabeça/ombros na metade superior com crop seguro `tight_head` —
-     rosto inteiro, nunca cortado na borda — e a tela apresentada na
-     inferior: mesma fonte recortada longe da facecam de canto ou
-     `bottom_media_path`; `bottom_fit_mode="blur_bg"` compõe fundo
-     desfocado quando a mídia inferior não for 16:9). Sem
-   `bottom_media_path` e sem `scene_map`, a V2 espelha **cada
-   segmento decupado** da V1; com `scene_map`, só segmentos de
-   tela (`screen_frac >= 0.35`) são espelhados e os segmentos de
-   apresentador full viram `full_face` em tela cheia na V1 (sem
-   duplicar a apresentadora em cima e embaixo). O crop do
-   apresentador é por segmento.
-   Os três layouts (`full_face`, `split_screen`,
-   `screen_speaker_split`) usam `compute_safe_face_crop`: 100% da
-   caixa facial (`bw`/`bh`) dentro do crop, sem corte na borda.
+     (V1 em close-up fechado no rosto do apresentador via `qtblend`
+     puro, sem `avfilter.crop`; V2 com a tela em zoom em clipes `.mkv`
+     1080×960 pré-cortados longe da facecam — zero vazamento do
+     apresentador; com `bottom_media_path` explícito,
+     `bottom_fit_mode="blur_bg"` compõe fundo desfocado quando a mídia
+     inferior não for 16:9). Com `scene_map`, só segmentos de tela
+     (`screen_frac >= 0.35`) são espelhados e os segmentos de
+     apresentador full viram `full_face` em tela cheia na V1 (sem
+     duplicar a apresentadora em cima e embaixo); sem `bottom_media_path`
+     e sem `scene_map`, a V2 prepara um `.mkv` de tela por segmento.
+   Os layouts `full_face` e `split_screen` usam `compute_safe_face_crop`:
+   100% da caixa facial (`bw`/`bh`) dentro do crop, sem corte na borda;
+   no `screen_speaker_split`, o close-up `qtblend` da V1 centraliza a
+   caixa facial.
    Confira `tracking_method`/`speaker_cx_median`/`warnings` de cada um
    (`face_tracking_fallback_centered` quando centrado; `speaker_x_hint`
    força `manual_hint`) e o diagnóstico `segment_tracking`
    (`reason`, `mean_luma`, `frames_decoded`, `suggested_speaker_x_hint`).
 4. Para cada Short, rode `captions_generate(..., caption_mode="full",
-   preset="opus_punch", align_words="auto"` e, opcionalmente,
+   preset="opus_punch", align_words="auto", caption_size="grande",
+   caption_position="lower_third"` e, opcionalmente,
    `theme="bernardes_ai"` ou `channel_profile="bernardes_ai"`) sobre o
    `job_state_path`
    daquele Short (reusa o alinhamento CTC propagado pelo

@@ -52,6 +52,10 @@ from .planner_trims import (
 
 WORD_MARGIN_SAMPLES = int(0.04 * SAMPLE_RATE)
 MIN_SEGMENT_FRAMES = 2
+_STUB_MAX_DURATION_SEC = 0.65
+_SUSPENDED_STUB_TOKENS = frozenset(
+    {"e", "ou", "mas", "que", "de", "do", "da", "o", "a", "um", "uma"}
+)
 
 
 @dataclass
@@ -865,6 +869,45 @@ def _parse_safe_action(
     return drops, trim
 
 
+def _remaining_clip_duration_sec(clip: AtomicClip) -> float:
+    duration = (clip.end_sample - clip.start_sample) / float(SAMPLE_RATE)
+    if clip.words:
+        word_span = (
+            clip.words[-1].end_sample - clip.words[0].start_sample
+        ) / float(SAMPLE_RATE)
+        duration = min(duration, max(0.0, word_span))
+    return duration
+
+
+def _is_trim_stub(clip: AtomicClip) -> bool:
+    words = clip.words
+    if len(words) <= 2 and (
+        _remaining_clip_duration_sec(clip) < _STUB_MAX_DURATION_SEC
+    ):
+        return True
+    if len(words) <= 3:
+        tokens = [
+            token
+            for word in words
+            for token in _clip_text_tokens(word.text)
+        ]
+        if not tokens:
+            tokens = _clip_text_tokens(clip.text)
+        if tokens and tokens[-1] in _SUSPENDED_STUB_TOKENS:
+            return True
+    return False
+
+
+def _trial_stub_clip_id(trial: Any, trim: Any) -> int | None:
+    clip_id = getattr(trim, "clip_id", None)
+    if clip_id is None:
+        return None
+    for clip in getattr(trial, "clips", ()) or ():
+        if clip.clip_id == clip_id and _is_trim_stub(clip):
+            return int(clip_id)
+    return None
+
+
 def _auto_apply_safe_actions(
     build: Any,
     *,
@@ -939,7 +982,12 @@ def _auto_apply_safe_actions(
             ),
         ]
         batch_trial = _trial(batch_drop, batch_trims)
-        if batch_trial is not None:
+        batch_has_stub = batch_trial is not None and any(
+            trim is not None
+            and _trial_stub_clip_id(batch_trial, trim) is not None
+            for _action, _drops, trim in parsed
+        )
+        if batch_trial is not None and not batch_has_stub:
             build = batch_trial
             cur_drop = batch_drop
             cur_trims = batch_trims
@@ -956,6 +1004,30 @@ def _auto_apply_safe_actions(
                 trial_trims.append(trim)
             trial = _trial(trial_drop, trial_trims)
             if trial is None:
+                continue
+            if trim is not None and _trial_stub_clip_id(trial, trim):
+                dropped_drop = list(
+                    dict.fromkeys([*trial_drop, int(trim.clip_id)])
+                )
+                dropped_trims = [
+                    item
+                    for item in trial_trims
+                    if getattr(item, "clip_id", None) != trim.clip_id
+                ]
+                dropped_trial = _trial(dropped_drop, dropped_trims)
+                if dropped_trial is None:
+                    continue
+                build = dropped_trial
+                cur_drop = dropped_drop
+                cur_trims = dropped_trims
+                applied.append(
+                    {
+                        "action": action,
+                        "pass": pass_index + 1,
+                        "stub_clip_dropped": int(trim.clip_id),
+                    }
+                )
+                progressed = True
                 continue
             build = trial
             cur_drop = trial_drop

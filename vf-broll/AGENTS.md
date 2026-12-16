@@ -1,4 +1,4 @@
-# vf-broll v1.17.1 — B-roll free Kdenlive-first
+# vf-broll v1.18.0 — B-roll free Kdenlive-first
 
 Você opera o `vf-broll` via MCP. O padrão é **modo `2b`**: trabalhe sobre
 `job_state.json` + `edited_transcript.json` e **não gere MP4**.
@@ -13,7 +13,7 @@ quantidade de inserções e se aceita o fallback keyless sem chaves de API.
 1. `broll_health`: confira FFmpeg/ffprobe, `melt_ok`, NVENC e provedores.
 2. `broll_suggest_slots`/`broll_locate_phrase`: slots do transcript com `spoken_context` (slots pulam gravações de tela do `scene_map`; perfil do canal herdado do `JobState.channel_profile`),
    `suggested_queries`, `anchor_word` (pré-roll `pre_roll_sec=0.15`),
-   `covered_text` e pacing variável (`variable_pacing`, 2.5–5.5 s).
+   `covered_text`, pacing variável (`variable_pacing`, 2.5–5.5 s), piso de 2.0 s por slot e queries 100% EN visuais.
 3. `broll_search`: busque mídia free em cascata e baixe só o que for validado.
    - `PEXELS_API_KEY`/`PIXABAY_API_KEY`/`UNSPLASH_ACCESS_KEY`/
      `COVERR_API_KEY` são opcionais (Unsplash fotos, Coverr vídeo;

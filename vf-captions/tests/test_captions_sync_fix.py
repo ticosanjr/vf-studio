@@ -1743,7 +1743,7 @@ def test_generate_inherits_job_channel_profile(
         preset="auto",
         align_words="off",
     )
-    assert result.preset_used == "editorial_gold"
+    assert result.preset_used == "editorial_gold_media_bottom"
 
 
 def _ass_events(ass_text: str) -> list[tuple[int, int, str]]:

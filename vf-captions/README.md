@@ -1,4 +1,4 @@
-# vf-captions v1.17.1
+# vf-captions v1.18.0
 
 Legendas karaoke seletivas, nativas do Kdenlive 26.08.2, para projetos
 Kdenlive-first (`2b`, sem MP4 intermediário) ou vídeos avulsos (`2C`).
@@ -64,7 +64,9 @@ vf-captions render ./captions/projeto.kdenlive ./captions/preview.mp4 --mode pre
 - Tamanho/posição: `caption_size` (`pequena` 1.0x, `media` 1.3x,
   `grande` 1.6x, com quebra proporcional), `caption_position`
   (`bottom`, `lower_third`, `center`), `size_rotation` por momento e
-  herança do `channel_profile`; `vf-captions replay <job_state>`
+  herança do `channel_profile`; padrão definitivo: vídeos longos 16:9 usam
+  `media` + `bottom` e Shorts 9:16 usam `grande` + `lower_third`
+  (overrides explícitos sempre vencem); `vf-captions replay <job_state>`
   recalcula a partir do `replay_spec` gravado no manifesto.
 - `ranges`: apenas as faixas informadas (retrocompatível).
 

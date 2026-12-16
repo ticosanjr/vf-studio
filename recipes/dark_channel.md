@@ -33,8 +33,8 @@ partir do arquivo na pasta raiz"*.
    ducked contínua e SFX sutis nas trocas de B-roll.
 4. **Legendas (`vf-captions`)**: `smart` a 3 por 45 s
    (`smart_captions_per_min=4.0`, janela 45 s), `editorial_gold`,
-   `allow_over_broll=True` e zero piscar; `caption_size="grande"`,
-   `caption_position="lower_third"`.
+   `allow_over_broll=True` e zero piscar; `caption_size="media"`,
+   `caption_position="bottom"`.
 5. **Validação (`vf-core`)**: `validate-project --summary`,
    `qa-sheet` e `dashboard` (a V1 fica vazia de propósito: fundo
    preto sob o B-roll, com a A1 decupada intacta).

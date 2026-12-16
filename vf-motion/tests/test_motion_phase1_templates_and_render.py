@@ -147,6 +147,17 @@ def test_motion_isolated_from_sibling_packages() -> None:
                 ), f"{path}:{module}"
 
 
+def test_vf_motion_source_has_no_deprecated_vsync() -> None:
+    source_dir = Path(vf_motion.__file__).parent
+    offenders = [
+        str(path.relative_to(ROOT))
+        for path in sorted(source_dir.rglob("*.py"))
+        if '"-vsync"' in path.read_text(encoding="utf-8")
+        or "'-vsync'" in path.read_text(encoding="utf-8")
+    ]
+    assert offenders == []
+
+
 def test_all_templates_offline_with_virtual_clock() -> None:
     for kind in _ALL_KINDS:
         html = render_template(
@@ -382,6 +393,22 @@ def _make_blue_video(path: Path) -> Path:
         stage="motion_matte_video",
     )
     return path
+
+
+def test_extract_frames_real_mp4_without_vsync(tmp_path: Path) -> None:
+    video = _make_blue_video(tmp_path / "extract.mp4")
+    frames_dir = tmp_path / "frames"
+    frames = subject_matte._extract_frames(
+        find_ffmpeg(),
+        video,
+        0.0,
+        0.5,
+        frames_dir,
+        fps=10,
+        timeout=60.0,
+    )
+    assert len(frames) >= 4
+    assert all(frame.is_file() for frame in frames)
 
 
 def test_foreground_matte_with_segment_fn(tmp_path: Path) -> None:

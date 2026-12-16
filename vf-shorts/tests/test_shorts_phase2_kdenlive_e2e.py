@@ -74,6 +74,49 @@ def _make_video(
     return path
 
 
+def _make_screen_facecam_video(
+    path: Path,
+    *,
+    facecam_x: int,
+) -> Path:
+    ffmpeg = find_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    run_ffmpeg_safe(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x00FF00:s=1920x1080:d=8:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=8",
+            "-vf",
+            (
+                f"drawbox=x={facecam_x}:y=40:w=460:h=380:"
+                "color=0xFF0000:t=fill"
+            ),
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            str(path),
+        ],
+        timeout=120.0,
+        stage="shorts_e2e_screen_facecam",
+    )
+    return path
+
+
 def _transcript(video: Path) -> EditedTranscript:
     words = [
         EditedWord(
@@ -872,13 +915,32 @@ def test_screen_speaker_split_project_and_melt(tmp_path: Path) -> None:
     assert "V2" in tracks
     top_rect = tracks["V1"].clips[0].transform_keyframes[0]
     bottom_rect = tracks["V2"].clips[0].transform_keyframes[0]
-    # Head crop occupies the top half, screen the bottom half.
-    assert (top_rect.x, top_rect.y) == (top_rect.x, 0)
-    assert top_rect.height == 960
-    assert bottom_rect.y == 960
-    assert bottom_rect.height == 960
-    assert tracks["V1"].clips[0].crop is not None
-    assert tracks["V2"].clips[0].crop is not None
+    # V1 close-up is pure qtblend (no avfilter.crop) and
+    # overscans the upper half so MLT shows no letterbox bars.
+    assert tracks["V1"].clips[0].crop is None
+    assert top_rect.y <= 0
+    assert top_rect.y + top_rect.height >= 960
+    # V2 is a pre-cut 1080x960 MKV (no avfilter.crop) placed at y=960.
+    assert tracks["V2"].clips[0].crop is None
+    assert (bottom_rect.x, bottom_rect.y) == (0, 960)
+    assert (bottom_rect.width, bottom_rect.height) == (1080, 960)
+    assert tracks["V2"].clips[0].source_in_frame == 0
+    base_assets = {asset.asset_id: asset for asset in base.assets}
+    v2_asset = base_assets[tracks["V2"].clips[0].asset_id]
+    v2_path = Path(v2_asset.path)
+    assert v2_path.is_file()
+    assert v2_path.suffix == ".mkv"
+    assert (v2_asset.width, v2_asset.height) == (1080, 960)
+    assert v2_path.parent == (
+        short_dir / "_dados" / "assets" / "broll"
+    )
+    root = ET.parse(result.kdenlive_path).getroot()
+    services = {
+        _xml_property(item, "mlt_service")
+        for item in root.findall(".//playlist/entry/filter")
+    }
+    assert "qtblend" in services
+    assert "avfilter.crop" not in services
 
     if find_melt() is None:
         return
@@ -899,6 +961,190 @@ def test_screen_speaker_split_project_and_melt(tmp_path: Path) -> None:
     bottom_pixel = frame[1500, 540].astype(int)
     assert top_pixel[2] > top_pixel[0] + 20
     assert bottom_pixel[2] > bottom_pixel[0] + 20
+
+
+def test_compute_screen_only_crop_contract() -> None:
+    from vf_shorts.pipeline import _compute_screen_only_crop
+
+    common = {
+        "source_width": 1920,
+        "source_height": 1080,
+        "target_width": 1080,
+        "bottom_h": 960,
+        "cy": 0.21,
+        "bw": 0.11,
+        "bh": 0.17,
+    }
+    for cx in (0.88, 0.12, 0.50):
+        crop_w, crop_h, crop_x, crop_y = _compute_screen_only_crop(
+            cx=cx, **common
+        )
+        assert crop_w >= 2 and crop_w % 2 == 0
+        assert crop_h >= 2 and crop_h % 2 == 0
+        assert crop_w * 960 == crop_h * 1080
+        assert crop_w <= int(1920 * 0.56)
+        assert 0 <= crop_x <= 1920 - crop_w
+        assert 0 <= crop_y <= 1080 - crop_h
+        if cx >= 0.55:
+            # Facecam on the right: crop stays on the left screen.
+            assert crop_x + crop_w <= int(1920 * 0.42) + 480
+        elif cx <= 0.45:
+            # Facecam on the left: crop stays on the right screen.
+            assert crop_x >= int((cx + 0.18) * 1920) - 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("facecam_x", "speaker_cx"),
+    [(1460, 0.88), (0, 0.12)],
+)
+def test_screen_speaker_split_melt_pixels_no_facecam_leak(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    facecam_x: int,
+    speaker_cx: float,
+) -> None:
+    from vf_core.validator import validate_final_project
+
+    import vf_shorts.pipeline as pipeline_module
+    from vf_shorts.models import FaceTrackPoint
+
+    points = [
+        FaceTrackPoint(
+            time_sec=1.0,
+            cx=speaker_cx,
+            cy=0.21,
+            bw=0.11,
+            bh=0.17,
+        ),
+        FaceTrackPoint(
+            time_sec=4.0,
+            cx=speaker_cx,
+            cy=0.21,
+            bw=0.11,
+            bh=0.17,
+        ),
+    ]
+
+    def fake_track(*_args, **_kwargs):
+        return points, "haar_face", []
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "track_speaker_from_segments_detailed",
+        fake_track,
+    )
+    video = _make_screen_facecam_video(
+        tmp_path / f"screen_{facecam_x}.mp4",
+        facecam_x=facecam_x,
+    )
+    job_path = _job1080(tmp_path, video)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts out",
+        start_sec=1.0,
+        end_sec=7.0,
+        job_state_path=job_path,
+        layout="screen_speaker_split",
+        track_face=True,
+        short_name="short_pixels",
+        target_width=1080,
+        target_height=1920,
+    )
+    assert result.recommended_caption_size == "grande"
+    assert result.recommended_caption_position == "lower_third"
+    payload = json.loads(
+        Path(result.base_timeline_path).read_text(encoding="utf-8-sig")
+    )
+    tracks = {
+        track["name"]: track
+        for track in payload["tracks"]
+        if track["kind"] == "video"
+    }
+    v1_clip = tracks["V1"]["clips"][0]
+    v2_clip = tracks["V2"]["clips"][0]
+    assert v1_clip.get("crop") is None
+    assert v2_clip.get("crop") is None
+    top_rect = v1_clip["transform_keyframes"][0]
+    assert top_rect["y"] <= 0
+    assert top_rect["y"] + top_rect["height"] >= 960
+    bottom_rect = v2_clip["transform_keyframes"][0]
+    assert (
+        bottom_rect["x"],
+        bottom_rect["y"],
+        bottom_rect["width"],
+        bottom_rect["height"],
+    ) == (0, 960, 1080, 960)
+    assets = {
+        asset["asset_id"]: asset for asset in payload["assets"]
+    }
+    v2_asset = assets[v2_clip["asset_id"]]
+    v2_path = Path(v2_asset["path"])
+    assert v2_path.is_file()
+    assert (v2_asset["width"], v2_asset["height"]) == (1080, 960)
+    assert v2_path.name == "short_pixels_screen_1.mkv"
+    assert v2_path.parent == (
+        tmp_path
+        / "shorts out"
+        / "short_pixels"
+        / "_dados"
+        / "assets"
+        / "broll"
+    )
+    report = validate_final_project(
+        Path(result.kdenlive_path),
+        Path(result.job_state_path),
+        write_reports=False,
+    )
+    assert report["ok"] is True, report
+    assert (
+        report["editorial_checks"]["short_letterbox_crop_detected"]
+        is False
+    )
+    assert (
+        report["editorial_checks"]["short_double_crop_detected"]
+        is False
+    )
+    if find_melt() is None:
+        pytest.skip("melt is required for the pixel proof")
+    rendered = render_short_kdenlive(
+        Path(result.kdenlive_path),
+        tmp_path / f"pixels_{facecam_x}.mp4",
+        mode="preview",
+        use_nvenc=False,
+    )
+    frame = _extract_frame(
+        Path(rendered.output_path),
+        1.0,
+        width=1080,
+        height=1920,
+        tmp_path=tmp_path,
+    )
+    top = frame[:960].astype(int)
+    bottom = frame[960:].astype(int)
+    red_top = (
+        (top[:, :, 0] > 150)
+        & (top[:, :, 0] > top[:, :, 1] + 40)
+        & (top[:, :, 0] > top[:, :, 2] + 40)
+    )
+    red_bottom = (
+        (bottom[:, :, 0] > 150)
+        & (bottom[:, :, 0] > bottom[:, :, 1] + 40)
+        & (bottom[:, :, 0] > bottom[:, :, 2] + 40)
+    )
+    green_bottom = (
+        (bottom[:, :, 1] > 120)
+        & (bottom[:, :, 1] > bottom[:, :, 0] + 40)
+        & (bottom[:, :, 1] > bottom[:, :, 2] + 40)
+    )
+    black_top = (
+        (top[:, :, 0] < 10)
+        & (top[:, :, 1] < 10)
+        & (top[:, :, 2] < 10)
+    )
+    assert float(red_top.mean()) >= 0.35
+    assert int(black_top.sum()) == 0
+    assert float(red_bottom.mean()) < 0.005
+    assert float(green_bottom.mean()) >= 0.90
 
 
 def test_aligned_words_propagated_to_short_job(tmp_path: Path) -> None:
@@ -1049,14 +1295,20 @@ def test_screen_speaker_split_mirrors_v1_segments(
     }
     v1_clips = tracks["V1"]["clips"]
     v2_clips = tracks["V2"]["clips"]
+    assets_by_id = {
+        asset["asset_id"]: asset for asset in payload["assets"]
+    }
     assert len(v1_clips) == 3
     assert len(v2_clips) == 3
     for v1_clip, v2_clip in zip(v1_clips, v2_clips, strict=True):
         assert v2_clip["timeline_in_frame"] == v1_clip["timeline_in_frame"]
-        assert v2_clip["source_in_frame"] == v1_clip["source_in_frame"]
+        assert v2_clip["source_in_frame"] == 0
         assert (
             v2_clip["duration_frames"] == v1_clip["duration_frames"]
         )
+        v2_asset = assets_by_id[v2_clip["asset_id"]]
+        assert Path(v2_asset["path"]).suffix == ".mkv"
+        assert (v2_asset["width"], v2_asset["height"]) == (1080, 960)
 
 
 def test_screen_speaker_split_per_segment_crops(
@@ -1112,10 +1364,29 @@ def test_screen_speaker_split_per_segment_crops(
         for track in payload["tracks"]
         if track["name"] == "V1"
     )
-    crops = [clip.get("crop") for clip in v1["clips"]]
-    assert len(crops) == 2
-    assert all(crop is not None for crop in crops)
-    assert crops[0]["left"] != crops[1]["left"]
+    v2 = next(
+        track
+        for track in payload["tracks"]
+        if track["name"] == "V2"
+    )
+    assert len(v1["clips"]) == 2
+    assert all(clip.get("crop") is None for clip in v1["clips"])
+    rects = [
+        clip["transform_keyframes"][0] for clip in v1["clips"]
+    ]
+    assert rects[0]["x"] != rects[1]["x"]
+    assert all(rect["width"] >= WIDTH for rect in rects)
+    assert len(v2["clips"]) == 2
+    assert all(clip.get("crop") is None for clip in v2["clips"])
+    assert v2["clips"][0]["asset_id"] != v2["clips"][1]["asset_id"]
+    assets = {
+        asset["asset_id"]: asset for asset in payload["assets"]
+    }
+    v2_paths = [
+        assets[clip["asset_id"]]["path"] for clip in v2["clips"]
+    ]
+    assert len(set(v2_paths)) == 2
+    assert all(str(path).endswith(".mkv") for path in v2_paths)
 
 
 def _ctc_transcript(video: Path) -> EditedTranscript:
@@ -1389,7 +1660,7 @@ def test_split_screen_excessive_loop_warns_and_locks(
         track_face=False,
         short_name="speaker_rec",
     )
-    assert speaker.recommended_caption_size == "media"
+    assert speaker.recommended_caption_size == "grande"
     assert speaker.recommended_caption_position == "lower_third"
 
 
@@ -1995,8 +2266,11 @@ def test_screen_speaker_split_only_mirrors_screen_segments(
     # Only the screen segment (first half) is mirrored in V2.
     assert len(v2_clips) == 1
     assert v2_clips[0]["timeline_in_frame"] == 0
-    # Screen segment keeps the tight top crop on V1...
-    assert v1_clips[0].get("crop") is not None
+    # Screen segment uses pure qtblend close-up on V1 (no crop)...
+    assert v1_clips[0].get("crop") is None
+    closeup_rect = v1_clips[0]["transform_keyframes"][0]
+    assert closeup_rect["width"] > 1080
+    assert v2_clips[0].get("crop") is None
     # ...while the full-presenter segment covers the whole frame.
     assert v1_clips[1].get("crop") is None
     rect = v1_clips[1]["transform_keyframes"][0]

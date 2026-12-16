@@ -1,4 +1,4 @@
-# vf-shorts v1.15.0 — Shorts 9:16 Kdenlive-first
+# vf-shorts v1.16.0 — Shorts 9:16 Kdenlive-first
 
 Você opera o `vf-shorts` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -30,11 +30,11 @@ Short (`start_sec`/`end_sec`) ou gancho sugerido, layout (`full_face`,
      `bottom_media_path` (imagem cover-cropped ou vídeo em loop com
      `avfilter.crop` cobrindo 100% da metade inferior, sem tela preta;
      `bottom_fit_mode="blur_bg"` compõe fundo desfocado em proxy);
-   - `layout="screen_speaker_split"`: cabeça/ombros do apresentador na
-     metade superior (crop seguro `tight_head`, rosto inteiro) e a tela
-     apresentada na inferior (mesma fonte recortada longe da facecam de
-     canto, ou `bottom_media_path`); todos os layouts usam
-     `compute_safe_face_crop` (100% da caixa facial dentro do crop);
+   - `layout="screen_speaker_split"`: close-up fechado no rosto do
+     apresentador na metade superior V1 (`qtblend` puro sem crop) e a
+     tela em zoom na inferior V2 (clipe pré-cortado 1080x960 longe da
+     facecam, zero vazamento; ou `bottom_media_path`); legenda recomendada
+     `grande`/`lower_third` em todos os layouts;
    - `aligned_words.json` do `vf-cut` é fatiado para a pasta do Short e
      apontado em `JobState.cut_aligned_words_path` (reuso CTC nas legendas);
    - `scene_map.json` do job é reutilizado no tracking (sem re-rodar

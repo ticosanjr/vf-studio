@@ -3,7 +3,7 @@
   "description": "News Rápido — notícias curtas em ritmo acelerado",
   "theme": "canal_principal",
   "caption_preset": "opus_punch",
-  "caption_size": "grande",
+  "caption_size": "media",
   "caption_position": "bottom",
   "caption_mode": "smart",
   "voice_polish": "clean",

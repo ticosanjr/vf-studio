@@ -1780,6 +1780,92 @@ def test_build_cut_plan_auto_apply_safe_actions(
     assert not plan.destructive_drop_warnings
 
 
+def _auto_apply_with_action(
+    tmp_path: Path,
+    clips: list[models.AtomicClip],
+    action: dict[str, object],
+) -> object:
+    from vf_cut import planner_build
+
+    info = _fake_media(tmp_path)
+    rms = np.full(1000, -20.0, dtype=np.float64)
+    build = planner_build._build_clip_plan(
+        media=info,
+        clips=clips,
+        rms_db_10ms=rms,
+    )
+    build.plan = build.plan.model_copy(
+        update={
+            "residual_repetitions": [
+                models.ResidualRepetition(
+                    kind="internal_restart",
+                    sentence_ids=[1],
+                    snippet="stub",
+                    suggested_action=action,
+                )
+            ]
+        }
+    )
+    return planner_build._auto_apply_safe_actions(
+        build,
+        build_kwargs={
+            "media": info,
+            "clips": clips,
+            "rms_db_10ms": rms,
+        },
+        base_drop=[],
+        base_trims=[],
+    )
+
+
+def test_auto_apply_safe_actions_drops_stub_instead_of_trimming(
+    tmp_path: Path,
+) -> None:
+    clips = [
+        _word_clip(1, "alfa beta Ele não", 0.0, 1.0),
+        _word_clip(2, "fechamento unico do video agora", 1.5, 4.0),
+    ]
+    build = _auto_apply_with_action(
+        tmp_path,
+        clips,
+        {
+            "clip_id": 1,
+            "trim_start_at_word_index": 2,
+            "expected_start_word": "Ele",
+            "force": True,
+        },
+    )
+    assert build.plan.dropped_clip_ids == [1]
+    assert build.plan.applied_trims == []
+    assert build.plan.destructive_drop_warnings == []
+    assert any(
+        entry.get("stub_clip_dropped") == 1
+        for entry in build.plan.auto_applied_actions
+    )
+
+
+def test_auto_apply_safe_actions_rolls_back_dangling_stub_trim(
+    tmp_path: Path,
+) -> None:
+    clips = [
+        _word_clip(1, "alfa beta gama E", 0.0, 3.0),
+        _word_clip(2, "fechamento unico do video agora", 3.1, 3.9),
+    ]
+    build = _auto_apply_with_action(
+        tmp_path,
+        clips,
+        {
+            "clip_id": 1,
+            "trim_start_at_word_index": 3,
+            "expected_start_word": "E",
+            "force": True,
+        },
+    )
+    assert build.plan.dropped_clip_ids == []
+    assert build.plan.applied_trims == []
+    assert build.plan.auto_applied_actions == []
+
+
 def test_verify_cache_reuse_and_invalidate(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

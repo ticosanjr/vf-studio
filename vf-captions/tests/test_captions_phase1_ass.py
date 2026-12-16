@@ -72,6 +72,11 @@ def _transcript(
 
 
 def test_caption_models_and_range_validation() -> None:
+    from vf_captions.models import CaptionPlan
+
+    plan = CaptionPlan(width=1920, height=1080)
+    assert plan.caption_size == "media"
+    assert plan.caption_position == "bottom"
     valid = CaptionRange(start_sec=1.0, end_sec=2.0)
     assert valid.end_sec == 2.0
     with pytest.raises(ValidationError, match="range_invalid_bounds"):

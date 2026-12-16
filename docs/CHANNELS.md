@@ -42,8 +42,8 @@ Nome desconhecido levanta `ValueError("unknown_channel_profile")`.
 | `theme` | `"default"` | `BrandTheme` do canal |
 | `caption_preset` | `"yt_bold_karaoke"` | preset base de legendas |
 | `caption_mode` | `"smart"` | modo de legendas |
-| `caption_size` | `"pequena"` | tamanho da legenda (`pequena`/`media`/`grande`) |
-| `caption_position` | `"bottom"` | posição vertical (`bottom`/`lower_third`/`center`) |
+| `caption_size` | `"media"` | tamanho da legenda (`pequena`/`media`/`grande`); Shorts 9:16 usam `grande` por padrão |
+| `caption_position` | `"bottom"` | posição vertical (`bottom`/`lower_third`/`center`); Shorts 9:16 usam `lower_third` por padrão |
 | `voice_polish` | `"clean"` | `"off"`, `"clean"` ou `"broadcast"` |
 | `ducking_mode` | `"tight_adaptive"` | `"standard"` ou `"tight_adaptive"` |
 | `music_min_duration_sec` | `60.0` | duração mínima preferida da cama |
@@ -59,6 +59,11 @@ Nome desconhecido levanta `ValueError("unknown_channel_profile")`.
 | `music_enabled` / `sfx_enabled` | `True` | cama musical e SFX |
 | `hide_v1` | `False` | oculta a filmagem principal (DarkChannel) |
 | `default_glossary` | `[]` | glossário padrão do `vf-cut` |
+
+Padrão definitivo v3.5.0: vídeos longos 16:9 usam `caption_size="media"` e
+`caption_position="bottom"` (default de todos os perfis); vídeos curtos
+9:16 usam `caption_size="grande"` e `caption_position="lower_third"`
+(portrait vence o perfil herdado), respeitando overrides explícitos.
 
 ## Perfis prontos
 

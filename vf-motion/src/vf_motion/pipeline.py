@@ -89,6 +89,19 @@ from .templates import (
 
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 _VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
+_MATTE_FAILURE_CODES = (
+    "matte_model_not_cached",
+    "matte_timeout",
+    "matte_dependency_missing",
+)
+
+
+def _matte_failure_code(exc: BaseException) -> str:
+    message = str(exc)
+    for code in _MATTE_FAILURE_CODES:
+        if code in message:
+            return code
+    return ""
 
 
 def _clean_source_url(value: str) -> str:
@@ -1948,21 +1961,16 @@ def apply_motion_project(
                                 ),
                             )
                         )
-                except FileNotFoundError as exc:
-                    if "matte_model_not_cached" not in str(exc):
-                        raise
+                except (
+                    FileNotFoundError,
+                    TimeoutError,
+                    RuntimeError,
+                    ValueError,
+                    CoreMediaError,
+                    OSError,
+                ) as exc:
                     matte_error = exc
-                    matte_code = "matte_model_not_cached"
-                except TimeoutError as exc:
-                    if "matte_timeout" not in str(exc):
-                        raise
-                    matte_error = exc
-                    matte_code = "matte_timeout"
-                except RuntimeError as exc:
-                    if "matte_dependency_missing" not in str(exc):
-                        raise
-                    matte_error = exc
-                    matte_code = "matte_dependency_missing"
+                    matte_code = _matte_failure_code(exc)
                 if matte_error is not None:
                     if matte_code == "matte_model_not_cached":
                         warnings.append(
@@ -1972,15 +1980,10 @@ def apply_motion_project(
                         fallback_on_matte_error
                         or placement.fallback_on_matte_error
                     ):
-                        if matte_code == "matte_model_not_cached":
-                            warnings.append(
-                                "matte_model_not_cached_sign_only_fallback"
-                            )
-                        else:
-                            warnings.append(
-                                "text_behind_matte_fallback:"
-                                f"{uid}:{matte_code}"
-                            )
+                        warnings.append(
+                            "text_behind_matte_failed_sign_only_fallback:"
+                            f"{matte_code or type(matte_error).__name__}"
+                        )
                         presenter_probe = None
                         _seg0 = source_segments[0]
                         _scene_seg = _scene_segment_at(

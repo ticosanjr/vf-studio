@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_v42_version_and_cache_version() -> None:
-    assert __version__ == "5.2.0"
+    assert __version__ == "5.3.0"
     assert aligner.ALIGNER_CACHE_VERSION == "4.2"
 
 
@@ -193,7 +193,7 @@ def test_v42_installers_show_version_441() -> None:
         "preparar_pasta_vf_cut.bat",
     ):
         text = (ROOT / name).read_text(encoding="utf-8")
-        assert "v5.2.0" in text
+        assert "v5.3.0" in text
 
 
 def _drop_clip(

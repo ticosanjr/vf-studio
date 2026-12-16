@@ -21,6 +21,9 @@ pasta raiz"*.
    melhor gancho completo (sem terminar em conector suspenso).
 2. **Short (`vf-shorts`)**: `shorts_create(layout="full_face")`;
    o tracking reutiliza o `scene_map.json` quando o job o trouxer.
+   Em `screen_speaker_split`, a V1 faz close-up no rosto do apresentador
+   via `qtblend` puro e a V2 usa tela em zoom 1080×960 pré-cortada longe
+   da facecam, sem vazamento.
 3. **B-roll (`vf-broll`)**: 2–3 inserções rápidas de 2–3 s
    posicionadas por `anchor_phrase`, como cutaway tela cheia de 2–3 s
    (antes do Motion, para o envelope filtrar `camera_fx` sob B-roll).

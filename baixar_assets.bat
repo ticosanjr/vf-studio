@@ -1,12 +1,13 @@
 @echo off
 setlocal enabledelayedexpansion
 chcp 65001 >nul
-cd /d "%~dp0"
+for %%I in ("%~dp0.") do set "ROOT=%%~fI"
+cd /d "%ROOT%"
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
 echo ============================================
-echo  vf-studio v3.4.1 - baixar assets opcionais
+echo  vf-studio v3.5.0 - baixar assets opcionais
 echo ============================================
 
 where uv >nul 2>nul
@@ -16,7 +17,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-uv run --project vf-core python tools\fetch_assets.py %*
+uv run --project "%ROOT%\vf-core" python "%ROOT%\tools\fetch_assets.py" %*
 if errorlevel 1 (
     echo ERRO: falha ao executar fetch_assets.py.
     if "%~1"=="" pause

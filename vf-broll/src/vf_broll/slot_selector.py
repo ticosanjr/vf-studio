@@ -307,6 +307,39 @@ _STOPWORDS_FOLDED = {_fold(term) for term in _STOPWORDS} | {
     "antes",
     "ainda",
     "melhor",
+    "dele",
+    "dela",
+    "deles",
+    "delas",
+    "tenta",
+    "tentar",
+    "pensar",
+    "debater",
+    "devolver",
+    "colar",
+    "proximo",
+    "proxima",
+    "nova",
+    "novo",
+    "gratis",
+    "gratuito",
+    "perder",
+    "ganhar",
+    "venceu",
+    "anos",
+    "vez",
+    "parte",
+    "forma",
+    "jeito",
+    "lado",
+    "ponto",
+    "estao",
+    "vao",
+    "tava",
+    "usar",
+    "usou",
+    "fazer",
+    "fez",
 }
 _VISUAL_FOLDED = {_fold(term) for term in _VISUAL_TERMS}
 
@@ -509,7 +542,8 @@ _PT_EN_TERMS: dict[str, str] = {
     "video": "video camera filming",
     "foto": "photography camera lens",
     "festa": "party celebration people",
-    "restaurante": "restaurant food table",
+    "restaurante": "restaurant table",
+    "reserva": "restaurant table",
     "rua": "city street traffic",
     "transito": "traffic city street",
     "onibus": "bus city transport",
@@ -519,6 +553,45 @@ _PT_EN_TERMS: dict[str, str] = {
     "livros": "books stack reading",
     "criancas": "children playing park",
     "praca": "city square people",
+    "ferramenta": "software tool",
+    "ferramentas": "software tool",
+    "integracao": "software workflow",
+    "integracoes": "software workflow",
+    "agente": "artificial intelligence assistant",
+    "agentes": "artificial intelligence assistant",
+    "telefone": "phone call smartphone",
+    "telefonica": "phone call smartphone",
+    "ligacao": "phone call smartphone",
+    "email": "email inbox laptop",
+    "pagamento": "online payment shopping",
+    "pagamentos": "online payment shopping",
+    "compras": "online payment shopping",
+    "compra": "online payment shopping",
+    "reuniao": "business meeting office",
+    "reunioes": "business meeting office",
+    "senha": "cybersecurity password laptop",
+    "aplicativo": "smartphone apps",
+    "aplicativos": "smartphone apps",
+    "apps": "smartphone apps",
+    "estrategia": "business strategy",
+    "controle": "dashboard screen",
+    "cliques": "computer mouse clicking",
+    "clique": "computer mouse clicking",
+    "site": "website browser laptop",
+    "entrega": "delivery box",
+    "entregas": "delivery box",
+    "cliente": "customer service",
+    "clientes": "customer service",
+    "navegador": "web browser laptop",
+    "google": "search engine laptop screen",
+    "gemini": "artificial intelligence assistant screen",
+    "openai": "artificial intelligence research lab",
+    "anthropic": "artificial intelligence research lab",
+    "amazon": "online shopping delivery boxes",
+    "meta": "social media smartphone",
+    "projeto": "project planning",
+    "linha": "line",
+    "reta": "straight line",
 }
 
 _CONCEPT_QUERIES: tuple[tuple[str, str], ...] = (
@@ -592,6 +665,28 @@ _GENERIC_BANNED_FOLDED = frozenset(
 )
 
 _SCENE_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("ferramenta", "ferramentas"), "software tool"),
+    (("integracao", "integracoes"), "software workflow"),
+    (("agente", "agentes"), "artificial intelligence assistant"),
+    (("telefone", "telefonica", "ligacao"), "phone call smartphone"),
+    (("email",), "email inbox laptop"),
+    (("pagamento", "compras", "compra"), "online payment shopping"),
+    (("reuniao", "reunioes"), "business meeting office"),
+    (("senha",), "cybersecurity password laptop"),
+    (("aplicativo", "aplicativos", "apps"), "smartphone apps"),
+    (("restaurante", "reserva"), "restaurant table"),
+    (("estrategia",), "business strategy"),
+    (("controle",), "dashboard screen"),
+    (("cliques", "clique"), "computer mouse clicking"),
+    (("site",), "website browser laptop"),
+    (("entrega", "entregas"), "delivery box"),
+    (("cliente", "clientes"), "customer service"),
+    (("navegador",), "web browser laptop"),
+    (("google",), "search engine laptop screen"),
+    (("gemini",), "artificial intelligence assistant screen"),
+    (("openai", "anthropic"), "artificial intelligence research lab"),
+    (("amazon",), "online shopping delivery boxes"),
+    (("meta",), "social media smartphone"),
     (
         ("codigo", "code", "terminal", "progamacao", "programming",
          "python", "script", "console"),
@@ -662,6 +757,102 @@ _SCENE_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 
+_EN_VISUAL_WHITELIST = frozenset(
+    {
+        "daily",
+        "life",
+        "scene",
+        "closeup",
+        "view",
+        "aerial",
+        "airplane",
+        "animal",
+        "apps",
+        "artificial",
+        "assistant",
+        "beach",
+        "bicycle",
+        "boat",
+        "book",
+        "box",
+        "browser",
+        "building",
+        "business",
+        "car",
+        "center",
+        "chart",
+        "city",
+        "clicking",
+        "cloud",
+        "code",
+        "computer",
+        "customer",
+        "dashboard",
+        "data",
+        "delivery",
+        "email",
+        "engine",
+        "forest",
+        "gym",
+        "inbox",
+        "intelligence",
+        "internet",
+        "lab",
+        "laptop",
+        "meeting",
+        "mouse",
+        "office",
+        "online",
+        "password",
+        "payment",
+        "phone",
+        "restaurant",
+        "screen",
+        "search",
+        "server",
+        "shopping",
+        "smartphone",
+        "social",
+        "software",
+        "table",
+        "team",
+        "tool",
+        "website",
+        "workflow",
+    }
+    | {
+        token
+        for value in (
+            *_PT_EN_TERMS.values(),
+            *(value for _phrase, value in _CONCEPT_QUERIES),
+            *(scene for _keys, scene in _SCENE_RULES),
+        )
+        for token in _TOKEN_RE.findall(_fold(value))
+    }
+)
+
+
+def _is_allowed_untranslated_token(folded: str) -> bool:
+    if folded in _TECH_ACRONYMS:
+        return True
+    return folded.isascii() and folded in _EN_VISUAL_WHITELIST
+
+
+def _query_is_clean_english(query: str) -> bool:
+    tokens = _TOKEN_RE.findall(_fold(query))
+    if not tokens:
+        return False
+    for token in tokens:
+        if token.isdigit():
+            continue
+        if token in _TECH_ACRONYMS:
+            continue
+        if token.isascii() and token in _EN_VISUAL_WHITELIST:
+            continue
+        return False
+    return True
+
+
 def _scene_for_folded(folded_text: str) -> str | None:
     """Concrete 2-4 word EN scene for folded text, by keyword."""
     padded = f" {_fold(folded_text)} "
@@ -724,11 +915,14 @@ def _queries(
         if not folded or folded in _STOPWORDS_FOLDED:
             return
         english = _PT_EN_TERMS.get(folded)
-        noun = english or (
+        if english:
+            noun = english
+        elif allow_untranslated and _is_allowed_untranslated_token(
             folded
-            if allow_untranslated and _is_valid_anchor_word(raw)
-            else ""
-        )
+        ):
+            noun = folded
+        else:
+            noun = ""
         if noun and noun not in nouns:
             nouns.append(noun)
 
@@ -755,10 +949,20 @@ def _queries(
     for query in queries:
         if query.casefold() in _BLOCKED_QUERIES or query in cleaned:
             continue
+        if not _query_is_clean_english(query):
+            continue
         cleaned.append(query)
     if not cleaned:
-        cleaned.append(_FALLBACK_QUERY)
-    return _ensure_concrete_queries(cleaned, folded_text)
+        scene = _scene_for_folded(folded_text)
+        if scene and _query_is_clean_english(scene):
+            cleaned.append(scene)
+        else:
+            cleaned.append(_FALLBACK_QUERY)
+    concrete = _ensure_concrete_queries(cleaned, folded_text)
+    validated = [
+        query for query in concrete if _query_is_clean_english(query)
+    ]
+    return validated or [_FALLBACK_QUERY]
 
 
 
@@ -845,6 +1049,22 @@ def _effective_slot_duration(
         min(float(max_slot_duration_sec), raw),
     )
 
+def _slot_min_duration(
+    transcript: EditedTranscript,
+    *,
+    min_slot_duration_sec: float,
+    half_end: float,
+    allow_start: float,
+) -> float:
+    half_span = max(0.0, float(half_end) - float(allow_start))
+    floor = min(2.0, float(transcript.edited_duration_sec))
+    return min(max(float(min_slot_duration_sec), floor), half_span)
+
+
+def _minimum_slot_floor(duration: float) -> float:
+    return min(2.0, max(0.0, float(duration)))
+
+
 def _best_slot_in_half(
     transcript: EditedTranscript,
     *,
@@ -920,7 +1140,21 @@ def _best_slot_in_half(
     if anchor is not None:
         end = max(end, anchor.edited_end_sec + 1.0)
     end = min(end, half_end)
+    min_dur = _slot_min_duration(
+        transcript,
+        min_slot_duration_sec=min_slot_duration_sec,
+        half_end=half_end,
+        allow_start=allow_start,
+    )
+    if end - start < min_dur:
+        start = max(allow_start, float(half_end) - min_dur)
+        end = max(end, min(float(half_end), start + min_dur))
     if end <= start:
+        return None
+    if (
+        float(transcript.edited_duration_sec) >= 2.0
+        and end - start < 2.0 - 1e-9
+    ):
         return None
     anchor_word, anchor_sec, covered = _anchor_fields(
         transcript, sentence, start, end
@@ -992,7 +1226,21 @@ def _anchor_slot(
     if anchor is not None:
         end = max(end, anchor.edited_end_sec + 1.0)
     end = min(end, half_end)
+    min_dur = _slot_min_duration(
+        transcript,
+        min_slot_duration_sec=min_slot_duration_sec,
+        half_end=half_end,
+        allow_start=allow_start,
+    )
+    if end - start < min_dur:
+        start = max(allow_start, float(half_end) - min_dur)
+        end = max(end, min(float(half_end), start + min_dur))
     if end <= start:
+        return None
+    if (
+        float(transcript.edited_duration_sec) >= 2.0
+        and end - start < 2.0 - 1e-9
+    ):
         return None
     text = _sentence_text(sentence) if sentence else ""
     terms = _content_terms(text)
@@ -1015,6 +1263,20 @@ def _anchor_slot(
         anchor_word_sec=anchor_sec,
         covered_text=covered,
     )
+
+
+def _filter_min_slot_duration(
+    slots: list[BrollSlotSuggestion],
+    duration: float,
+) -> list[BrollSlotSuggestion]:
+    floor = _minimum_slot_floor(duration)
+    if floor <= 0:
+        return slots
+    return [
+        slot
+        for slot in slots
+        if slot.end_sec - slot.start_sec >= floor - 1e-9
+    ]
 
 
 def _truncate_balanced(
@@ -1151,6 +1413,9 @@ def _paired_slots(
                     slot_duration_sec=slot_duration_sec,
                     skip_initial_sec=skip_initial_sec,
                     pre_roll_sec=pre_roll_sec,
+                    variable_pacing=variable_pacing,
+                    min_slot_duration_sec=min_slot_duration_sec,
+                    max_slot_duration_sec=max_slot_duration_sec,
                 )
             if (
                 slot is not None
@@ -1175,7 +1440,10 @@ def _paired_slots(
                     window_end,
                     [*screen_windows, *occupied],
                 ):
-                    if gap_end - gap_start < min_slot_duration_sec:
+                    if gap_end - gap_start < max(
+                        min_slot_duration_sec,
+                        _minimum_slot_floor(duration),
+                    ):
                         continue
                     replacement = _best_slot_in_half(
                         transcript,
@@ -1201,6 +1469,9 @@ def _paired_slots(
                             slot_duration_sec=slot_duration_sec,
                             skip_initial_sec=skip_initial_sec,
                             pre_roll_sec=pre_roll_sec,
+                            variable_pacing=variable_pacing,
+                            min_slot_duration_sec=min_slot_duration_sec,
+                            max_slot_duration_sec=max_slot_duration_sec,
                         )
                     if replacement is not None and not _hits_windows(
                         float(replacement.start_sec),
@@ -1456,10 +1727,13 @@ def suggest_broll_slots(
     if coverage_mode == "off":
         return []
     if coverage_mode == "full_cover":
-        return _full_cover_slots(
-            transcript,
-            min_slot_duration_sec=min_slot_duration_sec,
-            max_slot_duration_sec=max_slot_duration_sec,
+        return _filter_min_slot_duration(
+            _full_cover_slots(
+                transcript,
+                min_slot_duration_sec=min_slot_duration_sec,
+                max_slot_duration_sec=max_slot_duration_sec,
+            ),
+            duration,
         )
     if coverage_mode == "dense":
         dense_slots = _dense_slots(
@@ -1479,6 +1753,7 @@ def suggest_broll_slots(
             warnings_out=warnings_out,
         )
         dense_slots = _drop_occupancy_slots(dense_slots, occupancy)
+        dense_slots = _filter_min_slot_duration(dense_slots, duration)
         return _truncate_balanced(dense_slots, max_slots)
     if pair_video_and_image:
         slots = _paired_slots(
@@ -1503,6 +1778,7 @@ def suggest_broll_slots(
             warnings_out=warnings_out,
         )
         slots = _drop_occupancy_slots(slots, occupancy)
+        slots = _filter_min_slot_duration(slots, duration)
         return _truncate_balanced(slots, max_slots)
     legacy = _legacy_slots(
         transcript,
@@ -1521,7 +1797,8 @@ def suggest_broll_slots(
         avoid_screen_recording=avoid_screen_recording,
         warnings_out=warnings_out,
     )
-    return _drop_occupancy_slots(legacy, occupancy)
+    legacy = _drop_occupancy_slots(legacy, occupancy)
+    return _filter_min_slot_duration(legacy, duration)
 
 
 def _dense_slots(

@@ -30,6 +30,7 @@ from .validator import validate_final_project
 from .video_cache import (
     clone_cached_base_job,
     compute_video_fingerprint,
+    prune_media_pool,
     prune_video_cache,
     read_video_cache_index,
     resolve_video_cache_dir,
@@ -373,12 +374,47 @@ def _clone_base_job(args: argparse.Namespace) -> int:
 
 def _cache_prune(args: argparse.Namespace) -> int:
     try:
-        payload = prune_video_cache(
-            Path(args.cache_root),
-            max_age_days=float(args.max_age_days),
-            max_total_gb=float(args.max_total_gb),
-            dry_run=bool(args.dry_run),
-        )
+        include_pool = bool(getattr(args, "include_pool", False))
+        cache_root = getattr(args, "cache_root", None)
+        if cache_root is None and not include_pool:
+            raise ValueError("missing_cache_root")
+        if cache_root is not None:
+            payload = prune_video_cache(
+                Path(cache_root),
+                max_age_days=float(args.max_age_days),
+                max_total_gb=float(args.max_total_gb),
+                dry_run=bool(args.dry_run),
+            )
+        else:
+            payload = {
+                "ok": True,
+                "removed": [],
+                "kept": [],
+                "freed_bytes": 0,
+                "remaining_bytes": 0,
+            }
+        if include_pool:
+            pool_result = prune_media_pool(
+                None,
+                max_age_days=float(args.max_age_days),
+                max_total_gb=float(args.max_total_gb),
+                dry_run=bool(args.dry_run),
+            )
+            payload["media_pool"] = pool_result
+            payload["removed"] = [
+                *payload.get("removed", []),
+                *pool_result["removed"],
+            ]
+            payload["kept"] = [
+                *payload.get("kept", []),
+                *pool_result["kept"],
+            ]
+            payload["freed_bytes"] = int(
+                payload.get("freed_bytes", 0)
+            ) + int(pool_result["freed_bytes"])
+            payload["remaining_bytes"] = int(
+                payload.get("remaining_bytes", 0)
+            ) + int(pool_result["remaining_bytes"])
     except Exception as exc:  # noqa: BLE001 - CLI reports, never raises
         payload = {
             "ok": False,
@@ -709,7 +745,7 @@ def _main_inner(argv: list[str] | None = None) -> int:
     clone_parser.add_argument("--cut-mode", default=None)
 
     cache_prune_parser = subparsers.add_parser("cache-prune")
-    cache_prune_parser.add_argument("cache_root")
+    cache_prune_parser.add_argument("cache_root", nargs="?", default=None)
     cache_prune_parser.add_argument(
         "--max-age-days", type=float, default=30.0
     )
@@ -717,6 +753,9 @@ def _main_inner(argv: list[str] | None = None) -> int:
         "--max-total-gb", type=float, default=10.0
     )
     cache_prune_parser.add_argument("--dry-run", action="store_true")
+    cache_prune_parser.add_argument(
+        "--include-pool", action="store_true"
+    )
 
     organize_parser = subparsers.add_parser("organize-output")
     organize_parser.add_argument("output_dir")

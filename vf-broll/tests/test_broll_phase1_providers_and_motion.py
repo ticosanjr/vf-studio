@@ -2925,6 +2925,167 @@ def test_search_broll_reuses_global_pool_without_download(
     assert Path(second[0].local_path).is_file()
 
 
+def test_suggest_slots_min_two_seconds_near_half_end() -> None:
+    from vf_core.contracts import (
+        EditedSentence,
+        EditedTranscript,
+        EditedWord,
+    )
+
+    from vf_broll.slot_selector import suggest_broll_slots
+
+    def _sentence(
+        sentence_id: int,
+        start: float,
+        end: float,
+        text: str,
+    ) -> EditedSentence:
+        tokens = text.split()
+        share = (end - start) / max(1, len(tokens))
+        return EditedSentence(
+            id=sentence_id,
+            edited_start_sec=start,
+            edited_end_sec=end,
+            source_start_sec=start,
+            source_end_sec=end,
+            text=text,
+            words=[
+                EditedWord(
+                    word=token,
+                    edited_start_sec=start + index * share,
+                    edited_end_sec=start + (index + 1) * share,
+                    source_start_sec=start + index * share,
+                    source_end_sec=start + (index + 1) * share,
+                )
+                for index, token in enumerate(tokens)
+            ],
+        )
+
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=600.0,
+        sentences=[
+            _sentence(0, 0.0, 10.0, "cidade movimentada no centro"),
+            _sentence(1, 44.7, 45.0, "ponto final"),
+        ],
+    )
+    slots = suggest_broll_slots(transcript, max_slots=0)
+    assert slots
+    for slot in slots:
+        assert slot.end_sec - slot.start_sec >= 2.0 - 1e-9
+
+    short = _slots_transcript(1.5, 1.5)
+    short_slots = suggest_broll_slots(
+        short,
+        skip_initial_sec=0.0,
+        min_gap_sec=0.0,
+        min_slot_duration_sec=1.0,
+        max_slot_duration_sec=1.5,
+    )
+    assert all(
+        slot.end_sec - slot.start_sec >= 1.5 - 1e-9
+        for slot in short_slots
+    )
+
+
+def test_queries_never_mix_portuguese_verbs_or_stopwords() -> None:
+    from vf_broll.slot_selector import (
+        _PT_EN_TERMS,
+        _STOPWORDS_FOLDED,
+        _queries,
+    )
+
+    for term in (
+        "dele",
+        "dela",
+        "deles",
+        "delas",
+        "tenta",
+        "tentar",
+        "pensar",
+        "debater",
+        "devolver",
+        "colar",
+        "proximo",
+        "proxima",
+        "nova",
+        "novo",
+        "gratis",
+        "gratuito",
+        "perder",
+        "ganhar",
+        "venceu",
+        "anos",
+        "vez",
+        "parte",
+        "forma",
+        "jeito",
+        "lado",
+        "ponto",
+        "estao",
+        "vao",
+        "tava",
+        "usar",
+        "usou",
+        "fazer",
+        "fez",
+    ):
+        assert term in _STOPWORDS_FOLDED
+    assert _PT_EN_TERMS["ferramenta"] == "software tool"
+    assert _PT_EN_TERMS["integracao"] == "software workflow"
+    assert _PT_EN_TERMS["agente"] == "artificial intelligence assistant"
+    assert _PT_EN_TERMS["telefone"] == "phone call smartphone"
+    assert _PT_EN_TERMS["email"] == "email inbox laptop"
+    assert _PT_EN_TERMS["pagamento"] == "online payment shopping"
+    assert _PT_EN_TERMS["reuniao"] == "business meeting office"
+    assert _PT_EN_TERMS["senha"] == "cybersecurity password laptop"
+    assert _PT_EN_TERMS["aplicativo"] == "smartphone apps"
+    assert _PT_EN_TERMS["restaurante"] == "restaurant table"
+    assert _PT_EN_TERMS["reserva"] == "restaurant table"
+    assert _PT_EN_TERMS["estrategia"] == "business strategy"
+    assert _PT_EN_TERMS["controle"] == "dashboard screen"
+    assert _PT_EN_TERMS["cliques"] == "computer mouse clicking"
+    assert _PT_EN_TERMS["site"] == "website browser laptop"
+    assert _PT_EN_TERMS["entrega"] == "delivery box"
+    assert _PT_EN_TERMS["cliente"] == "customer service"
+    assert _PT_EN_TERMS["navegador"] == "web browser laptop"
+
+    banned = {
+        "dele",
+        "dela",
+        "tenta",
+        "tentar",
+        "gratis",
+        "gratuito",
+        "venceu",
+        "perder",
+        "anos",
+        "google",
+        "gemini",
+        "openai",
+        "anthropic",
+        "amazon",
+        "meta",
+    }
+    for phrase in (
+        "dele tenta",
+        "ferramenta gratis",
+        "google venceu",
+        "money perder",
+        "internet anos",
+    ):
+        queries = _queries(phrase.split(), phrase)
+        assert queries
+        for query in queries:
+            assert query.isascii()
+            assert not (set(query.casefold().split()) & banned)
+            assert len(query.split()) >= 2
+
+
 def test_suggest_slots_visual_english_queries_and_anchor() -> None:
     from vf_core.contracts import (
         EditedSentence,

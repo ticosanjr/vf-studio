@@ -7,6 +7,7 @@ import re
 import statistics
 import time
 from datetime import UTC, datetime
+from math import gcd
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -367,6 +368,228 @@ def _zoom_cover_rect(
         "width": new_w,
         "height": new_h,
     }
+
+
+def _closeup_face_rect(
+    *,
+    source_width: int,
+    source_height: int,
+    area_width: int,
+    area_height: int,
+    cx: float,
+    cy: float,
+    bw: float,
+    bh: float,
+) -> dict[str, Any]:
+    """Close-up qtblend rect filling the upper half with the face.
+
+    No ``avfilter.crop`` on V1: the rect scales the uncropped
+    producer around the face box; V2 covers the bottom half at
+    full opacity so MLT never letterboxes the cropped producer.
+    """
+    if source_width <= 0 or source_height <= 0:
+        return _static_rect(0, 0, area_width, area_height)
+    eff_bw = float(bw) if float(bw) > 0 else 0.11
+    eff_bh = float(bh) if float(bh) > 0 else 0.16
+    face_w_px = max(eff_bw, 0.08) * float(source_width)
+    face_h_px = max(eff_bh, 0.12) * float(source_height)
+    base_cover = max(
+        float(area_width) / float(source_width),
+        float(area_height) / float(source_height),
+    )
+    target_scale = min(
+        float(area_width) / (face_w_px * 1.75),
+        float(area_height) / (face_h_px * 1.55),
+    )
+    # Keep the qtblend rect within 4x the canvas width: the vf-core
+    # framing validator flags wider rects as a double crop.
+    scale_cap = min(
+        base_cover * 3.80,
+        4.0 * float(area_width) / float(source_width),
+    )
+    scale = max(
+        base_cover * 1.35,
+        min(target_scale, scale_cap),
+    )
+    rect_w = int(round(float(source_width) * scale))
+    rect_h = int(round(float(source_height) * scale))
+    desired_x = int(
+        round(float(area_width) * 0.50 - float(cx) * rect_w)
+    )
+    desired_y = int(
+        round(float(area_height) * 0.48 - float(cy) * rect_h)
+    )
+    x = max(int(area_width) - rect_w, min(0, desired_x))
+    y = max(int(area_height) - rect_h, min(0, desired_y))
+    return _static_rect(x, y, rect_w, rect_h)
+
+
+def _segment_face_box(
+    points: list[FaceTrackPoint],
+    *,
+    clip_start: float,
+    clip_end: float,
+) -> tuple[float, float, float, float]:
+    """Median ``(cx, cy, bw, bh)`` of face points inside a clip window."""
+    segment_points = [
+        point
+        for point in points
+        if clip_start <= point.time_sec < clip_end
+    ] or points
+    if not segment_points:
+        return 0.5, 0.5, 0.0, 0.0
+    return (
+        float(statistics.median(point.cx for point in segment_points)),
+        float(statistics.median(point.cy for point in segment_points)),
+        float(statistics.median(point.bw for point in segment_points)),
+        float(statistics.median(point.bh for point in segment_points)),
+    )
+
+
+def _compute_screen_only_crop(
+    *,
+    source_width: int,
+    source_height: int,
+    target_width: int,
+    bottom_h: int,
+    cx: float,
+    cy: float,
+    bw: float,
+    bh: float,
+) -> tuple[int, int, int, int]:
+    """Return an exact-aspect screen crop (w, h, x, y), facecam-free.
+
+    The crop matches ``target_width / bottom_h`` (9:8) with even
+    dimensions, excludes the presenter's facecam band/quadrant
+    horizontally, caps the width at 56% of the source and centers
+    vertically (moving away from the face when the presenter is
+    centered).
+    """
+    sw = max(2, int(source_width))
+    sh = max(2, int(source_height))
+    tw = max(1, int(target_width))
+    bh_px = max(1, int(bottom_h))
+    divisor = gcd(tw, bh_px)
+    ratio_w = tw // divisor
+    ratio_h = bh_px // divisor
+    step_w = ratio_w * 2
+    step_h = ratio_h * 2
+    max_w = max(2, int(sw * 0.56))
+    margin_x = 0.22 if float(bw) <= 0 else max(float(bw) * 1.85, 0.18)
+    face_bh = float(bh) if float(bh) > 0 else 0.16
+    centered = 0.45 < float(cx) < 0.55
+    left_floor = 0
+    if float(cx) >= 0.55:
+        avail_w = max(
+            int(sw * 0.42),
+            int((float(cx) - margin_x) * sw),
+        )
+        crop_x = 0
+    elif float(cx) <= 0.45:
+        left_floor = min(
+            int(sw * 0.58),
+            int((float(cx) + margin_x) * sw),
+        )
+        avail_w = max(int(sw * 0.42), sw - left_floor)
+        crop_x = -1
+    else:
+        avail_w = max_w
+        crop_x = 0
+    width_limit = min(max_w, avail_w, sw)
+    k_max = min(
+        width_limit // step_w,
+        sh // step_h,
+    )
+    if k_max >= 1:
+        crop_w = k_max * step_w
+        crop_h = k_max * step_h
+    else:
+        fallback_w = max(2, min(width_limit, sw) - min(width_limit, sw) % 2)
+        crop_w = fallback_w
+        crop_h = max(2, min(sh, int(round(crop_w * bh_px / tw))))
+        crop_h -= crop_h % 2
+        crop_h = max(2, crop_h)
+    if crop_x < 0:
+        crop_x = max(left_floor, sw - crop_w)
+    crop_x = max(0, min(crop_x, max(0, sw - crop_w)))
+    if centered:
+        face_top_px = int(
+            round(max(0.0, float(cy) - face_bh / 2.0) * sh)
+        )
+        face_bottom_px = int(
+            round(min(1.0, float(cy) + face_bh / 2.0) * sh)
+        )
+        if sh - face_bottom_px >= crop_h:
+            crop_y = face_bottom_px
+        elif face_top_px >= crop_h:
+            crop_y = face_top_px - crop_h
+        else:
+            crop_y = max(0, (sh - crop_h) // 2)
+    else:
+        crop_y = max(0, (sh - crop_h) // 2)
+    crop_y = max(0, min(crop_y, max(0, sh - crop_h)))
+    return crop_w, crop_h, crop_x, crop_y
+
+
+def _prepare_screen_split_clip(
+    source_video: Path,
+    dest_mkv: Path,
+    *,
+    source_in_sec: float,
+    duration_sec: float,
+    crop_rect: tuple[int, int, int, int],
+    target_width: int,
+    bottom_h: int,
+    fps: float,
+) -> Path:
+    """Extract a 1080x960 screen-only clip cropped away from the facecam."""
+    dest_mkv.parent.mkdir(parents=True, exist_ok=True)
+    temporary = dest_mkv.with_name(
+        f"{dest_mkv.stem}.tmp.{uuid4().hex}{dest_mkv.suffix}"
+    )
+    crop_w, crop_h, crop_x, crop_y = crop_rect
+    prepare_sec = max(0.0, float(duration_sec)) + 0.12
+    graph = (
+        f"crop={int(crop_w)}:{int(crop_h)}:{int(crop_x)}:{int(crop_y)},"
+        f"scale={int(target_width)}:{int(bottom_h)}:flags=lanczos,"
+        f"fps={float(fps):.6f},format=yuv420p"
+    )
+    args: list[str] = [
+        find_ffmpeg(),
+        "-y",
+        "-ss",
+        f"{max(0.0, float(source_in_sec)):.6f}",
+        "-i",
+        str(source_video),
+        "-vf",
+        graph,
+        "-an",
+        "-t",
+        f"{prepare_sec:.6f}",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+        "-metadata:s:v:0",
+        "rotate=0",
+        str(temporary),
+    ]
+    try:
+        run_ffmpeg_safe(
+            args,
+            timeout=360.0,
+            stage="short_screen_split_clip",
+        )
+        temporary.replace(dest_mkv)
+    except CoreMediaError as exc:
+        raise ValueError("invalid_screen_split_clip") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dest_mkv.resolve()
 
 
 def _is_corner_face(
@@ -1713,18 +1936,8 @@ def create_short_project(
         else:
             center_x = 0.5
             center_y = 0.5
-        if is_speaker_split:
-            presenter_crop = _safe_face_crop_spec(
-                points,
-                source_width=source_width,
-                source_height=source_height,
-                target_width=int(target_width),
-                target_height=top_h,
-                tight_head=True,
-                force=True,
-            )
-            assert presenter_crop is not None
-        else:
+        presenter_crop: KdenliveCropSpec | None = None
+        if not is_speaker_split:
             presenter_crop = _safe_face_crop_spec(
                 points,
                 source_width=source_width,
@@ -1814,42 +2027,12 @@ def create_short_project(
                         clip.timeline_in_frame
                         + clip.duration_frames
                     ) / _fps
-                    _seg_points = [
-                        pt
-                        for pt in points
-                        if _clip_start <= pt.time_sec < _clip_end
-                    ] or points
-                    _seg_crop = _safe_face_crop_spec(
-                        _seg_points,
-                        source_width=source_width,
-                        source_height=source_height,
-                        target_width=int(target_width),
-                        target_height=top_h,
-                        tight_head=True,
-                        force=True,
-                    ) or presenter_crop
-                    if _seg_points:
-                        _seg_cx = float(
-                            statistics.median(
-                                pt.cx for pt in _seg_points
-                            )
+                    _seg_cx, _seg_cy, _seg_bw, _seg_bh = (
+                        _segment_face_box(
+                            points,
+                            clip_start=_clip_start,
+                            clip_end=_clip_end,
                         )
-                        _seg_cy = float(
-                            statistics.median(
-                                pt.cy for pt in _seg_points
-                            )
-                        )
-                    else:
-                        _seg_cx, _seg_cy = center_x, center_y
-                    _seg_rect = _cover_area_rect(
-                        source_width=source_width,
-                        source_height=source_height,
-                        area_width=int(target_width),
-                        area_height=top_h,
-                        origin_x=0,
-                        origin_y=0,
-                        center_x_frac=_seg_cx,
-                        center_y_frac=_seg_cy,
                     )
                     _seg_key = (
                         clip.timeline_in_frame,
@@ -1869,6 +2052,21 @@ def create_short_project(
                             origin_y=0,
                             center_x_frac=_seg_cx,
                             center_y_frac=_seg_cy,
+                        )
+                    else:
+                        # Screen segment: pure qtblend close-up of
+                        # the presenter face (no avfilter.crop); V2
+                        # covers the bottom half at full opacity.
+                        _seg_crop = None
+                        _seg_rect = _closeup_face_rect(
+                            source_width=source_width,
+                            source_height=source_height,
+                            area_width=int(target_width),
+                            area_height=top_h,
+                            cx=_seg_cx,
+                            cy=_seg_cy,
+                            bw=_seg_bw,
+                            bh=_seg_bh,
                         )
                 else:
                     _seg_crop = presenter_crop
@@ -2178,12 +2376,13 @@ def create_short_project(
                     center_x_frac=center_x,
                     center_y_frac=center_y,
                 )
+            new_bottom_assets: list[KdenliveAsset] = []
             if is_speaker_split and video_tracks and video_tracks[0].clips:
-                # Mirror decupated V1 segments exactly (same
-                # timeline/source frames) so screen and presenter
-                # stay in sync across cuts. With a scene_map, only
-                # screen segments are mirrored; full-presenter
-                # segments already cover the full frame in V1.
+                # Screen segments in V2 are pre-cut 1080x960 MKVs
+                # cropped away from the facecam (no avfilter.crop,
+                # zero presenter leak) placed with a static rect in
+                # the bottom half. Full-presenter segments keep
+                # full_face in V1 and stay out of V2.
                 _mirror_clips = list(video_tracks[0].clips)
                 if scene_map_obj is not None:
                     _mirror_clips = [
@@ -2205,22 +2404,117 @@ def create_short_project(
                             "screen_speaker_split_adapted_non_screen_"
                             "segments"
                         )
-                bottom_clips = [
-                    KdenliveClipItem(
-                        asset_id=seg_clip.asset_id,
-                        timeline_in_frame=seg_clip.timeline_in_frame,
-                        source_in_frame=seg_clip.source_in_frame,
-                        duration_frames=seg_clip.duration_frames,
-                        av_group_key=f"{clean_name}_bottom",
-                        crop=bottom_crop_fallback,
-                        transform_keyframes=[
-                            KdenliveTransformKeyframe.model_validate(
-                                dict(bottom_fallback_rect)
-                            )
-                        ],
+                _screen_rect = KdenliveTransformKeyframe.model_validate(
+                    dict(
+                        _static_rect(
+                            0, top_h, int(target_width), bottom_h
+                        )
                     )
-                    for seg_clip in _mirror_clips
-                ]
+                )
+                bottom_clips: list[KdenliveClipItem] = []
+                for _screen_index, seg_clip in enumerate(
+                    _mirror_clips, start=1
+                ):
+                    _seg_cx, _seg_cy, _seg_bw, _seg_bh = (
+                        _segment_face_box(
+                            points,
+                            clip_start=(
+                                seg_clip.timeline_in_frame / _fps
+                            ),
+                            clip_end=(
+                                seg_clip.timeline_in_frame
+                                + seg_clip.duration_frames
+                            ) / _fps,
+                        )
+                    )
+                    _crop_rect = _compute_screen_only_crop(
+                        source_width=source_width,
+                        source_height=source_height,
+                        target_width=int(target_width),
+                        bottom_h=bottom_h,
+                        cx=_seg_cx,
+                        cy=_seg_cy,
+                        bw=_seg_bw,
+                        bh=_seg_bh,
+                    )
+                    _screen_asset_id = (
+                        f"{clean_name}_screen{_screen_index}"
+                    )
+                    _screen_path = _prepare_screen_split_clip(
+                        source_video,
+                        output
+                        / clean_name
+                        / "_dados"
+                        / "assets"
+                        / "broll"
+                        / f"{clean_name}_screen_{_screen_index}.mkv",
+                        source_in_sec=(
+                            seg_clip.source_in_frame / _fps
+                        ),
+                        duration_sec=(
+                            seg_clip.duration_frames / _fps
+                        ),
+                        crop_rect=_crop_rect,
+                        target_width=int(target_width),
+                        bottom_h=bottom_h,
+                        fps=_fps,
+                    )
+                    try:
+                        _screen_probe = probe_media(_screen_path)
+                    except CoreMediaError as exc:
+                        raise ValueError(
+                            "invalid_screen_split_clip"
+                        ) from exc
+                    _screen_frames = int(
+                        _screen_probe.total_frames
+                        or max(
+                            1,
+                            int(
+                                round(
+                                    float(_screen_probe.duration_sec)
+                                    * _fps
+                                )
+                            ),
+                        )
+                    )
+                    new_bottom_assets.append(
+                        KdenliveAsset(
+                            asset_id=_screen_asset_id,
+                            path=str(_screen_path),
+                            kind="video",
+                            duration_frames=max(1, _screen_frames),
+                            width=int(_screen_probe.width),
+                            height=int(_screen_probe.height),
+                            fps_num=int(
+                                _screen_probe.fps_num
+                                or sliced_base.profile.fps_num
+                            ),
+                            fps_den=int(
+                                _screen_probe.fps_den
+                                or sliced_base.profile.fps_den
+                            ),
+                            sample_rate=48000,
+                            channels=0,
+                            video_index=max(
+                                0,
+                                int(_screen_probe.video_stream_index),
+                            ),
+                            audio_index=-1,
+                        )
+                    )
+                    bottom_clips.append(
+                        KdenliveClipItem(
+                            asset_id=_screen_asset_id,
+                            timeline_in_frame=(
+                                seg_clip.timeline_in_frame
+                            ),
+                            source_in_frame=0,
+                            duration_frames=seg_clip.duration_frames,
+                            av_group_key=f"{clean_name}_bottom",
+                            crop=None,
+                            transform_keyframes=[_screen_rect],
+                        )
+                    )
             else:
                 bottom_clips = [
                     KdenliveClipItem(
@@ -2247,6 +2541,10 @@ def create_short_project(
                 ]
             sliced_base = sliced_base.model_copy(
                 update={
+                    "assets": [
+                        *sliced_base.assets,
+                        *new_bottom_assets,
+                    ],
                     "tracks": [
                         *sliced_base.tracks,
                         KdenliveTrackSpec(
@@ -2254,7 +2552,7 @@ def create_short_project(
                             kind="video",
                             clips=bottom_clips,
                         ),
-                    ]
+                    ],
                 }
             )
 
@@ -2405,11 +2703,7 @@ def create_short_project(
         qa_sheet_path=qa_sheet_path_str,
         upload_md_path=str(upload_md_path.resolve()),
         segment_tracking=segment_tracking,
-        recommended_caption_size=(
-            "media"
-            if layout == "screen_speaker_split"
-            else "grande"
-        ),
+        recommended_caption_size="grande",
         recommended_caption_position="lower_third",
         bottom_media_repeat_factor=bottom_media_repeat_factor,
         warnings=short_warnings,

@@ -21,13 +21,16 @@ vídeo na pasta raiz"*.
    trecho que mostre tela/código.
 2. **Short (`vf-shorts`)**:
    `shorts_create(layout="screen_speaker_split")` com
-   `generate_qa_sheet=True` (a V2 espelha cada segmento decupado).
+   `generate_qa_sheet=True` (V1 em close-up fechado no rosto do
+   apresentador via `qtblend` puro, sem `avfilter.crop`; V2 com a tela
+   em zoom em clipes `.mkv` 1080×960 pré-cortados longe da facecam —
+   zero vazamento do apresentador).
 3. **Motion (`vf-motion`)**: 1–2 cards técnicos (`prompt_card` ou
    `terminal_command`) ancorados por frase via
    `motion_locate_phrase`.
 4. **Áudio (`vf-audio`)**: voz `broadcast` + música baixa ducked.
 5. **Legendas (`vf-captions`)**: `mode="full"` em `lower_third` (faixa segura), zero piscar, reuso CTC do Short;
-   `caption_size="media"`, `caption_position="lower_third"`.
+   `caption_size="grande"`, `caption_position="lower_third"`.
 
 6. **QA pós-legenda**: rode `vf-core qa-sheet
    <pasta-do-short>/short_XX.kdenlive --output-dir

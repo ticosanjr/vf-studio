@@ -607,8 +607,8 @@ def test_pipeline_full_first_smart_and_ranges(tmp_path: Path) -> None:
         ]
     )
     smart_ass = Path(smart.ass_path).read_text(encoding="utf-8")
-    assert "Style: opus_punch," in smart_ass
-    assert "Style: editorial_gold," in smart_ass
+    assert "Style: opus_punch_media_bottom," in smart_ass
+    assert "Style: editorial_gold_media_bottom," in smart_ass
 
     with pytest.raises(ValueError, match="missing_caption_ranges"):
         generate_captions_project(
@@ -946,8 +946,8 @@ def test_style_rotation_cycles_body_presets(tmp_path: Path) -> None:
     }
     assert len(body_presets) >= 3
     ass_text = Path(result.ass_path).read_text(encoding="utf-8")
-    assert "Style: cyber_neon," in ass_text
-    assert "Style: cinema_pill," in ass_text
+    assert "Style: cyber_neon_media_bottom," in ass_text
+    assert "Style: cinema_pill_media_bottom," in ass_text
     assert "\\t(0,70," in ass_text
 
     with pytest.raises(ValueError, match="unknown_caption_preset"):
@@ -1480,7 +1480,7 @@ def test_pipeline_smart_size_rotation_three_sizes(
         size_rotation=["pequena", "media", "grande"],
     )
     assert result.sizes_used == ["pequena", "media", "grande"]
-    assert result.caption_size == "pequena"
+    assert result.caption_size == "media"
     assert {
         moment.caption_size for moment in result.selected_moments
     } == {"pequena", "media", "grande"}
@@ -1506,11 +1506,85 @@ def test_pipeline_inherits_caption_profile_from_job(
         job_state_path=job_path,
         caption_mode="full",
     )
-    assert result.caption_size == "grande"
-    assert result.caption_position == "lower_third"
-    assert result.sizes_used == ["grande"]
+    assert result.caption_size == "media"
+    assert result.caption_position == "bottom"
+    assert result.sizes_used == ["media"]
     ass_text = Path(result.ass_path).read_text(encoding="utf-8")
-    assert "_grande_lower_third" in ass_text
+    assert "_media_bottom" in ass_text
+
+
+def test_generate_default_caption_size_and_position_by_orientation(
+    tmp_path: Path,
+) -> None:
+    long_transcript = _transcript_from_texts(
+        ["um dois tres quatro"],
+        sentence_sec=2.0,
+        duration_sec=3.0,
+        width=1920,
+        height=1080,
+    )
+    long_job = _pipeline_case(tmp_path, long_transcript, name="defaults-long")
+    long_result = generate_captions_project(
+        output_dir=tmp_path / "defaults long out",
+        job_state_path=long_job,
+        caption_mode="full",
+    )
+    assert long_result.caption_size == "media"
+    assert long_result.caption_position == "bottom"
+    long_plan = read_json_model(
+        Path(long_result.caption_plan_path), CaptionPlan
+    )
+    assert long_plan.caption_size == "media"
+    assert long_plan.caption_position == "bottom"
+    long_ass = Path(long_result.ass_path).read_text(encoding="utf-8")
+    assert "_media_bottom" in long_ass
+
+    short_transcript = _transcript_from_texts(
+        ["um dois tres quatro"],
+        sentence_sec=2.0,
+        duration_sec=3.0,
+        width=1080,
+        height=1920,
+    )
+    short_job = _pipeline_case(
+        tmp_path, short_transcript, name="defaults-short"
+    )
+    short_result = generate_captions_project(
+        output_dir=tmp_path / "defaults short out",
+        job_state_path=short_job,
+        caption_mode="full",
+    )
+    assert short_result.caption_size == "grande"
+    assert short_result.caption_position == "lower_third"
+    short_plan = read_json_model(
+        Path(short_result.caption_plan_path), CaptionPlan
+    )
+    assert short_plan.caption_size == "grande"
+    assert short_plan.caption_position == "lower_third"
+    short_ass = Path(short_result.ass_path).read_text(encoding="utf-8")
+    assert "_grande_lower_third" in short_ass
+
+    job = read_json_model(short_job, JobState).model_copy(
+        update={"channel_profile": "bernardes_ai"}
+    )
+    write_json_atomic(short_job, job)
+    portrait_profile = generate_captions_project(
+        output_dir=tmp_path / "defaults short profile out",
+        job_state_path=short_job,
+        caption_mode="full",
+    )
+    assert portrait_profile.caption_size == "grande"
+    assert portrait_profile.caption_position == "lower_third"
+
+    override = generate_captions_project(
+        output_dir=tmp_path / "defaults override out",
+        job_state_path=long_job,
+        caption_mode="full",
+        caption_size="pequena",
+        caption_position="center",
+    )
+    assert override.caption_size == "pequena"
+    assert override.caption_position == "center"
 
 
 def test_replay_captions_project_recalculates_collision(

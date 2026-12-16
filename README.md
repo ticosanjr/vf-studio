@@ -7,13 +7,13 @@ sem exportadores para outros editores):
 
 | Componente | Versão | Papel |
 | --- | --- | --- |
-| [`vf-core`](vf-core/README.md) | 1.17.1 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
-| [`vf-cut`](vf-cut/README.md) | 5.2.0 | Motor standalone de decupagem com MCP, planner e export Kdenlive-first |
-| [`vf-captions`](vf-captions/README.md) | 1.17.1 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
-| [`vf-broll`](vf-broll/README.md) | 1.17.1 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
+| [`vf-core`](vf-core/README.md) | 1.18.0 | Primitivas compartilhadas de mídia, contratos de transcrição e revisão |
+| [`vf-cut`](vf-cut/README.md) | 5.3.0 | Motor standalone de decupagem com MCP, planner e export Kdenlive-first |
+| [`vf-captions`](vf-captions/README.md) | 1.18.0 | Legendas karaoke seletivas `.ass`/`.srt` nativas do Kdenlive |
+| [`vf-broll`](vf-broll/README.md) | 1.18.0 | B-roll free com fallback keyless, Ken Burns e compilação Kdenlive-first |
 | [`vf-audio`](vf-audio/README.md) | 1.18.1 | Música/SFX free, ganho `-16 LUFS`, ducking e compilação Kdenlive-first |
-| [`vf-shorts`](vf-shorts/README.md) | 1.15.0 | Shorts 9:16 com face tracking, full-face, split-screen e screen_speaker_split |
-| [`vf-motion`](vf-motion/README.md) | 1.15.1 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
+| [`vf-shorts`](vf-shorts/README.md) | 1.16.0 | Shorts 9:16 com face tracking, full-face, split-screen e screen_speaker_split |
+| [`vf-motion`](vf-motion/README.md) | 1.16.0 | Web Animation com alfa real, 2.5D e texto atrás do apresentador |
 
 ## Origem
 
@@ -50,6 +50,36 @@ vf-studio/
 ├── _dados/ (nos projetos)         # estado/manifestos/assets/legendas/revisão
 ├── releases/                       # uma pasta por versão, no máximo 3
 ```
+
+## Novidades v3.5.0
+
+Consolidação final sobre a v3.4.1 fechando os requisitos da execução
+`/teste-completo`:
+
+- **Shorts `screen_speaker_split` real**: `vf-shorts` 1.16.0 aplica
+  close-up fechado no rosto do apresentador em V1 (`qtblend` puro, sem
+  `avfilter.crop`) e tela em zoom 1080×960 pré-cortada longe da facecam
+  em V2 (zero vazamento), com `caption_size="grande"`/
+  `caption_position="lower_third"` em todos os layouts e clamp de ratios
+  em `shorts_suggest_hooks`.
+- **Motion resiliente**: `vf-motion` 1.16.0 remove `-vsync` (FFmpeg
+  9.0.2), amplia o fallback de matte de `text_behind` para
+  `ValueError`/`CoreMediaError`/`OSError` sem abortar o lote e atualiza
+  `motion_apply_result.json` a cada item; `baixar_assets.bat` usa
+  `%ROOT%` absoluto.
+- **Legendas padrão definitivo + scene_map/pool**: `vf-core` 1.18.0 e
+  `vf-captions` 1.18.0 padronizam vídeos longos 16:9 em `media`+`bottom`
+  e Shorts 9:16 em `grande`+`lower_third`; `scene_map` detecta PiP nos 4
+  cantos com CLAHE/`alt2`; `prune_media_pool` e
+  `vf-core cache-prune --include-pool` limpam o pool global.
+- **Decupagem/B-roll**: `vf-cut` 5.3.0 impede tocos no
+  `auto_apply_safe_actions`, ignora `"IA"`/`"ia"` e falsos
+  `autocorrection`; `vf-broll` 1.18.0 impõe piso de 2,0 s por slot e
+  queries visuais 100% EN.
+- **Receitas e release**: receitas alinhadas (longos `media`+`bottom`,
+  Shorts `grande`+`lower_third`, `_dados/revisao/review_broll.html`),
+  wrappers v3.5.0, Repomix v3.5.0 com splits sem compressão e bundle
+  Windows/Python atualizados.
 
 ## Novidades v3.4.1
 
@@ -607,8 +637,8 @@ são apenas wrappers de compatibilidade.
 
 ### Windows
 
-1. Baixe o bundle único `vf-studio-v3.4.1-windows.zip` em
-   [`releases/v3.4.1/`](releases/v3.4.1/) e extraia.
+1. Baixe o bundle único `vf-studio-v3.5.0-windows.zip` em
+   [`releases/v3.5.0/`](releases/v3.5.0/) e extraia.
 2. Execute **`instalar_vf_studio.bat`** uma única vez.
    Ele instala `vf-core[asr]`, `vf-cut[align]`, `vf-captions[asr,align]`,
    `vf-broll`, `vf-audio`, `vf-shorts` e `vf-motion[matte]`, valida
@@ -641,13 +671,13 @@ API ficam no modelo `.env.example` (nunca commite valores reais).
 ### Python wheels
 
 ```bash
-uv pip install vf_core-1.17.1-py3-none-any.whl
-uv pip install vf_cut-5.2.0-py3-none-any.whl
-uv pip install vf_captions-1.17.1-py3-none-any.whl
-uv pip install vf_broll-1.17.1-py3-none-any.whl
+uv pip install vf_core-1.18.0-py3-none-any.whl
+uv pip install vf_cut-5.3.0-py3-none-any.whl
+uv pip install vf_captions-1.18.0-py3-none-any.whl
+uv pip install vf_broll-1.18.0-py3-none-any.whl
 uv pip install vf_audio-1.18.1-py3-none-any.whl
-uv pip install vf_shorts-1.15.0-py3-none-any.whl
-uv pip install vf_motion-1.15.1-py3-none-any.whl
+uv pip install vf_shorts-1.16.0-py3-none-any.whl
+uv pip install vf_motion-1.16.0-py3-none-any.whl
 vf-core health
 vf-cut health
 vf-captions health
@@ -668,14 +698,14 @@ fluxo de edição.
 
 ## Release
 
-O release atual é [`v3.4.1`](https://github.com/ticosanjr/vf-studio/releases/tag/v3.4.1):
-**vf-studio v3.4.1 — auditoria pós-v3.4.0 fechada: anticolisão
-`_dados/legendas/`, dock↔`screen_zone`, cache hit com catálogo
-e Repomix split sem compressão**, com
-`vf-core` 1.17.1, `vf-cut` 5.2.0, `vf-captions` 1.17.1,
-`vf-broll` 1.17.1, `vf-audio` 1.18.1, `vf-shorts` 1.15.0 e
-`vf-motion` 1.15.1. Assets e checksums em
-[`releases/v3.4.1/`](releases/v3.4.1/); o histórico fica nas pastas
+O release atual é [`v3.5.0`](https://github.com/ticosanjr/vf-studio/releases/tag/v3.5.0):
+**vf-studio v3.5.0 — close-up + tela sem facecam no `screen_speaker_split`,
+padrão definitivo de legendas (`media`+`bottom` / `grande`+`lower_third`),
+pool global com prune, `-vsync` zero e queries B-roll limpas**, com
+`vf-core` 1.18.0, `vf-cut` 5.3.0, `vf-captions` 1.18.0,
+`vf-broll` 1.18.0, `vf-audio` 1.18.1, `vf-shorts` 1.16.0 e
+`vf-motion` 1.16.0. Assets e checksums em
+[`releases/v3.5.0/`](releases/v3.5.0/); o histórico fica nas pastas
 por versão em [`releases/`](releases/). O `v2.15.0` trouxe legendas
 em 3 tamanhos; o `v2.14.0` destravou o
 motion; o `v2.13.0` zerou o piscar

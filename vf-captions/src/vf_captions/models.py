@@ -99,7 +99,7 @@ class CaptionPlan(BaseModel):
     fps_num: int = Field(default=30, gt=0)
     fps_den: int = Field(default=1, gt=0)
     preset: str = "auto"
-    caption_size: CaptionSize = "pequena"
+    caption_size: CaptionSize = "media"
     caption_position: CaptionPosition = "bottom"
     sizes_used: list[str] = Field(default_factory=list)
     caption_mode: CaptionMode = "full"
@@ -148,7 +148,7 @@ class CaptionGenerateResult(BaseModel):
     range_presets: list[dict[str, Any]] = Field(default_factory=list)
     alignment_reason: str = ""
     caption_mode: CaptionMode = "full"
-    caption_size: CaptionSize = "pequena"
+    caption_size: CaptionSize = "media"
     caption_position: CaptionPosition = "bottom"
     sizes_used: list[str] = Field(default_factory=list)
     selected_moments: list[SmartCaptionMoment] = Field(

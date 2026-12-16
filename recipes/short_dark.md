@@ -26,6 +26,9 @@ vídeo ou do job DarkChannel"*.
    `shorts_create(layout="faceless_broll",
    bottom_media_paths=[...])` — V1 sem clips, V2 1080×1920 em
    `cover` trocando a cada 3–5 s, A1 preservada.
+   Em `screen_speaker_split`, a V1 faz close-up no rosto do apresentador
+   via `qtblend` puro e a V2 usa tela em zoom 1080×960 pré-cortada longe
+   da facecam, sem vazamento.
 4. **Áudio (`vf-audio`)**: música ducked contínua + SFX nas
    trocas de B-roll.
 5. **Legendas (`vf-captions`)**: `mode="full"` em `lower_third`,

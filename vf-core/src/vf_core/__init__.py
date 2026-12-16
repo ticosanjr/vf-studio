@@ -1,6 +1,6 @@
 """vf-core: shared media, transcript and review primitives."""
 
-__version__ = "1.17.1"
+__version__ = "1.18.0"
 
 from .approved_media import (
     ApprovedKind,
@@ -88,6 +88,7 @@ from .video_cache import (
     clone_cached_base_job,
     compute_video_fingerprint,
     is_shared_cache_disabled,
+    prune_media_pool,
     prune_video_cache,
     read_video_cache_index,
     resolve_shared_media_pool,
@@ -161,6 +162,7 @@ __all__ = [
     "is_shared_cache_disabled",
     "resolve_shared_media_pool",
     "save_scene_map_to_cache",
+    "prune_media_pool",
     "prune_video_cache",
     "resolve_video_cache_dir",
     "read_video_cache_index",

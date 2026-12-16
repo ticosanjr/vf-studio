@@ -626,8 +626,6 @@ def _extract_frames(
             str(source),
             "-vf",
             f"fps={int(fps)}",
-            "-vsync",
-            "vfr",
             str(frames_dir / "frame%06d.png"),
         ],
         timeout=float(timeout),

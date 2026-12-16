@@ -55,7 +55,7 @@ pasta raiz"*.
    `candidate_id` puro (só `candidate_id` + `start_sec` + `end_sec`;
    créditos do catálogo), com os fades dentro de cada item e
    `generate_review_html=True` (downloads em `broll_pool/`; o
-   `_dados/revisao/review.html` destaca a `anchor_word` e traz seletor de alternativas;
+   `_dados/revisao/review_broll.html` destaca a `anchor_word` e traz seletor de alternativas;
    trocas pós-review via `broll_apply_review` em 1 passo;
    `broll_cleanup_unused` só no fim, após a validação).
 3. **Motion (`vf-motion`)**: `motion_health` (confira `matte_ok`,
@@ -104,8 +104,9 @@ pasta raiz"*.
    B-roll, zero legenda travada), `smart_max_moments=0`,
    `smart_hook_preset="opus_punch"`,
    `style_rotation=["editorial_gold", "cyber_neon", "cinema_pill", "mono_terminal", "opus_punch"]`,
-   `highlight_mode="active_word"`, `align_words="auto"`,
-   opcionalmente `channel_profile="bernardes_ai"` e
+   `highlight_mode="active_word"`, `caption_size="media"`,
+   `caption_position="bottom"` (padrão definitivo de vídeo longo 16:9),
+   `align_words="auto"`, opcionalmente `channel_profile="bernardes_ai"` e
    `text_corrections` se necessário e, opcionalmente,
    `theme="bernardes_ai"` (BrandTheme). Sem `project_name`, grava
    `_dados/intermediarios/stages/<stem>_captions.kdenlive` + `<stem>_final.kdenlive`.
@@ -138,7 +139,7 @@ pasta raiz"*.
 
 Mostre o `.kdenlive` final único (`<stem>_final.kdenlive`) com V1 com
 `camera_fx`/A1, V2/V3/V4, A2/A3 e `.ass`; os intermediários em
-`_dados/intermediarios/stages/`; os `_dados/revisao/review.html`/`_dados/revisao/review_audio.html`/`_dados/revisao/review_motion.html`;
+`_dados/intermediarios/stages/`; os `_dados/revisao/review_broll.html`/`_dados/revisao/review_audio.html`/`_dados/revisao/review_motion.html`;
 o `_dados/relatorios/final_validation_report.json` e o `_dados/relatorios/CREDITS.md`; a tabela de
 licenças; e só então pergunte se quer render opt-in via `motion_render`.
 

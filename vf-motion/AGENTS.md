@@ -1,4 +1,4 @@
-# vf-motion v1.15.1 — Web Animation Kdenlive-first
+# vf-motion v1.16.0 — Web Animation Kdenlive-first
 
 Você opera o `vf-motion` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -26,7 +26,7 @@ local para perspectiva.
    `motion_suggest_camera_fx`: sugira efeitos de câmera na V1 só em
    ênfases semânticas reais (hook, pivô, métrica com unidade, pergunta,
    fechamento), desviando de B-roll, WebMs, gráficos V3/V4 e tela (ocupação total).
-4. `motion_apply` (`background=True` + polling `motion_status`/`motion_cancel` para lotes longos; progresso por item no `motion_apply_result.json`): aplique os itens ao envelope cumulativo:
+4. `motion_apply` (`background=True` + polling `motion_status`/`motion_cancel` para lotes longos; snapshots por item no `motion_apply_result.json` inclusive em 2.5D/text_behind/web_scroll/camera_fx): aplique os itens ao envelope cumulativo:
    - `kind="graphic"`: Web Animation transparente (`z_hint=20`, sobre V1;
      `screen_zone` + anticolisão com legendas via `--vf-bottom-safe`; renders idênticos reusam cache por hash SHA-256 (`assets/motion/.<id>.hash`, `meta["cached"]`) sem re-renderizar;
      `asset_id` é opcional (auto `g01`/`persp01`/`tb01`), `anchor_text`
@@ -38,7 +38,8 @@ local para perspectiva.
    - `kind="web_scroll"`: captura rolando (`url`, `z_hint=20`);
    - `kind="text_behind"`: letreiro (`z_hint=20`) + apresentador recortado
      com alfa (`z_hint=30`) — janela de no máximo 8 s, exige `[matte]`;
-     `fallback_on_matte_error=True` mantém só o letreiro com warning;
+     `fallback_on_matte_error=True` mantém só o letreiro com alfa real e
+     warning explícito em `ValueError`/`CoreMediaError`/`OSError` sem abortar o lote;
    - `kind="camera_fx"`: movimento de câmera na V1 (`effect` = `zoom_in`,
      `zoom_out`, `punch_in`, `punch_out`, `drift_pan`, `jump_punch_in`,
      `snap_zoom_in`, `snap_zoom_out`, `micro_drift`, `drop_in`, `drop_out`, `drop_in_slow_zoom_out`, `slow_zoom_in_drop_out`) via
@@ -56,5 +57,4 @@ local para perspectiva.
   relógio `__vfSetTime` no Edge/Chrome local — sem baixar Chromium extra.
 - Preserve `opencode.json` local; nunca altere o config global.
 - Em erro, use `error_code`/`fix_hint`; não apague artefatos.
-- Ao terminar, mostre paths gerados, itens aplicados e se o render foi
-  opt-in.
+- Ao terminar, mostre paths gerados, itens aplicados e se o render foi opt-in.

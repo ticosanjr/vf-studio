@@ -1,4 +1,4 @@
-# vf-motion v1.15.1
+# vf-motion v1.16.0
 
 Gráficos Web Animation com alfa real, perspectiva 2.5D e Texto Atrás do
 Apresentador, compilados cumulativamente no `.kdenlive` em modo
@@ -68,7 +68,9 @@ vf-motion render ./motion/projeto_motion.kdenlive ./motion/preview.mp4 --mode pr
   reutilizada em applies com vários gráficos.
 - 2.5D: presets `tilt_left`/`tilt_right` via `frei0r.c0rners`.
 - Texto Atrás do Apresentador: letreiro atrás do apresentador recortado
-  (janela ≤ 8 s) com máscara suavizada.
+  (janela ≤ 8 s) com máscara suavizada; com `fallback_on_matte_error=True`,
+  falhas de extração do matte (`ValueError`/`CoreMediaError`/`OSError`)
+  preservam o letreiro com alfa real e não abortam o lote.
 
 ## Desenvolvimento
 

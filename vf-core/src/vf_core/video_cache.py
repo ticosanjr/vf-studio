@@ -240,6 +240,15 @@ def audio_cache_path(video_path: Path, cache_key: str) -> Path:
     )
 
 
+def _media_pool_root() -> Path:
+    env_value = os.environ.get(
+        "VF_STUDIO_MEDIA_POOL_DIR", ""
+    ).strip()
+    if env_value:
+        return Path(env_value).expanduser()
+    return Path.home() / ".vf-studio" / "pool"
+
+
 def resolve_shared_media_pool(
     kind: Literal["broll", "audio"],
 ) -> Path:
@@ -247,17 +256,103 @@ def resolve_shared_media_pool(
     or ``~/.vf-studio/pool/<kind>``), created on demand."""
     if kind not in {"broll", "audio"}:
         raise ValueError("invalid_media_pool_kind")
-    env_value = os.environ.get(
-        "VF_STUDIO_MEDIA_POOL_DIR", ""
-    ).strip()
-    root = (
-        Path(env_value).expanduser()
-        if env_value
-        else Path.home() / ".vf-studio" / "pool"
-    )
-    pool = root / kind
+    pool = _media_pool_root() / kind
     pool.mkdir(parents=True, exist_ok=True)
     return pool
+
+
+def prune_media_pool(
+    pool_root: Path | None = None,
+    *,
+    max_age_days: float = 30.0,
+    max_total_gb: float = 10.0,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Evict stale/oversized files from the shared global media pool.
+
+    Only files directly inside ``<pool_root>/broll`` and
+    ``<pool_root>/audio`` are considered; loose files and any other
+    directory are never touched. Expired files go first, then the
+    oldest remaining files until the total fits ``max_total_gb``.
+    ``pool_root=None`` resolves ``$VF_STUDIO_MEDIA_POOL_DIR`` or the
+    default ``~/.vf-studio/pool``. ``dry_run`` reports the same
+    eviction plan without deleting anything.
+    """
+    root = (
+        Path(pool_root).expanduser()
+        if pool_root is not None
+        else _media_pool_root()
+    )
+    empty: dict[str, Any] = {
+        "ok": True,
+        "removed": [],
+        "kept": [],
+        "freed_bytes": 0,
+        "remaining_bytes": 0,
+    }
+    if not root.is_dir():
+        return empty
+    if float(max_age_days) < 0 or float(max_total_gb) < 0:
+        raise ValueError("invalid_prune_limits")
+    now = time.time()
+    max_age_sec = float(max_age_days) * 86400.0
+    max_total_bytes = int(float(max_total_gb) * (1024**3))
+    entries: list[tuple[Path, str, int, float]] = []
+    for kind in ("broll", "audio"):
+        kind_dir = root / kind
+        if not kind_dir.is_dir():
+            continue
+        for candidate in sorted(
+            kind_dir.iterdir(), key=lambda path: path.name
+        ):
+            if not candidate.is_file():
+                continue
+            try:
+                stat = candidate.stat()
+            except OSError:
+                continue
+            entries.append(
+                (
+                    candidate,
+                    f"{kind}/{candidate.name}",
+                    int(stat.st_size),
+                    float(stat.st_mtime),
+                )
+            )
+    removed: list[str] = []
+    removed_paths: list[Path] = []
+    kept: list[str] = []
+    freed_bytes = 0
+    remaining_bytes = 0
+    survivors: list[tuple[Path, str, int, float]] = []
+    for path, label, size, mtime in entries:
+        if now - mtime > max_age_sec:
+            removed.append(label)
+            removed_paths.append(path)
+            freed_bytes += size
+        else:
+            survivors.append((path, label, size, mtime))
+    survivors.sort(key=lambda item: (item[3], item[1]))
+    total_survivors = sum(size for _p, _l, size, _m in survivors)
+    for path, label, size, _mtime in survivors:
+        if total_survivors > max_total_bytes:
+            removed.append(label)
+            removed_paths.append(path)
+            freed_bytes += size
+            total_survivors -= size
+        else:
+            kept.append(label)
+            remaining_bytes += size
+    if not dry_run:
+        for path in removed_paths:
+            path.unlink(missing_ok=True)
+    return {
+        "ok": True,
+        "removed": removed,
+        "kept": kept,
+        "freed_bytes": int(freed_bytes),
+        "remaining_bytes": int(remaining_bytes),
+    }
 
 
 def save_scene_map_to_cache(

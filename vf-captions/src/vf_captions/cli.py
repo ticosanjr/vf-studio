@@ -180,11 +180,13 @@ def main(argv: list[str] | None = None) -> int:
         "--caption-size",
         choices=("", "pequena", "media", "grande"),
         default="",
+        help="vazio: media em 16:9 / grande em 9:16",
     )
     generate_parser.add_argument(
         "--caption-position",
         choices=("", "bottom", "lower_third", "center"),
         default="",
+        help="vazio: bottom em 16:9 / lower_third em 9:16",
     )
     generate_parser.add_argument("--size-rotation", default="")
 

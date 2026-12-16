@@ -2,6 +2,6 @@
 
 from .presets import apply_size_and_position
 
-__version__ = "1.17.1"
+__version__ = "1.18.0"
 
 __all__ = ["__version__", "apply_size_and_position"]

@@ -355,8 +355,8 @@ def test_first_30s_and_smart_change_only_selected_moments(
         moment.preset for moment in smart.selected_moments
     } == {"opus_punch", "editorial_gold"}
     smart_ass = Path(smart.ass_path).read_text(encoding="utf-8")
-    assert "Style: opus_punch," in smart_ass
-    assert "Style: editorial_gold," in smart_ass
+    assert "Style: opus_punch_media_bottom," in smart_ass
+    assert "Style: editorial_gold_media_bottom," in smart_ass
     assert not list((tmp_path / "smart out").rglob("*.mp4"))
 
     if find_melt() is None:

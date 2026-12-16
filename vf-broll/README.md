@@ -1,4 +1,4 @@
-# vf-broll v1.17.1
+# vf-broll v1.18.0
 
 Busca de B-roll free, revisão e compilação Kdenlive-first (`2b`, sem MP4
 intermediário), com Ken Burns via `qtblend`.
@@ -51,7 +51,8 @@ slots evitam gravação de tela (`scene_map`) e o lote gera
   `capability_summary` (avisa vídeo keyless degradado sem chaves).
 - `broll_suggest_slots` — janelas de B-roll a partir do transcript, alinhadas
   à palavra-chave (`anchor_word`) com pré-roll de 0,15 s (`pre_roll_sec`,
-  nunca antes da sentença) e queries nominais em inglês.
+  nunca antes da sentença), piso de 2,0 s por slot e queries visuais em
+  inglês (sem misturar stopwords/verbos em português).
 - `broll_search` — cascata free + download validado + warnings;
   `shared_cache_dir` compartilha o cache de buscas **e** de downloads
   (`<shared>/downloads/` reusado entre vídeos, sem re-baixar a mesma

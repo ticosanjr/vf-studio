@@ -215,7 +215,11 @@ def _scene_ratios(
             pip += overlap
         if segment.is_screen_recording:
             screen += overlap
-    return face / total, pip / total, screen / total
+    return (
+        min(1.0, max(0.0, round(face / total, 6))),
+        min(1.0, max(0.0, round(pip / total, 6))),
+        min(1.0, max(0.0, round(screen / total, 6))),
+    )
 
 
 def _candidate(

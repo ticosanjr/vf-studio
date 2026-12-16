@@ -306,7 +306,11 @@ def captions_generate_impl(
     ] = "",
     size_rotation: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Generate a Kdenlive-first caption project without intermediate MP4."""
+    """Generate a Kdenlive-first caption project without intermediate MP4.
+
+    Sem caption_size/caption_position explícitos: 16:9 usa media+bottom e
+    9:16 usa grande+lower_third; overrides explícitos sempre vencem.
+    """
     result = generate_captions_project(
         output_dir=Path(output_dir),
         job_state_path=(
@@ -397,7 +401,11 @@ def captions_generate(
     ] = "",
     size_rotation: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Generate a Kdenlive-first caption project without intermediate MP4."""
+    """Generate a Kdenlive-first caption project without intermediate MP4.
+
+    Sem caption_size/caption_position explícitos: 16:9 usa media+bottom e
+    9:16 usa grande+lower_third; overrides explícitos sempre vencem.
+    """
     return captions_generate_impl(
         output_dir=output_dir,
         job_state_path=job_state_path,

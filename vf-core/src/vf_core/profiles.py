@@ -18,7 +18,7 @@ class ChannelProfile(BaseModel):
     description: str = ""
     theme: str = "default"
     caption_preset: str = "yt_bold_karaoke"
-    caption_size: CaptionSize = "pequena"
+    caption_size: CaptionSize = "media"
     caption_position: CaptionPosition = "bottom"
     caption_mode: Literal[
         "smart", "first_seconds", "full", "ranges"
@@ -85,6 +85,8 @@ _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
         ),
         theme="bernardes_ai",
         caption_preset="editorial_gold",
+        caption_size="media",
+        caption_position="bottom",
         voice_polish="broadcast",
         default_glossary=list(_AI_TECH_GLOSSARY),
     ),
@@ -93,6 +95,8 @@ _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
         description="Canal principal — vídeos longos de YouTube",
         theme="canal_principal",
         caption_preset="opus_punch",
+        caption_size="media",
+        caption_position="bottom",
         voice_polish="clean",
         default_glossary=["Bernardes AI", *_AI_TECH_GLOSSARY],
     ),
@@ -175,8 +179,8 @@ _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
         broll_max_duration_sec=8.0,
         motion_graphics_enabled=False,
         camera_fx_enabled=False,
-        caption_size="grande",
-        caption_position="lower_third",
+        caption_size="media",
+        caption_position="bottom",
         hide_v1=True,
     ),
     "tech_demo": ChannelProfile(
@@ -227,7 +231,7 @@ _BUILTIN_PROFILES: dict[str, ChannelProfile] = {
             "drop_in_slow_zoom_out",
             "slow_zoom_in_drop_out",
         ],
-        caption_size="grande",
+        caption_size="media",
         caption_position="bottom",
         hide_v1=False,
     ),

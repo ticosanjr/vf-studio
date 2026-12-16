@@ -680,12 +680,32 @@ def _is_rhetorical_contrast(
     )
 
 
+_NON_CONTENT_VERIFY_WORDS = frozenset(
+    {
+        "estao",
+        "eles",
+        "elas",
+        "isso",
+        "esse",
+        "essa",
+        "aqui",
+        "ali",
+        "fazer",
+        "tava",
+    }
+)
+_AUTOCORRECTION_MAX_WORD_DISTANCE = 6
+
+
 def _is_content_word(token: str) -> bool:
     if len(token) < 4:
         return False
     normalized = asr._normalize_tokens(token)
     key = normalized[0] if normalized else token
-    return key not in asr._STOPWORDS
+    return (
+        key not in asr._STOPWORDS
+        and key not in _NON_CONTENT_VERIFY_WORDS
+    )
 
 
 def _is_fuzzy_content(token: str) -> bool:
@@ -772,9 +792,31 @@ def _attach_discard_suggestion(
 
 def _is_autocorrection(
     tokens: Sequence[str],
+    first_start: int,
     first_end: int,
+    second_start: int,
     second_end: int,
 ) -> bool:
+    if abs(second_start - first_start) > _AUTOCORRECTION_MAX_WORD_DISTANCE:
+        return False
+    first_content = [
+        token
+        for token in tokens[first_start:first_end]
+        if _is_content_word(token)
+    ]
+    second_content = [
+        token
+        for token in tokens[second_start:second_end]
+        if _is_content_word(token)
+    ]
+    if not first_content or not second_content:
+        return False
+    if not any(
+        _tokens_match(left, right)
+        for left in first_content
+        for right in second_content
+    ):
+        return False
     after_first = tokens[first_end : first_end + 2]
     after_second = tokens[second_end : second_end + 2]
     if not after_first or not after_second:
@@ -796,6 +838,19 @@ def _numbered_words_for_ids(
             for word in clip.words[:80]
         )
     return numbered
+
+
+def _is_ia_acronym_verb_pair(
+    previous_raw: str,
+    current_raw: str,
+) -> bool:
+    def _clean(raw: str) -> str:
+        return raw.strip().strip(".,;:!?…\"'()[]{}")
+
+    return {
+        _clean(previous_raw),
+        _clean(current_raw),
+    } == {"IA", "ia"}
 
 
 def _is_isolated_terminal_echo(
@@ -844,6 +899,11 @@ def _heard_repetitions(
             and token != "que"
             and token not in asr._EMPHATIC_ECHO_STOPLIST
         ):
+            if token == "ia" and _is_ia_acronym_verb_pair(
+                str(heard[index - 1].get("word", "")),
+                str(heard[index].get("word", "")),
+            ):
+                continue
             previous_sec = float(
                 heard[index - 1].get("start_sec", 0.0) or 0.0
             )
@@ -961,7 +1021,9 @@ def _heard_repetitions(
                 "discard_range_suggestion"
             ) and _is_autocorrection(
                 tokens,
+                index,
                 index + len(gram),
+                right_index,
                 right_index + len(gram),
             ):
                 item["autocorrection"] = True
@@ -1039,7 +1101,9 @@ def _heard_repetitions(
                 "discard_range_suggestion"
             ) and _is_autocorrection(
                 tokens,
+                index,
                 index + 1,
+                second,
                 second + 1,
             ):
                 item["autocorrection"] = True
