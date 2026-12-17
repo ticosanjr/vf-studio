@@ -1,4 +1,4 @@
-# vf-cut v5.4.0
+# vf-cut v5.5.0
 
 Motor standalone de decupagem **Clipe-Primeiro / Silêncio-Primeiro** para
 vídeos falados. Detecta fala com gate dual-band, transcreve apenas os clipes,
@@ -36,7 +36,7 @@ No Windows, o instalador encerra `vf-cut-mcp.exe`, seta `PYTHONUTF8=1` e
 `PYTHONIOENCODING=utf-8` e grava essas variáveis no `opencode.json`; o
 `setup_local.py` preserva outras configurações existentes.
 
-## Arquitetura real v5.4.0
+## Arquitetura real v5.5.0
 
 1. **Gate dual-band** (`clips.py`): RMS + fricativas `2,5–7,5 kHz`,
    snap acústico, proteção de `/s/` final, offset A/V OBS clampado em
@@ -143,7 +143,7 @@ Ajustes editoriais/acústicos da v4.3.0:
 6. `planner_gates` blinda `C56`, `C88`, `C90`, `C98`, `C61`, `C89`, `C34`,
    `C69`, `C10`, `C58` e `C120→C124`.
 
-### Instaladores separados v5.4.0
+### Instaladores separados v5.5.0
 
 O core e o cut têm instaladores e pastas independentes:
 
@@ -156,13 +156,31 @@ O core e o cut têm instaladores e pastas independentes:
 A ponte entre os dois é feita pelos arquivos `edited_transcript.json` e
 `job_state.json` gerados no `cut_plan`/`cut_export`.
 
-**Aplicando o preset v5.4.0:** rode `instalar_vf_cut.bat` e
+**Aplicando o preset v5.5.0:** rode `instalar_vf_cut.bat` e
 `preparar_pasta_vf_cut.bat` uma vez; depois rode
 `cut_health(work_dir, probe_aligner=True)` e confirme `aligner.probe.ok: true`.
 O `opencode.json` deve conter `PYTHONUTF8=1` e `PYTHONIOENCODING=utf-8`.
 Use `cut_analyze(..., force=True)` se o extra `align` tiver mudado; nas
 próximas execuções o cache do ASR é reutilizado.
 
+### Correções v5.5.0
+
+1. `verify` ignora decimais quebrados (`"1 .1"`/`"2."` + `"2"`) em
+   `consecutive_word` sem deixar de bloquear `"1 1"`/`"um um"`.
+2. `_phonetic_stumble` e `_short_boundary_echo_residuals` não tratam
+   `começo?` -> `Como...` como gagueira (pergunta/função interrogativa),
+   preservando `tecto.` -> `Técnico, tá?`.
+3. `_internal_restart_residuals` consolida reinícios encadeados na cauda em
+   um único `trim_end_before_word_index`; `_annotate_destructive_trim`
+   rejeita `trim_start` que causaria inversão de take e prefere cortar a
+   cauda do clipe anterior.
+4. Rode `auto_apply_safe_actions=True` primeiro sem listas manuais e depois
+   refine com `update_mode="merge"` + `add_discard_clip_ids`/`add_trim_clips`;
+   `_plan_impl` avisa `auto_apply_replaced_saved_plan` quando um `replace`
+   com listas manuais sobrescreve um plano salvo.
+5. O glossário pós-transcrição filtra palavras comuns PT (`Esse`, `modelo`,
+   `Neve` etc.) e siglas isoladas de 1 ocorrência (`SWI`, `BENT`), mantendo
+   marcas recorrentes (`DeepSWE`, `AgentTab`).
 
 ### Correções v5.4.0
 

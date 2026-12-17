@@ -34,9 +34,13 @@ Digite `/shorts` ou peça *"corta 3 shorts do vídeo na pasta raiz"*.
    `generate_qa_sheet=True` (cada Short gera seu
    `qa_contact_sheet.png` vertical 9:16):
    - `short_01/short_01.kdenlive` com `layout="full_face"`;
-   - `short_02/short_02.kdenlive` com `layout="split_screen"` usando um
-     B-roll da etapa de vídeo longo em `bottom_media_path` (`.mp4` ou
-     `.mkv`; `bottom_fit_mode="cover"`, metade inferior 100% preenchida);
+   - `short_02/short_02.kdenlive` com `layout="split_screen"` **sem**
+     `bottom_media_paths`: o `shorts_create(layout="split_screen")`
+     carrega automaticamente os B-rolls aprovados do `broll.json` do
+     `job_state` pai (sem montar caminhos manuais; `bottom_media_path`/
+     `bottom_media_paths` explícitos continuam respeitados), usando um ou
+     vários B-rolls da etapa de vídeo longo (`.mp4` ou `.mkv`;
+     `bottom_fit_mode="cover"`, metade inferior 100% preenchida);
    - `short_03/short_03.kdenlive` com `layout="screen_speaker_split"`
      (V1 em close-up fechado no rosto do apresentador via `qtblend`
      puro, sem `avfilter.crop`; V2 com a tela em zoom em clipes `.mkv`
@@ -84,7 +88,10 @@ layout e janela de cada um, e só então pergunte se quer render opt-in via
 
 ## Organização final
 
-Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+Antes de organizar, rode `vf-core organize-output <pasta-de-saida> --dry-run`
+para conferir `would_move`/`kept_root`/`protected_skipped`; **nunca** rode
+`organize-output` na pasta raiz do workspace. Depois rode
+`vf-core organize-output <pasta-de-saida>`: a raiz mantém
 apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
 `.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
 (nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (apresentador

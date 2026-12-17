@@ -3286,7 +3286,7 @@ def test_queries_never_mix_portuguese_verbs_or_stopwords() -> None:
         "fez",
     ):
         assert term in _STOPWORDS_FOLDED
-    assert _PT_EN_TERMS["ferramenta"] == "software tool"
+    assert _PT_EN_TERMS["ferramenta"] == "developer typing laptop code"
     assert _PT_EN_TERMS["integracao"] == "software workflow"
     assert _PT_EN_TERMS["agente"] == "artificial intelligence assistant"
     assert _PT_EN_TERMS["telefone"] == "phone call smartphone"
@@ -3828,3 +3828,293 @@ def test_load_broll_catalogs_finds_dados_state(
     )
     merged = _load_broll_catalogs(out, out / "job_state.json")
     assert merged["cand-1"]["creator"] == "Ada"
+
+
+def test_queries_clean_new_mappings_and_rotating_fallback() -> None:
+    from vf_core.contracts import (
+        EditedSentence,
+        EditedTranscript,
+        EditedWord,
+    )
+
+    from vf_broll.slot_selector import (
+        _FALLBACK_QUERIES,
+        _PT_EN_TERMS,
+        _queries,
+        suggest_broll_slots,
+    )
+
+    assert (
+        _PT_EN_TERMS["ferramenta"]
+        == "developer typing laptop code"
+    )
+    assert (
+        _PT_EN_TERMS["modelagem"]
+        == "computer monitor interface workspace"
+    )
+    tool_queries = _queries(["ferramenta"], "ferramenta")
+    assert "developer typing laptop code" in tool_queries
+    assert "software tool" not in tool_queries
+    model_queries = _queries(
+        ["modelagem", "3d"], "modelagem 3d"
+    )
+    assert "computer monitor interface workspace" in model_queries
+    assert "3d modeling design computer screen" not in model_queries
+
+    sentences = []
+    for index in range(18):
+        start = index * 10.0
+        text = "e o a de que em"
+        tokens = text.split()
+        step = 5.0 / len(tokens)
+        sentences.append(
+            EditedSentence(
+                id=index,
+                edited_start_sec=start,
+                edited_end_sec=start + 5.0,
+                source_start_sec=start,
+                source_end_sec=start + 5.0,
+                text=text,
+                words=[
+                    EditedWord(
+                        word=token,
+                        edited_start_sec=start + i * step,
+                        edited_end_sec=start + (i + 1) * step,
+                        source_start_sec=start + i * step,
+                        source_end_sec=start + (i + 1) * step,
+                    )
+                    for i, token in enumerate(tokens)
+                ],
+            )
+        )
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=180.0,
+        sentences=sentences,
+    )
+    slots = suggest_broll_slots(transcript, density_sec=45.0)
+    windows = sorted({int(slot.start_sec // 45.0) for slot in slots})
+    assert windows == [0, 1, 2, 3]
+    fallback_by_window: dict[int, str] = {}
+    for slot in slots:
+        query = slot.suggested_queries[0]
+        assert query != "daily life scene"
+        assert query in _FALLBACK_QUERIES
+        fallback_by_window[int(slot.start_sec // 45.0)] = query
+    ordered = [fallback_by_window[index] for index in range(4)]
+    assert all(
+        left != right
+        for left, right in zip(ordered, ordered[1:], strict=False)
+    )
+
+
+def test_suggest_slots_fill_pass_closes_window_after_occupancy() -> None:
+    from vf_core.contracts import (
+        EditedSentence,
+        EditedTranscript,
+        EditedWord,
+    )
+    from vf_core.timeline_occupancy import (
+        OccupancyInterval,
+        TimelineOccupancy,
+    )
+
+    from vf_broll.slot_selector import suggest_broll_slots
+
+    def sentence(index: int) -> EditedSentence:
+        start = index * 9.0
+        text = f"cidade carro praia montanha radio numero {index}"
+        tokens = text.split()
+        step = 8.0 / len(tokens)
+        return EditedSentence(
+            id=index,
+            edited_start_sec=start,
+            edited_end_sec=start + 8.0,
+            source_start_sec=start,
+            source_end_sec=start + 8.0,
+            text=text,
+            words=[
+                EditedWord(
+                    word=token,
+                    edited_start_sec=start + i * step,
+                    edited_end_sec=start + (i + 1) * step,
+                    source_start_sec=start + i * step,
+                    source_end_sec=start + (i + 1) * step,
+                )
+                for i, token in enumerate(tokens)
+            ],
+        )
+
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=180.0,
+        sentences=[sentence(index) for index in range(20)],
+    )
+    occupancy = TimelineOccupancy(
+        windows=[
+            OccupancyInterval(
+                track="V3", start_sec=45.0, end_sec=67.5
+            )
+        ]
+    )
+    slots = suggest_broll_slots(
+        transcript,
+        density_sec=45.0,
+        occupancy=occupancy,
+    )
+    assert len(slots) == 8
+    for window in range(4):
+        window_slots = [
+            slot
+            for slot in slots
+            if window * 45.0 <= slot.start_sec < (window + 1) * 45.0
+        ]
+        assert sorted(slot.recommended_kind for slot in window_slots) == [
+            "image",
+            "video",
+        ]
+        for slot in window_slots:
+            assert not (slot.start_sec < 67.5 and slot.end_sec > 45.0)
+        ordered = sorted(window_slots, key=lambda item: item.start_sec)
+        assert ordered[1].start_sec - ordered[0].end_sec >= 0.8 - 1e-6
+
+
+def test_suggest_slots_all_screen_window_warns_skipped() -> None:
+    from vf_core.contracts import (
+        EditedSentence,
+        EditedTranscript,
+        EditedWord,
+    )
+    from vf_core.scene_map import SceneMap, SceneSegment
+
+    from vf_broll.slot_selector import suggest_broll_slots
+
+    text = "cidade carro praia montanha"
+    tokens = text.split()
+    step = 4.0 / len(tokens)
+    sentence = EditedSentence(
+        id=0,
+        edited_start_sec=0.0,
+        edited_end_sec=4.0,
+        source_start_sec=0.0,
+        source_end_sec=4.0,
+        text=text,
+        words=[
+            EditedWord(
+                word=token,
+                edited_start_sec=20.0 + i * step,
+                edited_end_sec=20.0 + (i + 1) * step,
+                source_start_sec=20.0 + i * step,
+                source_end_sec=20.0 + (i + 1) * step,
+            )
+            for i, token in enumerate(tokens)
+        ],
+    )
+    transcript = EditedTranscript(
+        source_video="/tmp/source.mp4",
+        width=1920,
+        height=1080,
+        fps_num=30,
+        fps_den=1,
+        edited_duration_sec=45.0,
+        sentences=[sentence],
+    )
+    scene_map = SceneMap(
+        source_video="/tmp/source.mp4",
+        segments=[
+            SceneSegment(
+                start_sec=0.0,
+                end_sec=45.0,
+                is_screen_recording=True,
+            )
+        ],
+    )
+    warnings: list[str] = []
+    slots = suggest_broll_slots(
+        transcript,
+        density_sec=45.0,
+        scene_map=scene_map,
+        avoid_screen_recording=True,
+        warnings_out=warnings,
+    )
+    assert slots == []
+    assert "broll_windows_screen_skipped" in warnings
+
+
+def test_search_negative_mismatch_filter_drops_woodworking_tool(
+    tmp_path: Path,
+) -> None:
+    from vf_broll.providers import (
+        _negative_mismatch_hits,
+        _relevance_score,
+    )
+
+    image_bytes = _png_bytes(800, 600)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "ov-bad",
+                            "title": "axe woodworking tool",
+                            "license": "cc0",
+                            "url": "https://cdn.test/bad.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/bad"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        },
+                        {
+                            "id": "ov-good",
+                            "title": (
+                                "developer typing laptop code desk"
+                            ),
+                            "license": "cc0",
+                            "url": "https://cdn.test/good.png",
+                            "foreign_landing_url": (
+                                "https://openverse.test/good"
+                            ),
+                            "width": 800,
+                            "height": 600,
+                        },
+                    ]
+                },
+            )
+        if url.startswith("https://cdn.test/"):
+            return httpx.Response(200, content=image_bytes)
+        return httpx.Response(404)
+
+    query = "developer typing laptop code"
+    assert _relevance_score(query, "axe woodworking tool") == 0.0
+    assert set(_negative_mismatch_hits(query, "axe woodworking tool")) >= {
+        "axe",
+        "woodworking",
+    }
+    candidates, warnings = search_broll(
+        query,
+        tmp_path / "out",
+        kind="image",
+        orientation="landscape",
+        limit=2,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        source_mode="online_only",
+    )
+    assert [candidate.candidate_id for candidate in candidates] == [
+        "openverse-ov-good"
+    ]
+    assert "broll_negative_mismatch_filtered" in warnings

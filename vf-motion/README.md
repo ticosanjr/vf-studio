@@ -1,4 +1,4 @@
-# vf-motion v1.17.0
+# vf-motion v1.18.0
 
 Gráficos Web Animation com alfa real, perspectiva 2.5D e Texto Atrás do
 Apresentador, compilados cumulativamente no `.kdenlive` em modo
@@ -80,6 +80,22 @@ vf-motion render ./motion/projeto_motion.kdenlive ./motion/preview.mp4 --mode pr
   preservam o letreiro com alfa real e não abortam o lote.
 - Dock face-safe: `dock="auto"` nunca cobre o rosto; em gravação de tela
   usa bordas não intrusivas (`bottom`/`top_left`) sem warning falso.
+
+## Correções v1.18.0
+
+- `MotionPlacement(kind="<template>")` (ex.: `lower_third`) normaliza para
+  `kind="graphic", template="<template>"`; conflito explícito com `template`
+  continua falhando em `ValidationError`.
+- Letreiro `text_behind` (e `kinetic_title`) quebra textos com mais de 14
+  caracteres em até 2 linhas balanceadas (`<br>` no espaço mais próximo do
+  centro, `max-width: 78vw`, `line-height: 0.94`).
+- `motion_apply` executa `camera_fx` e `perspective_25d` primeiro, dispara o
+  matte dos `text_behind` em `ThreadPoolExecutor(max_workers=1)` em paralelo
+  ao lote `render_html_alpha_batch` e grava `matte_progress` separado no
+  `motion_apply_result.json` sem congelar `items_completed`/`eta_sec`.
+- `enforce_reading_time` não invade o início de um B-roll em `V2`
+  (`broll_start - start >= 2.0`): limita `new_end = round(broll_start - 0.1, 3)`
+  e registra `motion_reading_time_extended:<asset_id>:<orig>-><new>`.
 
 ## Desenvolvimento
 

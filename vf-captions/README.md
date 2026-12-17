@@ -1,4 +1,4 @@
-# vf-captions v1.18.0
+# vf-captions v1.19.0
 
 Legendas karaoke seletivas, nativas do Kdenlive 26.08.2, para projetos
 Kdenlive-first (`2b`, sem MP4 intermediário) ou vídeos avulsos (`2C`).
@@ -61,6 +61,14 @@ vf-captions render ./captions/projeto.kdenlive ./captions/preview.mp4 --mode pre
   pontuação final só entram sem candidato completo por perto, e o
   retorno traz `selection_diff` (remoções `collision_v2`/`collision_v3`)
   + `reused_cut_alignments_unit="sentences"`/`reused_cut_words_count`.
+  No modo auto (`smart_max_moments=0`), a meta é `target_coverage=0.16`
+  (faixa 12–22%): após colisões com B-roll/Motion (V2/V3), o seletor
+  repõe `free_pool` fora das `avoid_windows` relaxando o gap até 6,0 s
+  para atingir cobertura >= 0,12 sem nunca invadir as janelas evitadas
+  quando `allow_over_broll=False` (limitado a <= 0,22).
+- `text_corrections` e `glossary` do `job_state.json` são aplicados com
+  `sanitize_transcript_text` no `EditedTranscript` carregado antes dos
+  chunks/ASS, tanto em vídeos longos quanto em Shorts.
 - Tamanho/posição: `caption_size` (`pequena` 1.0x, `media` 1.3x,
   `grande` 1.6x, com quebra proporcional), `caption_position`
   (`bottom`, `lower_third`, `center`), `size_rotation` por momento e

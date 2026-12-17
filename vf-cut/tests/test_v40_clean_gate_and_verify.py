@@ -730,3 +730,40 @@ def test_health_impl_exposes_aligner() -> None:
 
     assert "aligner" in payload
     assert "probe" in payload["aligner"]
+
+
+def test_heard_repetitions_ignores_broken_decimal_versions() -> None:
+    heard = _heard("DeepSWE 1 .1", 0.0)
+
+    repetitions = verify._heard_repetitions(
+        heard,
+        _mapping(47, 6.0),
+        [],
+    )
+
+    assert not any(
+        item.get("kind") == "consecutive_word"
+        for item in repetitions
+    )
+    repeated = verify._heard_repetitions(
+        _heard("1 1", 0.0),
+        _mapping(47, 6.0),
+        [],
+    )
+    assert any(
+        item.get("kind") == "consecutive_word"
+        for item in repeated
+    )
+
+
+def test_short_boundary_echo_ignores_question_phonetic_false_positive() -> None:
+    left = _clip(117, "Começo?")
+    right = _clip(118, "Como funciona isso", start=2.0)
+
+    residuals = _gate([left, right])
+
+    assert not any(
+        residual.kind == "short_boundary_echo"
+        and residual.sentence_ids == [117, 118]
+        for residual in residuals
+    )

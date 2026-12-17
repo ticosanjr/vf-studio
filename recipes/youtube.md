@@ -25,8 +25,9 @@ pasta raiz"*.
    ASR**: se `== []`, não repita o ASR), `cut_transcript` paginado
    até `read_progress.complete == true`, plan com gates/`verify_audio=True`
    até `export_blocked == false` (cache de verify por assinatura
-   na 2ª passada; `auto_apply_safe_actions=True` opcional) (semântica unificada:
-   `update_mode="replace"` para lista completa, `update_mode="merge"`
+   na 2ª passada; rode `auto_apply_safe_actions=True` primeiro sem lista
+   manual e depois refine com `update_mode="merge"` + `add_*`) (semântica
+   unificada: `update_mode="replace"` para lista completa, `update_mode="merge"`
    apenas com `add_*` / `verify_audio=True`;
    `confirm_verify_clip_ids`/`confirm_keep_clip_ids` também são
    aceitos em merge, unidos aos `add_*`) com `align_scope="all_kept"`
@@ -57,11 +58,15 @@ pasta raiz"*.
    full-frame; mídia não-16:9 com `fit_mode="blur_bg"` dentro do item;
    atenção a avisos `broll_image_upscaled`) → `broll_apply` por
    `candidate_id` puro (só `candidate_id` + `start_sec` + `end_sec`;
-   créditos do catálogo), com os fades dentro de cada item e
-   `generate_review_html=True` (downloads em `broll_pool/`; o
+   créditos do catálogo), com `avoid_screen_recording=True`, os fades
+   dentro de cada item e `generate_review_html=True` (downloads em
+   `broll_pool/`; o
    `_dados/revisao/review_broll.html` destaca a `anchor_word` e traz seletor de alternativas;
    trocas pós-review via `broll_apply_review` em 1 passo;
-   `broll_cleanup_unused` só no fim, após a validação).
+   `broll_cleanup_unused` só no fim, após a validação). Shorts derivados
+   com `shorts_create(layout="split_screen")` omitem `bottom_media_paths`
+   e carregam automaticamente os B-rolls de `broll.json` do `job_state`
+   pai (sem montar caminhos manuais).
 3. **Motion (`vf-motion`)**: `motion_health` (confira `matte_ok`,
    sem download implícito de pesos do matte) →
    `motion_suggest_camera_fx` (só ênfases semânticas reais, desviando
@@ -86,7 +91,8 @@ pasta raiz"*.
    (lê manifestos `broll` + `motion`; SFX **básicos** — `whoosh`,
    `click`, `pop`, `hit` — só em mudanças reais na tela, zero cue em
    midpoint, `gain_db` de `-20` a `-14 dB`, `align_peak=True`) →
-   `audio_search` com `source_mode="auto"`, `allow_vocals=False`,
+   `audio_search_batch` em **1 chamada paralela** (`max_workers=4`, música +
+   SFX no mesmo lote) com `source_mode="auto"`, `allow_vocals=False`,
     `allow_attribution=True`
     (música/SFX CC-BY com crédito; aprovados exclusivos se existirem
     em `~/.vf-studio/approved/{sfx,music}`, senão online com trim de
@@ -149,7 +155,10 @@ licenças; e só então pergunte se quer render opt-in via `motion_render`.
 
 ## Organização final
 
-Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+Antes de organizar, rode `vf-core organize-output <pasta-de-saida> --dry-run`
+para conferir `would_move`/`kept_root`/`protected_skipped`; **nunca** rode
+`organize-output` na pasta raiz do workspace. Depois rode
+`vf-core organize-output <pasta-de-saida>`: a raiz mantém
 apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
 `.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
 (nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (apresentador

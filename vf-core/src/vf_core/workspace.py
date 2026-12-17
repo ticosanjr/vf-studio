@@ -1391,28 +1391,110 @@ def _merge_job_state_into(dest: Path, incoming: Path) -> None:
     incoming.unlink(missing_ok=True)
 
 
-def tidy_project_output(
-    output_dir: Path | str,
-    *,
-    final_kdenlive: Path | str | None = None,
-    final_mp4: Path | str | None = None,
-) -> dict[str, Any]:
-    """Move loose non-final files at the project root into ``_dados/``.
+_WORKSPACE_MARKERS = {
+    "opencode.json",
+    "AGENTS.md",
+    "MCP_GUIDES",
+    ".opencode",
+}
+_PROTECTED_ROOT_NAMES = {
+    "opencode.json",
+    "opencode.json.bak",
+    "AGENTS.md",
+    "LEIA-ME.txt",
+    ".env",
+    ".gitignore",
+}
+_PROTECTED_ROOT_NAMES_FOLDED = {
+    name.casefold() for name in _PROTECTED_ROOT_NAMES
+}
 
-    Only final ``.kdenlive``/``.mp4`` files (and ``short_*``
-    subfolders) stay at the root; everything else is filed under
-    the clean layout categories.
-    """
-    import shutil as _shutil
 
-    root = Path(output_dir).expanduser().resolve()
-    layout = ensure_project_layout(root)
+def _root_job_state_files(root: Path) -> list[Path]:
+    found: dict[str, Path] = {}
+    for base in (root, root / "_dados" / "state"):
+        if not base.is_dir():
+            continue
+        for candidate in sorted(base.iterdir()):
+            if not candidate.is_file():
+                continue
+            name = candidate.name
+            if name == "job_state.json" or name.endswith("_job_state.json"):
+                found[str(candidate.resolve())] = candidate
+    return [found[key] for key in sorted(found)]
+
+
+def _protected_source_video_names(root: Path) -> set[str]:
+    names: set[str] = set()
+    for job_path in _root_job_state_files(root):
+        try:
+            payload = json.loads(
+                job_path.read_text(encoding="utf-8-sig")
+            )
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        raw = payload.get("source_video")
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        name = Path(raw.replace("\\", "/")).expanduser().name
+        if name:
+            names.add(name.casefold())
+    return names
+
+
+def _is_protected_root_name(
+    name: str,
+    protected_source_names: set[str],
+) -> bool:
+    folded = name.casefold()
+    return (
+        folded in _PROTECTED_ROOT_NAMES_FOLDED
+        or folded in protected_source_names
+        or (folded.startswith("vf_") and folded.endswith("_guide.md"))
+        or folded.endswith(".kdenlive.ass")
+    )
+
+
+def _validate_tidy_target(root: Path, *, force: bool) -> None:
+    if force:
+        return
+    if root.is_dir() and any(
+        (root / marker).exists() for marker in _WORKSPACE_MARKERS
+    ):
+        raise ValueError(
+            "unsafe_organize_target_workspace: directory looks like an "
+            "OpenCode workspace root, pass the project output "
+            "subdirectory instead"
+        )
+    has_project = root.is_dir() and (
+        (root / "_dados").is_dir()
+        or any(root.glob("*.kdenlive"))
+        or bool(_root_job_state_files(root))
+    )
+    if not has_project:
+        raise ValueError(
+            "unsafe_organize_target_not_project: directory has no "
+            "vf-studio project outputs"
+        )
+
+
+def _tidy_keep_set(
+    root: Path,
+    final_kdenlive: Path | str | None,
+    final_mp4: Path | str | None,
+) -> set[Path]:
     keep: set[Path] = set()
     kdenlive_files = sorted(root.glob("*.kdenlive"))
     if final_kdenlive is not None:
         keep.add(Path(final_kdenlive).expanduser().resolve())
     elif kdenlive_files:
-        finals = [p for p in kdenlive_files if p.name.endswith("final.kdenlive")]
+        finals = [
+            path
+            for path in kdenlive_files
+            if path.name.endswith("final.kdenlive")
+        ]
         chosen = (
             finals[0]
             if finals
@@ -1424,20 +1506,102 @@ def tidy_project_output(
     else:
         for candidate in sorted(root.glob("*final.mp4")):
             keep.add(candidate.resolve())
-    # Native Kdenlive subtitle sidecars stay beside their project.
     for kept_path in list(keep):
         if kept_path.suffix.lower() == ".kdenlive":
             sidecar = kept_path.with_name(f"{kept_path.name}.ass")
             if sidecar.is_file():
                 keep.add(sidecar.resolve())
-    moved: list[str] = []
+    return keep
+
+
+def _dry_run_tidy(
+    root: Path,
+    keep: set[Path],
+    protected_source_names: set[str],
+) -> dict[str, Any]:
+    would_move: list[str] = []
+    kept_root: list[str] = []
+    protected_skipped: list[str] = []
     for candidate in sorted(root.iterdir(), key=lambda p: p.name):
         if candidate.name == "_dados" or candidate.name.startswith("short_"):
+            kept_root.append(candidate.name)
+            continue
+        if candidate.is_file() and _is_protected_root_name(
+            candidate.name, protected_source_names
+        ):
+            protected_skipped.append(candidate.name)
+            kept_root.append(candidate.name)
             continue
         if candidate.is_dir():
             if candidate.name == "manifests":
                 for child in sorted(candidate.iterdir(), key=lambda p: p.name):
-                    target = _unique_destination(layout.manifests_dir / child.name)
+                    would_move.append(child.name)
+            elif candidate.name == "assets":
+                for child in sorted(candidate.iterdir(), key=lambda p: p.name):
+                    if child.is_dir():
+                        for grandchild in sorted(
+                            child.iterdir(), key=lambda p: p.name
+                        ):
+                            would_move.append(grandchild.name)
+            elif candidate.name == "stages":
+                would_move.append("stages/")
+            else:
+                kept_root.append(candidate.name)
+            continue
+        if not candidate.is_file():
+            continue
+        if candidate.resolve() in keep:
+            kept_root.append(candidate.name)
+            continue
+        would_move.append(candidate.name)
+    return {
+        "ok": True,
+        "dry_run": True,
+        "would_move": sorted(would_move),
+        "kept_root": sorted(kept_root),
+        "protected_skipped": sorted(protected_skipped),
+    }
+
+
+def tidy_project_output(
+    output_dir: Path | str,
+    *,
+    final_kdenlive: Path | str | None = None,
+    final_mp4: Path | str | None = None,
+    dry_run: bool = False,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Move loose non-final files at the project root into ``_dados/``.
+
+    Refuses OpenCode workspace roots and non-project directories unless
+    ``force=True``. Protected metadata, guide files, native subtitle
+    sidecars and job ``source_video`` files never leave the root.
+    """
+    import shutil as _shutil
+
+    root = Path(output_dir).expanduser().resolve()
+    _validate_tidy_target(root, force=force)
+    keep = _tidy_keep_set(root, final_kdenlive, final_mp4)
+    protected_source_names = _protected_source_video_names(root)
+    if dry_run:
+        return _dry_run_tidy(root, keep, protected_source_names)
+    layout = ensure_project_layout(root)
+    moved: list[str] = []
+    protected_skipped: list[str] = []
+    for candidate in sorted(root.iterdir(), key=lambda p: p.name):
+        if candidate.name == "_dados" or candidate.name.startswith("short_"):
+            continue
+        if candidate.is_file() and _is_protected_root_name(
+            candidate.name, protected_source_names
+        ):
+            protected_skipped.append(candidate.name)
+            continue
+        if candidate.is_dir():
+            if candidate.name == "manifests":
+                for child in sorted(candidate.iterdir(), key=lambda p: p.name):
+                    target = _unique_destination(
+                        layout.manifests_dir / child.name
+                    )
                     _shutil.move(str(child), str(target))
                     moved.append(child.name)
                 candidate.rmdir()
@@ -1446,14 +1610,20 @@ def tidy_project_output(
                     if child.is_dir():
                         dest_dir = layout.dados_dir / "assets" / child.name
                         dest_dir.mkdir(parents=True, exist_ok=True)
-                        for grandchild in sorted(child.iterdir(), key=lambda p: p.name):
-                            target = _unique_destination(dest_dir / grandchild.name)
+                        for grandchild in sorted(
+                            child.iterdir(), key=lambda p: p.name
+                        ):
+                            target = _unique_destination(
+                                dest_dir / grandchild.name
+                            )
                             _shutil.move(str(grandchild), str(target))
                             moved.append(grandchild.name)
                         child.rmdir()
                 candidate.rmdir()
             elif candidate.name == "stages":
-                target = _unique_destination(layout.intermediarios_dir / "stages")
+                target = _unique_destination(
+                    layout.intermediarios_dir / "stages"
+                )
                 _shutil.move(str(candidate), str(target))
                 moved.append("stages/")
             continue
@@ -1477,7 +1647,10 @@ def tidy_project_output(
     return {
         "ok": True,
         "output_dir": str(root),
+        "dry_run": False,
         "kept": sorted(path.name for path in keep if path.is_file()),
+        "kept_root": sorted(p.name for p in root.iterdir()),
+        "protected_skipped": sorted(protected_skipped),
         "moved": moved,
         "layout": layout.as_dict(),
     }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from typing import Any
 
 from vf_core.contracts import EditedSentence, EditedTranscript
 from vf_core.transcript import fold_text
@@ -368,7 +369,14 @@ def select_smart_caption_ranges(
     soft_windows: Sequence[tuple[float, float]] = (),
     captions_per_minute: float | None = None,
     captions_window_sec: float = 60.0,
+    avoid_windows: Sequence[tuple[float, float]] = (),
 ) -> list[SmartCaptionMoment]:
+    if avoid_windows:
+        blocked_windows = tuple(blocked_windows) + tuple(
+            tuple(window)  # type: ignore[arg-type]
+            for window in avoid_windows
+        )
+    auto_mode = max_moments <= 0
     rotation = [str(name) for name in style_rotation if str(name).strip()]
     if rotation:
         known_presets = (
@@ -426,13 +434,16 @@ def select_smart_caption_ranges(
         if exclude_terms is None
         else tuple(str(term) for term in exclude_terms if str(term).strip())
     )
-    candidates = _candidate_windows(
+    all_candidates = _candidate_windows(
         transcript,
         hook_window_sec=hook_window_sec,
         min_moment_sec=min_moment_sec,
         max_moment_sec=max_moment_sec,
         exclude_terms=resolved_exclude_terms,
     )
+    coverage_cap = float(max_coverage_ratio)
+    if auto_mode and coverage_cap > 0:
+        coverage_cap = min(coverage_cap, 0.22)
 
     def _overlaps(
         candidate: SmartCaptionMoment,
@@ -446,15 +457,17 @@ def select_smart_caption_ranges(
 
     rigid_free = [
         item
-        for item in candidates
+        for item in all_candidates
         if not _overlaps(item, blocked_windows)
     ]
-    preferred = [
-        item
-        for item in rigid_free
-        if not _overlaps(item, soft_windows)
-    ]
-    candidates = preferred if preferred else rigid_free
+    if soft_windows:
+        candidates = [
+            item
+            for item in rigid_free
+            if not _overlaps(item, soft_windows)
+        ]
+    else:
+        candidates = rigid_free
     complete_pool = [
         item for item in candidates if _ends_complete_sentence(item.text)
     ]
@@ -547,7 +560,7 @@ def select_smart_caption_ranges(
                 + candidate.end_sec
                 - candidate.start_sec
             ) / duration
-            if projected > max_coverage_ratio:
+            if projected > coverage_cap:
                 continue
         selected_preset = (
             rotation[body_index % len(rotation)]
@@ -611,4 +624,99 @@ def select_smart_caption_ranges(
             selected_starts.add(
                 (candidate.start_sec, candidate.end_sec)
             )
+    if auto_mode:
+        total_duration = float(transcript.edited_duration_sec)
+        if total_duration > 0:
+            min_coverage = min(0.12, coverage_cap)
+            target_coverage = min(0.16, coverage_cap)
+            avoid_windows = [*blocked_windows, *soft_windows]
+            free_pool = [
+                item
+                for item in all_candidates
+                if not _overlaps(item, avoid_windows)
+            ]
+            selected_keys = {
+                (item.start_sec, item.end_sec) for item in selected
+            }
+
+            def _coverage() -> float:
+                return sum(
+                    item.end_sec - item.start_sec for item in selected
+                ) / total_duration
+
+            if _coverage() < min_coverage:
+                fill_pool = sorted(
+                    (
+                        item
+                        for item in free_pool
+                        if (item.start_sec, item.end_sec)
+                        not in selected_keys
+                    ),
+                    key=lambda item: (
+                        not _ends_complete_sentence(item.text),
+                        -item.score,
+                        item.start_sec,
+                    ),
+                )
+                gap_floor = min(6.0, effective_min_gap_sec)
+                gap_steps: list[float] = []
+                current_gap = effective_min_gap_sec
+                while current_gap > gap_floor + 1e-9:
+                    gap_steps.append(current_gap)
+                    current_gap = max(
+                        gap_floor, current_gap * 0.6
+                    )
+                if (
+                    not gap_steps
+                    or abs(gap_steps[-1] - gap_floor) > 1e-9
+                ):
+                    gap_steps.append(gap_floor)
+                for gap_limit in gap_steps:
+                    if _coverage() >= target_coverage:
+                        break
+                    for candidate in fill_pool:
+                        if _coverage() >= target_coverage:
+                            break
+                        key = (candidate.start_sec, candidate.end_sec)
+                        if key in selected_keys:
+                            continue
+                        if any(
+                            _distance(candidate, item)
+                            < gap_limit - 1e-9
+                            for item in selected
+                        ):
+                            continue
+                        projected = _coverage() + (
+                            candidate.end_sec - candidate.start_sec
+                        ) / total_duration
+                        if projected > coverage_cap + 1e-9:
+                            continue
+                        selected_preset = (
+                            rotation[body_index % len(rotation)]
+                            if rotation
+                            else body_preset
+                        )
+                        if rotation:
+                            body_index += 1
+                        selected.append(
+                            candidate.model_copy(
+                                update={"preset": selected_preset}
+                            )
+                        )
+                        selected_keys.add(key)
     return sorted(selected, key=lambda item: item.start_sec)
+
+
+def select_smart_moments(
+    transcript: EditedTranscript,
+    *,
+    avoid_windows: Sequence[tuple[float, float]] = (),
+    **kwargs: Any,
+) -> list[SmartCaptionMoment]:
+    """Compatibility alias accepting explicit ``avoid_windows``."""
+    blocked = tuple(kwargs.pop("blocked_windows", ()))
+    return select_smart_caption_ranges(
+        transcript,
+        blocked_windows=(*blocked, *tuple(avoid_windows)),
+        **kwargs,
+    )

@@ -184,9 +184,10 @@ def _audio_summary(
 ) -> tuple[str, dict[str, Any]]:
     empty: dict[str, Any] = {
         "measured_lufs": None,
-        "true_peak_dbtp": None,
         "effective_lufs": None,
+        "true_peak_dbtp": None,
         "target_reached": None,
+        "dialogue_mode_used": None,
     }
     for stage, _path, manifest in manifests:
         if stage != "audio":
@@ -195,11 +196,20 @@ def _audio_summary(
         merged: dict[str, Any] = dict(manifest)
         if isinstance(meta, dict):
             merged.update(meta)
+        raw_mode = merged.get("dialogue_mode_used")
+        if raw_mode is None:
+            raw_mode = merged.get("dialogue_mode")
+        dialogue_mode = (
+            str(raw_mode) if isinstance(raw_mode, str) and raw_mode else None
+        )
         return "present", {
             "measured_lufs": _float_or_none(merged.get("measured_lufs")),
-            "true_peak_dbtp": _float_or_none(merged.get("true_peak_dbtp")),
             "effective_lufs": _float_or_none(merged.get("effective_lufs")),
+            "true_peak_dbtp": _float_or_none(
+                merged.get("true_peak_dbtp")
+            ),
             "target_reached": _bool_or_none(merged.get("target_reached")),
+            "dialogue_mode_used": dialogue_mode,
         }
     return "not_applicable", empty
 
@@ -758,6 +768,36 @@ def _dark_channel_stats(
     return covered / span * 100.0, gaps
 
 
+def _same_text_behind_v3_v4(
+    v3_entry: dict[str, Any],
+    v4_entry: dict[str, Any],
+) -> bool:
+    v4_meta = v4_entry.get("meta")
+    if not isinstance(v4_meta, dict) or not bool(
+        v4_meta.get("text_behind_presenter")
+    ):
+        return False
+    v3_id = str(v3_entry.get("asset_id") or "")
+    v4_id = str(v4_entry.get("asset_id") or "")
+    if v4_id == f"{v3_id}_fg":
+        return True
+    if str(v4_meta.get("parent_asset_id") or "") == v3_id:
+        return True
+    v3_meta = v3_entry.get("meta")
+    if not isinstance(v3_meta, dict):
+        return False
+    aligned_times = (
+        abs(float(v3_entry["start_sec"]) - float(v4_entry["start_sec"]))
+        <= 0.15
+        and abs(float(v3_entry["end_sec"]) - float(v4_entry["end_sec"]))
+        <= 0.15
+    )
+    return aligned_times and (
+        str(v3_meta.get("kind") or "") == "text_behind"
+        or bool(v3_meta.get("text_behind"))
+    )
+
+
 def _editorial_checks(
     manifests: list[tuple[str, Path, dict[str, Any]]],
     bases: list[Path],
@@ -776,8 +816,8 @@ def _editorial_checks(
     motion_source_keys: set[str] = set()
     broll_assets: list[dict[str, Any]] = []
     broll_anchor_lead_warnings: list[str] = []
-    v3_assets: list[tuple[str, float, float]] = []
-    v4_assets: list[tuple[str, float, float]] = []
+    v3_assets: list[dict[str, Any]] = []
+    v4_assets: list[dict[str, Any]] = []
     max_end = 0.0
     for stage, manifest_path, payload in manifests:
         assets = payload.get("assets")
@@ -820,10 +860,17 @@ def _editorial_checks(
                     z_hint = int(asset.get("z_hint", 20))
                 except (TypeError, ValueError):
                     z_hint = 20
+                meta = asset.get("meta")
+                entry = {
+                    "asset_id": asset_id,
+                    "start_sec": start,
+                    "end_sec": end,
+                    "meta": meta if isinstance(meta, dict) else {},
+                }
                 if 15 <= z_hint <= 25:
-                    v3_assets.append((asset_id, start, end))
+                    v3_assets.append(entry)
                 elif z_hint >= 26:
-                    v4_assets.append((asset_id, start, end))
+                    v4_assets.append(entry)
             elif stage == "broll":
                 broll_assets.append(asset)
                 if raw_path:
@@ -907,15 +954,21 @@ def _editorial_checks(
         if covered >= (cover_end - win_start) - 1e-6:
             screen_skipped += 1
     overlaps: list[dict[str, Any]] = []
-    for v3_id, v3_start, v3_end in v3_assets:
-        for v4_id, v4_start, v4_end in v4_assets:
+    for v3_entry in v3_assets:
+        for v4_entry in v4_assets:
+            if _same_text_behind_v3_v4(v3_entry, v4_entry):
+                continue
+            v3_start = float(v3_entry["start_sec"])
+            v3_end = float(v3_entry["end_sec"])
+            v4_start = float(v4_entry["start_sec"])
+            v4_end = float(v4_entry["end_sec"])
             overlap_start = max(v3_start, v4_start)
             overlap_end = min(v3_end, v4_end)
             if overlap_end > overlap_start:
                 overlaps.append(
                     {
-                        "v3_asset_id": v3_id,
-                        "v4_asset_id": v4_id,
+                        "v3_asset_id": v3_entry["asset_id"],
+                        "v4_asset_id": v4_entry["asset_id"],
                         "start_sec": round(overlap_start, 6),
                         "end_sec": round(overlap_end, 6),
                     }
@@ -1288,6 +1341,7 @@ def validate_final_project(
         "internal_added_ok": internal_added_ok,
         "referenced_files_checked": checked,
         "missing_files": missing,
+        "missing_files_count": len(missing),
         "files_ok": files_ok,
         "mp4_count": len(mp4_files),
         "mp4_files": mp4_files,
@@ -1295,6 +1349,7 @@ def validate_final_project(
         "video_track_roles": video_track_roles,
         "audio_check": audio_check,
         "audio": audio,
+        "audio_loudness": dict(audio),
         "attributions": attributions,
         "incomplete_attributions": incomplete,
         "attributions_complete": not incomplete,
@@ -1313,3 +1368,53 @@ def validate_final_project(
         )
         write_json_atomic(report_path, result)
     return result
+
+
+FinalValidationReport = dict[str, Any]
+
+
+def build_validation_summary(result: dict[str, Any]) -> dict[str, Any]:
+    """Compact summary payload with unified counters and audio loudness."""
+    editorial = result.get("editorial_checks")
+    checks = editorial if isinstance(editorial, dict) else {}
+    missing_files = result.get("missing_files")
+    missing_count = result.get("missing_files_count")
+    if not isinstance(missing_count, int) or isinstance(missing_count, bool):
+        missing_count = (
+            len(missing_files) if isinstance(missing_files, list) else 0
+        )
+    audio_loudness = result.get("audio_loudness")
+    if not isinstance(audio_loudness, dict):
+        audio_loudness = result.get("audio")
+    if not isinstance(audio_loudness, dict):
+        audio_loudness = {
+            "measured_lufs": None,
+            "effective_lufs": None,
+            "true_peak_dbtp": None,
+            "target_reached": None,
+            "dialogue_mode_used": None,
+        }
+    return {
+        "ok": result.get("ok"),
+        "mp4_count": result.get("mp4_count"),
+        "missing_files_count": missing_count,
+        "attributions_complete": result.get("attributions_complete"),
+        "incomplete_attributions": result.get("incomplete_attributions"),
+        "audio_loudness": audio_loudness,
+        "editorial_checks": editorial,
+        "motion_alpha_ok": checks.get("motion_alpha_ok"),
+        "v3_v4_graphic_overlaps": checks.get("v3_v4_graphic_overlaps"),
+        "broll_duplicate_sources": checks.get("broll_duplicate_sources"),
+        "cross_stage_duplicate_sources": checks.get(
+            "cross_stage_duplicate_sources"
+        ),
+        "dark_channel_coverage_pct": checks.get(
+            "dark_channel_coverage_pct"
+        ),
+        "dark_channel_black_gaps": checks.get("dark_channel_black_gaps"),
+        "short_double_crop_detected": checks.get(
+            "short_double_crop_detected"
+        ),
+        "report_path": result.get("report_path"),
+        "credits_path": result.get("credits_path"),
+    }

@@ -287,7 +287,7 @@ def test_cli_themes_dashboard_clean_cache(tmp_path: Path) -> None:
     clean_payload = json.loads(clean.stdout)
     assert clean_payload["ok"] is False
     assert clean_payload["error_code"] == "manifests_not_found"
-    assert vf_core.__version__ == "1.19.0"
+    assert vf_core.__version__ == "1.20.0"
 
 
 def test_clean_project_cache_normcase_varied_case(
@@ -1356,6 +1356,84 @@ def test_tidy_project_output_and_record_stage_metric(
         )
     )
     assert on_disk["stages"]["cut"]["count"] == 2
+
+
+def test_tidy_project_output_guards_dry_run_and_protected_source(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from vf_core.cli import main as cli_main
+    from vf_core.workspace import tidy_project_output
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "opencode.json").write_text("{}", encoding="utf-8")
+    (workspace / "AGENTS.md").write_text("# agents", encoding="utf-8")
+    (workspace / "video_final.kdenlive").write_text(
+        "<mlt/>", encoding="utf-8"
+    )
+    with pytest.raises(
+        ValueError, match="unsafe_organize_target_workspace"
+    ):
+        tidy_project_output(workspace)
+    assert cli_main(["organize-output", str(workspace), "--dry-run"]) == 1
+    error_payload = json.loads(capsys.readouterr().out)
+    assert error_payload["ok"] is False
+    assert error_payload["error_code"] == "unsafe_organize_target_workspace"
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(
+        ValueError, match="unsafe_organize_target_not_project"
+    ):
+        tidy_project_output(empty)
+
+    out = tmp_path / "proj"
+    out.mkdir()
+    video = out / "source_video.mp4"
+    video.write_bytes(b"source")
+    (out / "proj_final.kdenlive").write_text(
+        "<mlt/>", encoding="utf-8"
+    )
+    (out / "review.html").write_text("<html/>", encoding="utf-8")
+    (out / "VF_CUT_GUIDE.md").write_text("# guide", encoding="utf-8")
+    (out / "job_state.json").write_text(
+        json.dumps({"source_video": str(video)}),
+        encoding="utf-8",
+    )
+    dry = tidy_project_output(out, dry_run=True)
+    assert dry["ok"] is True
+    assert dry["dry_run"] is True
+    assert "review.html" in dry["would_move"]
+    assert "job_state.json" in dry["would_move"]
+    assert "source_video.mp4" in dry["protected_skipped"]
+    assert "VF_CUT_GUIDE.md" in dry["protected_skipped"]
+    assert "proj_final.kdenlive" in dry["kept_root"]
+    assert not (out / "_dados").exists()
+    assert video.is_file()
+    assert (out / "review.html").is_file()
+    assert (out / "job_state.json").is_file()
+
+    assert (
+        cli_main(["organize-output", str(out), "--dry-run"]) == 0
+    )
+    cli_dry = json.loads(capsys.readouterr().out)
+    assert cli_dry["dry_run"] is True
+    assert "review.html" in cli_dry["would_move"]
+    assert not (out / "_dados").exists()
+
+    result = tidy_project_output(out)
+    assert result["ok"] is True
+    assert result["dry_run"] is False
+    assert video.is_file()
+    assert "source_video.mp4" in result["protected_skipped"]
+    assert "VF_CUT_GUIDE.md" in result["protected_skipped"]
+    assert not (
+        out / "_dados" / "intermediarios" / "source_video.mp4"
+    ).exists()
+    assert (out / "_dados" / "state" / "job_state.json").is_file()
+    assert (out / "_dados" / "revisao" / "review.html").is_file()
+    assert (out / "proj_final.kdenlive").is_file()
 
 
 def test_video_fingerprint_full_file_streaming(tmp_path: Path) -> None:

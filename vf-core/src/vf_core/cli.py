@@ -26,7 +26,7 @@ from .review import build_transcript_check_html
 from .scene_map import build_scene_map, load_scene_map
 from .themes import list_brand_themes
 from .transcript import locate_phrase, resolve_transcript
-from .validator import validate_final_project
+from .validator import build_validation_summary, validate_final_project
 from .video_cache import (
     clone_cached_base_job,
     compute_video_fingerprint,
@@ -111,6 +111,8 @@ def _error_code(exc: Exception) -> str:
         "invalid_kdenlive_file",
         "invalid_kdenlive_project",
         "project_not_found",
+        "unsafe_organize_target_workspace",
+        "unsafe_organize_target_not_project",
     ):
         if code in message:
             return code
@@ -231,44 +233,7 @@ def _validate_project(args: argparse.Namespace) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 1
     if getattr(args, "summary", False) and isinstance(payload, dict):
-        summary = {
-            "ok": payload.get("ok"),
-            "mp4_count": payload.get("mp4_count"),
-            "missing_files_count": len(
-                payload.get("missing_files") or []
-            ),
-            "attributions_complete": payload.get(
-                "attributions_complete"
-            ),
-            "incomplete_attributions": payload.get(
-                "incomplete_attributions"
-            ),
-            "audio_loudness": payload.get("audio"),
-            "editorial_checks": payload.get("editorial_checks"),
-            "motion_alpha_ok": (
-                payload.get("editorial_checks") or {}
-            ).get("motion_alpha_ok"),
-            "v3_v4_graphic_overlaps": (
-                payload.get("editorial_checks") or {}
-            ).get("v3_v4_graphic_overlaps"),
-            "broll_duplicate_sources": (
-                payload.get("editorial_checks") or {}
-            ).get("broll_duplicate_sources"),
-            "cross_stage_duplicate_sources": (
-                payload.get("editorial_checks") or {}
-            ).get("cross_stage_duplicate_sources"),
-            "dark_channel_coverage_pct": (
-                payload.get("editorial_checks") or {}
-            ).get("dark_channel_coverage_pct"),
-            "dark_channel_black_gaps": (
-                payload.get("editorial_checks") or {}
-            ).get("dark_channel_black_gaps"),
-            "short_double_crop_detected": (
-                payload.get("editorial_checks") or {}
-            ).get("short_double_crop_detected"),
-            "report_path": payload.get("report_path"),
-            "credits_path": payload.get("credits_path"),
-        }
+        summary = build_validation_summary(payload)
         print(json.dumps(summary, ensure_ascii=False))
         return 0 if payload.get("ok") is True else 1
     print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -438,7 +403,20 @@ def _cache_prune(args: argparse.Namespace) -> int:
 
 
 def _organize_output(args: argparse.Namespace) -> int:
-    payload = tidy_project_output(Path(args.output_dir))
+    try:
+        payload = tidy_project_output(
+            Path(args.output_dir),
+            dry_run=bool(getattr(args, "dry_run", False)),
+            force=bool(getattr(args, "force", False)),
+        )
+    except ValueError as exc:
+        payload = {
+            "ok": False,
+            "error_code": _error_code(exc),
+            "error": str(exc),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0 if payload.get("ok") else 1
 
@@ -769,6 +747,8 @@ def _main_inner(argv: list[str] | None = None) -> int:
 
     organize_parser = subparsers.add_parser("organize-output")
     organize_parser.add_argument("output_dir")
+    organize_parser.add_argument("--dry-run", action="store_true")
+    organize_parser.add_argument("--force", action="store_true")
 
     locate_parser = subparsers.add_parser("locate-phrase")
     locate_parser.add_argument("source")

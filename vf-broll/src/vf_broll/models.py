@@ -152,3 +152,4 @@ class BrollApplyResult(BaseModel):
     approved_count: int = Field(default=0, ge=0)
     warnings: list[str] = Field(default_factory=list)
     duplicate_sources: list[str] = Field(default_factory=list)
+    applied_video_paths: list[str] = Field(default_factory=list)

@@ -22,8 +22,10 @@ B-rolls do vídeo na pasta raiz"*.
    cortáveis em `cover`) coerentes com o tema e confira o
    `_dados/revisao/broll_candidates.html`; queries visuais de 2–4 palavras.
 3. **Short (`vf-shorts`)**:
-   `shorts_create(layout="split_screen",
-   bottom_media_paths=[...])` — a metade inferior roda as mídias
+   `shorts_create(layout="split_screen")` **sem** `bottom_media_paths`
+   carrega automaticamente os B-rolls aprovados do `broll.json` do
+   `job_state` pai (sem montar caminhos manuais; `bottom_media_paths`
+   explícito continua respeitado) — a metade inferior roda as mídias
    em sequência a cada 4–6 s cobrindo o Short inteiro.
    Em `screen_speaker_split`, a V1 faz close-up no rosto do apresentador
    via `qtblend` puro e a V2 usa tela em zoom 1080×960 pré-cortada longe
@@ -49,7 +51,10 @@ Mostre o `short_XX.kdenlive`, a contact sheet e o
 
 ## Organização final
 
-Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+Antes de organizar, rode `vf-core organize-output <pasta-de-saida> --dry-run`
+para conferir `would_move`/`kept_root`/`protected_skipped`; **nunca** rode
+`organize-output` na pasta raiz do workspace. Depois rode
+`vf-core organize-output <pasta-de-saida>`: a raiz mantém
 apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
 `.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
 (nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (confirme apresentador centralizado sem duplo-crop).

@@ -2138,3 +2138,64 @@ def test_dock_right_keeps_face_rect_transparent(
         assert int(alpha.max()) > 0, name
         face_rect = alpha[180:680, 720:1140]
         assert int(face_rect.max()) == 0, name
+
+
+def test_motion_placement_template_kind_coercion() -> None:
+    coerced = MotionPlacement(
+        asset_id="g01",
+        kind="lower_third",  # type: ignore[arg-type]
+        start_sec=0.5,
+        end_sec=2.0,
+        params={"name": "Ana"},
+    )
+    assert coerced.kind == "graphic"
+    assert coerced.template == "lower_third"
+    with pytest.raises(ValidationError):
+        MotionPlacement(
+            asset_id="g02",
+            kind="lower_third",  # type: ignore[arg-type]
+            template="bar_chart",
+            start_sec=0.5,
+            end_sec=2.0,
+            params={"name": "Ana"},
+        )
+    with pytest.raises(ValidationError):
+        MotionPlacement(
+            asset_id="g03",
+            kind="invalido",  # type: ignore[arg-type]
+            start_sec=0.5,
+            end_sec=2.0,
+        )
+
+
+def test_text_behind_sign_breaks_long_text_balanced() -> None:
+    from vf_motion.templates import _text_behind_sign
+
+    long_text = "Uma frase bem longa para o letreiro"
+    html = _text_behind_sign(long_text)
+    assert html.count("<br>") == 1
+    assert "max-width: 78vw" in html
+    assert "line-height: 0.94" in html
+    left, right = html.split(
+        '<div class="kinetic-title"', 1
+    )[1].split("</div>", 1)[0].split("<br>")
+    left_text = left.rsplit(">", 1)[-1]
+    right_text = right
+    assert abs(len(left_text) - len(right_text)) <= 6
+    short_html = _text_behind_sign("Oi")
+    assert "<br>" not in short_html
+    rendered = render_template(
+        "kinetic_title",
+        {"title": long_text},
+        width=1920,
+        height=1080,
+        duration_sec=2.0,
+    )
+    assert "<br>" in rendered
+    assert "max-width: 78vw" in rendered
+    assert "line-height: 0.94" in rendered
+    params_html = _text_behind_sign(
+        {"text": long_text, "subtitle": "sub"}
+    )
+    assert "<br>" in params_html
+    assert "sub" in params_html

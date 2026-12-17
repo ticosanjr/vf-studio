@@ -594,7 +594,7 @@ def test_cli_validate_project_exit_codes(tmp_path: Path) -> None:
 
 
 def test_public_phase5_api() -> None:
-    assert vf_core.__version__ == "1.19.0"
+    assert vf_core.__version__ == "1.20.0"
     assert callable(vf_core.configure_clean_cli)
     assert callable(vf_core.map_edited_window_to_source)
     assert callable(vf_core.canonical_final_kdenlive_path)
@@ -1235,6 +1235,18 @@ def test_qa_sheet_parallel_order_and_timeout(tmp_path: Path) -> None:
     assert result["frames"] == sorted(result["frames"])
     assert result["frame_count"] == 4
 
+    capped = generate_qa_contact_sheet(
+        project,
+        tmp_path / "parallel capped out",
+        timestamps_sec=[0.2, 0.8, 1.4, 1.9],
+        timeout_sec=0.0,
+        max_workers=2,
+    )
+    assert capped["ok"] is True, capped
+    assert capped["frames"] == sorted(capped["frames"])
+    assert capped["frame_count"] == 4
+    assert capped["max_workers"] == 2
+
     timed_out = generate_qa_contact_sheet(
         project,
         tmp_path / "timeout out",
@@ -1520,6 +1532,145 @@ def test_validate_editorial_checks_detects_problems(
         kdenlive, job_path, strict_editorial=True
     )
     assert strict["ok"] is False
+
+
+def test_validate_overlap_ignores_text_behind_presenter_pair(
+    tmp_path: Path,
+) -> None:
+    kdenlive, job_path, _out_dir = _project(tmp_path)
+    manifests_dir = job_path.parent / "manifests"
+    sign = tmp_path / "tb01_sign.png"
+    sign.write_bytes(b"sign")
+    presenter = tmp_path / "tb01_presenter.mp4"
+    presenter.write_bytes(b"presenter")
+    graphic = tmp_path / "g01.png"
+    graphic.write_bytes(b"graphic")
+    other_presenter = tmp_path / "g02.mp4"
+    other_presenter.write_bytes(b"other")
+    motion = StageManifest(
+        stage="motion",
+        base_video=str(tmp_path / "source.mp4"),
+        assets=[
+            AssetEntry(
+                asset_id="tb01",
+                stage="motion",
+                kind="video",
+                path=str(sign),
+                start_sec=0.2,
+                end_sec=1.2,
+                duration_sec=1.0,
+                z_hint=20,
+                meta={"kind": "text_behind", "text_behind": True},
+            ),
+            AssetEntry(
+                asset_id="tb01_fg",
+                stage="motion",
+                kind="video",
+                path=str(presenter),
+                start_sec=0.2,
+                end_sec=1.2,
+                duration_sec=1.0,
+                z_hint=30,
+                meta={"text_behind_presenter": True},
+            ),
+            AssetEntry(
+                asset_id="g01",
+                stage="motion",
+                kind="image",
+                path=str(graphic),
+                start_sec=2.0,
+                end_sec=3.0,
+                duration_sec=1.0,
+                z_hint=20,
+            ),
+            AssetEntry(
+                asset_id="g02",
+                stage="motion",
+                kind="video",
+                path=str(other_presenter),
+                start_sec=2.0,
+                end_sec=3.0,
+                duration_sec=1.0,
+                z_hint=30,
+            ),
+        ],
+        created_at_utc="2026-12-16T00:00:00Z",
+    )
+    motion_path = manifests_dir / "motion.json"
+    write_json_atomic(motion_path, motion)
+    job_payload = json.loads(job_path.read_text(encoding="utf-8"))
+    job_payload["manifests"]["motion"] = str(motion_path)
+    job_path.write_text(json.dumps(job_payload), encoding="utf-8")
+
+    result = validate_final_project(
+        kdenlive, job_path, write_reports=False
+    )
+    overlaps = result["editorial_checks"]["v3_v4_graphic_overlaps"]
+    assert overlaps
+    pairs = {
+        (item["v3_asset_id"], item["v4_asset_id"])
+        for item in overlaps
+    }
+    assert ("tb01", "tb01_fg") not in pairs
+    assert ("g01", "g02") in pairs
+    assert pairs == {("g01", "g02")}
+
+
+def test_validate_summary_missing_count_and_audio_loudness(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from vf_core.cli import main as cli_main
+    from vf_core.validator import build_validation_summary
+
+    kdenlive, job_path, out_dir = _project(tmp_path)
+    audio_path = job_path.parent / "manifests" / "audio.json"
+    audio_payload = json.loads(audio_path.read_text(encoding="utf-8"))
+    audio_payload.setdefault("meta", {})["dialogue_mode_used"] = (
+        "track_gain"
+    )
+    audio_path.write_text(json.dumps(audio_payload), encoding="utf-8")
+
+    result = validate_final_project(kdenlive, job_path)
+    assert result["missing_files_count"] == 0
+    assert result["missing_files_count"] == len(result["missing_files"])
+    assert result["audio_loudness"] == result["audio"]
+    assert result["audio_loudness"]["dialogue_mode_used"] == "track_gain"
+    assert set(result["audio_loudness"]) == {
+        "measured_lufs",
+        "effective_lufs",
+        "true_peak_dbtp",
+        "target_reached",
+        "dialogue_mode_used",
+    }
+    report = json.loads(
+        (out_dir / "final_validation_report.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert report["missing_files_count"] == 0
+    assert report["audio_loudness"] == result["audio_loudness"]
+    summary = build_validation_summary(result)
+    assert summary["missing_files_count"] == 0
+    assert summary["audio_loudness"] == report["audio_loudness"]
+
+    assert (
+        cli_main(
+            [
+                "validate-project",
+                str(kdenlive),
+                "--job-state",
+                str(job_path),
+                "--output-dir",
+                str(out_dir),
+                "--summary",
+            ]
+        )
+        == 0
+    )
+    cli_summary = json.loads(capsys.readouterr().out)
+    assert cli_summary["missing_files_count"] == 0
+    assert cli_summary["audio_loudness"] == result["audio_loudness"]
 
 
 def test_validate_v360_editorial_screen_windows_and_anchor_lead(

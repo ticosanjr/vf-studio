@@ -1,4 +1,4 @@
-# vf-shorts v1.17.0
+# vf-shorts v1.18.0
 
 Projetos `.kdenlive` verticais 9:16 (Shorts) a partir do envelope do vídeo
 longo, em modo Kdenlive-first (`2b`, sem MP4 intermediário).
@@ -32,6 +32,10 @@ vf-shorts render ./shorts/short_01/short_01.kdenlive ./short_01.mp4 --mode previ
 ```
 
 `create` **não** gera MP4. `render` é sempre opt-in e usa `melt`.
+Em `split_screen`/`faceless_broll`, se `bottom_media_path`/`bottom_media_paths`
+forem omitidos, os B-rolls aprovados são descobertos automaticamente no
+`broll.json` do job pai (`meta.applied_video_paths` e assets aprovados,
+lidos via `StageManifest` sem importar `vf_broll`).
 
 ## MCP (4 tools)
 
@@ -67,7 +71,9 @@ vf-shorts render ./shorts/short_01/short_01.kdenlive ./short_01.mp4 --mode previ
   `bottom_media_path` explícito. Só segmentos genuinamente de câmera
   cheia (`not is_screen_recording and has_face and not in_corner`) viram
   `full_face`; os demais usam o `fallback_pip` mediano para manter o
-  apresentador em V1 e a tela em V2.
+  apresentador em V1 e a tela em V2. O retorno traz
+  `adapted_non_screen_segments_count` (segmentos de câmera cheia
+  adaptados) e `pip_segments_count` (segmentos espelhados em PiP/V2).
 - Rosto nunca cortado na borda: nos layouts com `avfilter.crop`
   (`full_face`/`split_screen`), `compute_safe_face_crop` garante 100%
   da caixa facial (`bw`/`bh` do tracker) dentro do crop; no

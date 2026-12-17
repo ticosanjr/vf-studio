@@ -295,9 +295,254 @@ def _fold_tokens(text: str) -> list[str]:
     ]
 
 
+_NEGATIVE_MISMATCH_TERMS: dict[str, tuple[str, ...]] = {
+    "developer": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "programmer": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "programming": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "coding": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "code": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "typing": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "laptop": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "software": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "computer": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "monitor": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "keyboard": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "interface": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "workspace": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "website": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "browser": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+    "data": (
+        "axe",
+        "woodworking",
+        "carpenter",
+        "carpentry",
+        "saw",
+        "lumber",
+        "timber",
+        "furniture",
+        "welding",
+        "farming",
+        "tractor",
+        "cooking",
+    ),
+}
+
+
+def _negative_mismatch_hits(query: str, title: str) -> list[str]:
+    """Title terms that contradict the query domain (negative filter)."""
+    query_tokens = set(_fold_tokens(query))
+    if not query_tokens:
+        return []
+    negative: set[str] = set()
+    for domain, terms in _NEGATIVE_MISMATCH_TERMS.items():
+        if domain in query_tokens:
+            negative.update(_fold_tokens(" ".join(terms)))
+    if not negative:
+        return []
+    title_tokens = set(_fold_tokens(title))
+    return sorted(negative & title_tokens)
+
+
 def _relevance_score(query: str, title: str) -> float:
     query_tokens = set(_fold_tokens(query))
     if not query_tokens:
+        return 0.0
+    if _negative_mismatch_hits(query, title):
         return 0.0
     title_tokens = set(_fold_tokens(title))
     matched = len(query_tokens & title_tokens)
@@ -1852,6 +2097,10 @@ def search_broll(
         ):
             if len(results) >= limit:
                 break
+            if _negative_mismatch_hits(query, _cand.title):
+                if "broll_negative_mismatch_filtered" not in warnings:
+                    warnings.append("broll_negative_mismatch_filtered")
+                continue
             if _cand.candidate_id in excluded_ids:
                 continue
             if not _claim_used(
@@ -2034,6 +2283,23 @@ def search_broll(
                             f"{provider}_rate_limited_circuit_open"
                         )
                 continue
+            mismatched = [
+                candidate
+                for candidate in candidates
+                if _negative_mismatch_hits(
+                    effective_query, candidate.title
+                )
+            ]
+            if mismatched:
+                candidates = [
+                    candidate
+                    for candidate in candidates
+                    if not _negative_mismatch_hits(
+                        effective_query, candidate.title
+                    )
+                ]
+                if "broll_negative_mismatch_filtered" not in warnings:
+                    warnings.append("broll_negative_mismatch_filtered")
             if current_kind == "video":
                 kept_videos: list[BrollCandidate] = []
                 for candidate in candidates:

@@ -1,4 +1,4 @@
-# vf-broll v1.19.0
+# vf-broll v1.20.0
 
 Busca de B-roll free, revisão e compilação Kdenlive-first (`2b`, sem MP4
 intermediário), com Ken Burns via `qtblend`.
@@ -96,6 +96,24 @@ slots evitam gravação de tela (`scene_map`) e o lote gera
   `anchor_word`); sincronia B-roll↔palavra com lead padrão de `0,5 s`
   (`0,0 <= anchor_word_sec - start_sec <= 1,0`); `slide_in_*` sem fade
   duplo (só a rampa `qtblend`).
+
+## Correções v1.20.0
+
+- `broll_suggest_slots`: 2ª passagem garante 1 vídeo + 1 imagem por janela
+  elegível de `density_sec` (gap mínimo 0,8 s), mesmo quando a 1ª metade
+  está ocupada (V3/`v1_camera_fx`/gravação de tela). Janela inteira em
+  gravação de tela continua pulada (`broll_windows_screen_skipped`).
+- Queries: `"developer typing laptop code"` substitui `"software tool"`,
+  `"computer monitor interface workspace"` substitui a query de modelagem
+  3D e o fallback fixo virou pool rotativo por janela.
+- `broll_search`: filtro negativo por domínio (`_NEGATIVE_MISMATCH_TERMS`)
+  descarta mismatch como `axe woodworking tool` para query de código
+  (`broll_negative_mismatch_filtered`).
+- `broll_apply`: auto-âncora em placement manual (`anchor_lead_sec <= 1,0`
+  com fala; `0,0` sem fala), reposicionamento fora de `screen_recording`,
+  deduplicação com aviso `broll_duplicate_source_detected` (falha com
+  `reject_duplicates=True`) e `manifest.meta["applied_video_paths"]` com
+  caminhos absolutos dos vídeos preparados.
 
 ## Desenvolvimento
 

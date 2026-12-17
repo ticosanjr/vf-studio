@@ -614,7 +614,7 @@ def test_cli_health_templates_subprocess() -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.17.0"
+    assert health_payload["version"] == "1.18.0"
     assert "browser_path" in health_payload
 
     templates = subprocess.run(
@@ -700,7 +700,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.17.0" in wrapper
+        assert "v1.18.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -1961,9 +1961,15 @@ def test_apply_enforces_reading_time(tmp_path: Path) -> None:
     )
     manifest = read_json_model(Path(result.manifest_path), StageManifest)
     asset = manifest.assets[0]
-    assert asset.duration_sec >= 4.5
-    assert asset.end_sec == pytest.approx(5.0)
+    # The fixture has a V2 B-roll starting at 3.0 s; the reading-time
+    # extension stops at 2.9 s instead of invading it.
+    assert asset.duration_sec == pytest.approx(2.4)
+    assert asset.end_sec == pytest.approx(2.9)
     assert asset.meta.get("allow_broll_overlap") is False
+    assert (
+        "motion_reading_time_extended:kpi_read:1.50->2.90"
+        in result.warnings
+    )
 
 
 def test_normalize_clamps_reading_extension_before_next_v3_item() -> None:
@@ -3175,3 +3181,150 @@ def test_load_broll_catalogs_finds_state_after_tidy(
     by_path, loaded = _load_broll_catalogs([out])
     assert loaded is True
     assert str(media.resolve()) in by_path
+
+
+def test_apply_runs_matte_parallel_with_html_batch_and_progress(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from vf_core.ffmpeg import probe_media
+
+    import vf_motion.pipeline as pipeline_module
+
+    if find_windows_browser() is None:
+        pytest.skip("no local Edge/Chrome browser found")
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    fixture = _make_webm_fixture(
+        tmp_path / "parallel_fixture.webm", alpha=True
+    )
+    output = tmp_path / "parallel out"
+    matte_started = threading.Event()
+    batch_started = threading.Event()
+    overlap = {"value": False}
+    seen_snapshots: list[dict] = []
+
+    def fake_matte(source_video, source_segments, output_webm, **kwargs):
+        matte_started.set()
+        if batch_started.is_set():
+            overlap["value"] = True
+        callback = kwargs.get("progress_callback")
+        if callback is not None:
+            callback(1, 2, "matte frame 2")
+        snapshot_path = pipeline_module._motion_result_path(output)
+        seen_snapshots.append(
+            json.loads(snapshot_path.read_text(encoding="utf-8"))
+        )
+        output_webm.write_bytes(fixture.read_bytes())
+        return probe_media(output_webm)
+
+    def fake_batch(jobs, **kwargs):
+        batch_started.set()
+        if matte_started.wait(timeout=5.0):
+            overlap["value"] = True
+        probes = {}
+        for index, job in enumerate(jobs):
+            job.output_webm.write_bytes(fixture.read_bytes())
+            probes[str(index)] = probe_media(job.output_webm)
+        return probes, {}
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "render_foreground_alpha_webm_from_segments",
+        fake_matte,
+    )
+    monkeypatch.setattr(
+        pipeline_module,
+        "render_html_alpha_webm_batch",
+        fake_batch,
+    )
+    result = apply_motion_project(
+        output_dir=output,
+        job_state_path=job_path,
+        items=[
+            {
+                "asset_id": "tb_parallel",
+                "kind": "text_behind",
+                "start_sec": 4.0,
+                "end_sec": 6.0,
+                "text": "SINAL PARALELO",
+            }
+        ],
+        matte_segment_fn=_fake_segment,
+    )
+    assert result.status == "completed"
+    assert overlap["value"] is True
+    assert seen_snapshots
+    during = seen_snapshots[0]
+    assert during["matte_progress"]["current_item"] == "tb_parallel"
+    assert during["matte_progress"]["current"] == 1
+    assert during["matte_progress"]["total"] == 2
+    assert during["matte_progress"]["message"] == "matte frame 2"
+    persisted = json.loads(
+        Path(result.result_json_path).read_text(encoding="utf-8")
+    )
+    assert persisted["matte_progress"]["items_total"] == 1
+    assert persisted["matte_progress"]["items_completed"] == 1
+    assert persisted["matte_progress"]["active"] is False
+    assert result.matte_progress["items_completed"] == 1
+
+
+def test_normalize_reading_time_warns_and_clamps_before_v2_without_broll(
+    tmp_path: Path,
+) -> None:
+    from vf_core.timeline_occupancy import (
+        OccupancyInterval,
+        TimelineOccupancy,
+    )
+
+    from vf_motion.models import MotionPlacement
+    from vf_motion.pipeline import _normalize_placements
+
+    video = _make_video(tmp_path / "base.mp4")
+    job_path = _job(tmp_path, video)
+    job = read_json_model(job_path, JobState)
+    transcript = read_json_model(
+        Path(job.edited_transcript_path), EditedTranscript
+    )
+    items = [
+        MotionPlacement(
+            asset_id="kpi_room",
+            kind="graphic",
+            start_sec=0.5,
+            end_sec=1.5,
+            template="kpi_counter",
+            params={"value_to": 42, "label": "receita"},
+        )
+    ]
+    empty = TimelineOccupancy(windows=[])
+    normalized, warnings = _normalize_placements(
+        items,
+        transcript,
+        8.0,
+        occupancy=empty,
+    )
+    assert normalized[0].end_sec == pytest.approx(5.0)
+    assert (
+        "motion_reading_time_extended:kpi_room:1.50->5.00"
+        in warnings
+    )
+    occupied = TimelineOccupancy(
+        windows=[
+            OccupancyInterval(
+                track="V2", start_sec=3.0, end_sec=4.0
+            )
+        ]
+    )
+    clamped, clamped_warnings = _normalize_placements(
+        items,
+        transcript,
+        8.0,
+        occupancy=occupied,
+    )
+    assert clamped[0].end_sec == pytest.approx(2.9)
+    assert (
+        "motion_reading_time_extended:kpi_room:1.50->2.90"
+        in clamped_warnings
+    )

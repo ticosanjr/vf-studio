@@ -92,7 +92,8 @@ html, body {
 .news-headline { font-size: 56px; font-weight: 800; line-height: 1.15; margin-top: 16px; }
 .kinetic { position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; text-align: center; }
-.kinetic-title { font-size: 96px; font-weight: 900; line-height: 1.05;
+.kinetic-title { font-size: 96px; font-weight: 900; line-height: 0.94;
+  max-width: 78vw; word-wrap: break-word; overflow-wrap: anywhere;
   text-shadow: 0 6px 30px rgba(0,0,0,0.55); }
 .kinetic.top { justify-content: flex-start; padding-top: 110px; }
 .kinetic.bottom { justify-content: flex-end; padding-bottom: 110px; }
@@ -449,6 +450,64 @@ def _news_card(params: dict[str, Any], theme: BrandTheme | None = None) -> tuple
     return body, script
 
 
+def _balanced_sign_text(value: Any) -> str:
+    """Escape a text-behind sign title, balancing long copy into 2 lines."""
+    text = str(value or "").strip()
+    if len(text) <= 14:
+        return _esc(text)
+    spaces = [index for index, char in enumerate(text) if char == " "]
+    if not spaces:
+        return _esc(text)
+    center = len(text) / 2.0
+    split_at = min(spaces, key=lambda index: (abs(index - center), index))
+    left = text[:split_at].strip()
+    right = text[split_at + 1 :].strip()
+    if not left or not right:
+        return _esc(text)
+    return f"{_esc(left)}<br>{_esc(right)}"
+
+
+def _text_behind_sign(
+    text: Any = "",
+    subtitle: str = "",
+    accent_color: str = "#FFD60A",
+    *,
+    position: str = "",
+    params: dict[str, Any] | None = None,
+    theme: BrandTheme | None = None,
+) -> str:
+    """Render the text-behind sign HTML with short balanced lines."""
+    values = dict(params or {})
+    raw_text = text
+    if isinstance(text, dict):
+        values = {**dict(text), **values}
+        raw_text = values.get("text") or values.get("title") or ""
+    elif not str(raw_text or "").strip():
+        raw_text = values.get("text") or values.get("title") or ""
+    sub = str(values.get("subtitle", subtitle) or "")
+    accent = _safe_color(
+        values.get("accent_color")
+        or accent_color
+        or _accent_for(values, theme)
+    )
+    pos = str(values.get("position", position) or "")
+    if pos not in {"top", "bottom"}:
+        pos = ""
+    wrapped = _balanced_sign_text(raw_text)
+    return (
+        '<div class="kinetic'
+        + (f" {pos}" if pos else "")
+        + '" id="kinetic">'
+        '<div class="kinetic-title" style="color:'
+        + accent
+        + '; max-width: 78vw; line-height: 0.94;">'
+        + wrapped
+        + '</div><div class="kinetic-sub">'
+        + _esc(sub)
+        + "</div></div>"
+    )
+
+
 def _kinetic_title(params: dict[str, Any], theme: BrandTheme | None = None) -> tuple[str, str]:
     accent = _accent_for(params, theme)
     position = str(params.get("position") or "")
@@ -458,8 +517,10 @@ def _kinetic_title(params: dict[str, Any], theme: BrandTheme | None = None) -> t
         '<div class="kinetic'
         + (f" {position}" if position else "")
         + '" id="kinetic">'
-        '<div class="kinetic-title" style="color:' + accent + '">'
-        + _esc(params.get("title", ""))
+        '<div class="kinetic-title" style="color:'
+        + accent
+        + '; max-width: 78vw; line-height: 0.94;">'
+        + _balanced_sign_text(params.get("title", ""))
         + '</div><div class="kinetic-sub">'
         + _esc(params.get("subtitle", ""))
         + "</div></div>"

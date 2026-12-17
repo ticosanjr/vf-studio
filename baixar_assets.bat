@@ -7,7 +7,7 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
 echo ============================================
-echo  vf-studio v3.6.0 - baixar assets opcionais
+echo  vf-studio v3.7.0 - baixar assets opcionais
 echo ============================================
 
 where uv >nul 2>nul

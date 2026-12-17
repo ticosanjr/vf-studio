@@ -2496,6 +2496,8 @@ def test_screen_speaker_split_only_mirrors_screen_segments(
         == "screen_speaker_split_adapted_non_screen_segments"
         for warning in result.warnings
     )
+    assert result.adapted_non_screen_segments_count == 1
+    assert result.pip_segments_count == 1
     payload = json.loads(
         Path(result.base_timeline_path).read_text(
             encoding="utf-8-sig"
@@ -2704,3 +2706,187 @@ def test_split_screen_rotated_bottom_media_autorotated(
     assert probe_media(uprights[0]).rotation == 0
     report = validate_kdenlive_file(Path(result.kdenlive_path))
     assert report["ok"] is True
+
+
+def test_discover_job_broll_media_priority_and_existing_paths(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import AssetEntry, StageManifest
+
+    from vf_shorts.pipeline import _discover_job_broll_media
+
+    work = tmp_path / "job"
+    work.mkdir()
+    meta_video = tmp_path / "meta_video.mkv"
+    meta_video.write_bytes(b"meta-video")
+    asset_video = tmp_path / "asset_video.mkv"
+    asset_video.write_bytes(b"asset-video")
+    asset_image = tmp_path / "asset_image.png"
+    asset_image.write_bytes(b"asset-image")
+    unapproved = tmp_path / "unapproved.mkv"
+    unapproved.write_bytes(b"unapproved")
+    background = tmp_path / "cover_bg.png"
+    background.write_bytes(b"bg")
+    missing = tmp_path / "missing.mkv"
+    manifest = StageManifest(
+        stage="broll",
+        base_video="/tmp/base.mp4",
+        assets=[
+            AssetEntry(
+                asset_id="img_approved",
+                stage="broll",
+                kind="image",
+                path=str(asset_image.resolve()),
+                start_sec=0.0,
+                end_sec=1.0,
+                duration_sec=1.0,
+                approved=True,
+            ),
+            AssetEntry(
+                asset_id="vid_approved",
+                stage="broll",
+                kind="video",
+                path=str(asset_video.resolve()),
+                start_sec=1.0,
+                end_sec=2.0,
+                duration_sec=1.0,
+                approved=True,
+            ),
+            AssetEntry(
+                asset_id="vid_unapproved",
+                stage="broll",
+                kind="video",
+                path=str(unapproved.resolve()),
+                start_sec=2.0,
+                end_sec=3.0,
+                duration_sec=1.0,
+                approved=False,
+            ),
+            AssetEntry(
+                asset_id="cover_bg",
+                stage="broll",
+                kind="image",
+                path=str(background.resolve()),
+                start_sec=0.0,
+                end_sec=1.0,
+                duration_sec=1.0,
+                approved=True,
+            ),
+        ],
+        created_at_utc="2026-12-17T00:00:00Z",
+        meta={
+            "applied_video_paths": [
+                str(meta_video.resolve()),
+                str(missing),
+            ]
+        },
+    )
+    manifest_path = work / "manifests" / "broll.json"
+    write_json_atomic(manifest_path, manifest)
+    job = JobState(
+        job_id="job",
+        project_dir=str(work.resolve()),
+        source_video="/tmp/base.mp4",
+        manifests={"broll": str(manifest_path.resolve())},
+    )
+    job_path = work / "job_state.json"
+    write_json_atomic(job_path, job)
+
+    discovered = _discover_job_broll_media(job_path, job)
+    assert discovered == [
+        str(meta_video.resolve()),
+        str(asset_video.resolve()),
+        str(asset_image.resolve()),
+    ]
+    limited = _discover_job_broll_media(job_path, job, max_items=2)
+    assert limited == [
+        str(meta_video.resolve()),
+        str(asset_video.resolve()),
+    ]
+    manifest_no_meta = manifest.model_copy(update={"meta": {}})
+    write_json_atomic(manifest_path, manifest_no_meta)
+    fallback = _discover_job_broll_media(job_path, job)
+    assert fallback == [
+        str(asset_video.resolve()),
+        str(asset_image.resolve()),
+    ]
+
+
+def test_split_screen_auto_loads_broll_manifest_media(
+    tmp_path: Path,
+) -> None:
+    from vf_core.contracts import (
+        AssetEntry,
+        JobState,
+        StageManifest,
+        read_json_model,
+        write_json_atomic,
+    )
+
+    video = _make_video(
+        tmp_path / "base.mp4", color="blue", seconds=8.0
+    )
+    job_path = _job_multi_cut(tmp_path, video, cuts=2)
+    broll_clip = _make_video(
+        tmp_path / "broll_clip.mkv", color="green", seconds=8.0
+    )
+    manifest = StageManifest(
+        stage="broll",
+        base_video=str(video.resolve()),
+        assets=[
+            AssetEntry(
+                asset_id="broll_clip",
+                stage="broll",
+                kind="video",
+                path=str(broll_clip.resolve()),
+                start_sec=0.0,
+                end_sec=8.0,
+                duration_sec=8.0,
+                approved=True,
+            )
+        ],
+        created_at_utc="2026-12-17T00:00:00Z",
+        meta={
+            "applied_video_paths": [str(broll_clip.resolve())]
+        },
+    )
+    manifest_path = job_path.parent / "manifests" / "broll.json"
+    write_json_atomic(manifest_path, manifest)
+    job = read_json_model(job_path, JobState).model_copy(
+        update={
+            "manifests": {"broll": str(manifest_path.resolve())},
+            "completed_stages": ["cut", "broll"],
+        }
+    )
+    write_json_atomic(job_path, job)
+    result = create_short_project(
+        output_dir=tmp_path / "shorts auto",
+        start_sec=0.0,
+        end_sec=8.0,
+        job_state_path=job_path,
+        layout="split_screen",
+        track_face=False,
+        short_name="short_auto",
+    )
+    assert result.layout == "split_screen"
+    assert result.adapted_non_screen_segments_count == 0
+    assert result.pip_segments_count == 0
+    payload = json.loads(
+        Path(result.base_timeline_path).read_text(
+            encoding="utf-8-sig"
+        )
+    )
+    tracks = {
+        track["name"]: track
+        for track in payload["tracks"]
+        if track["kind"] == "video"
+    }
+    assert tracks["V2"]["clips"]
+    assets_by_id = {
+        asset["asset_id"]: asset for asset in payload["assets"]
+    }
+    v2_assets = [
+        assets_by_id[clip["asset_id"]]
+        for clip in tracks["V2"]["clips"]
+    ]
+    assert any(Path(asset["path"]).suffix == ".mkv" for asset in v2_assets)

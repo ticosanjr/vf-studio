@@ -1,4 +1,4 @@
-# vf-shorts v1.17.0 — Shorts 9:16 Kdenlive-first
+# vf-shorts v1.18.0 — Shorts 9:16 Kdenlive-first
 
 Você opera o `vf-shorts` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -29,20 +29,20 @@ Short (`start_sec`/`end_sec`) ou gancho sugerido, layout (`full_face`,
    - `layout="split_screen"` (loop de bottom em vídeo >3x avisa; `max_loop_repeats` trava): apresentador na metade superior e
      `bottom_media_path` preparado uma vez em `_dados/assets/broll/*.mkv` (1080x960) com
      cover + Ken Burns por `motion_index % 4`, `crop=None` e rect estático `0 960 1080 960 1.0`
-     (zero tarjas/`avfilter.crop` em V2); `bottom_fit_mode="blur_bg"` compõe fundo desfocado em proxy;
+     (zero tarjas/`avfilter.crop` em V2); sem `bottom_media_paths`, carrega automaticamente os B-rolls aprovados de `broll.json` do job pai (`applied_video_paths`/assets, nunca importa `vf_broll`); `bottom_fit_mode="blur_bg"` compõe fundo desfocado em proxy;
    - `layout="screen_speaker_split"`: close-up fechado no rosto do
      apresentador na metade superior V1 (`qtblend` puro sem crop) e a
      tela em zoom na inferior V2 (clipe pré-cortado 1080x960 longe da
      facecam; ou `bottom_media_path`); só adapta a `full_face` se
      `not is_screen_recording and has_face and not in_corner`, senão `fallback_pip`
-     mantém apresentador em V1; legenda recomendada `grande`/`lower_third` em todos os layouts;
+     mantém apresentador em V1; retorna `adapted_non_screen_segments_count`/`pip_segments_count`; legenda recomendada `grande`/`lower_third` em todos os layouts;
    - `aligned_words.json` do `vf-cut` é fatiado para a pasta do Short e
      apontado em `JobState.cut_aligned_words_path` (reuso CTC nas legendas);
    - `scene_map.json` do job é reutilizado no tracking (sem re-rodar
      OpenCV) e cada Short ganha `SHORTS_UPLOAD.md` pronto para publicar;
    - `subtitle_ass_path` opcional embute o `.ass` 9:16 no envelope.
    - `faceless_broll` (Dark): sem V1, B-rolls 1080x1920 preparados em `.mkv` com cover + Ken Burns
-     (`crop=None`, rect `0 0 1080 1920 1.0`); `bottom_media_paths` rotativos a cada 4–6 s.
+     (`crop=None`, rect `0 0 1080 1920 1.0`); `bottom_media_paths` rotativos a cada 4–6 s; auto-descoberta de `broll.json` quando omitido.
 4. Confira `kdenlive_path`, `job_state_path`, layout, janela e
    `face_points` no retorno.
 5. Só gere MP4 se o usuário pedir: `shorts_render` (`preview`/`final`).

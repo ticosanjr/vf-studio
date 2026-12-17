@@ -523,6 +523,7 @@ def generate_qa_contact_sheet(
     job_state_path: Path | str | None = None,
     min_frames: int = 6,
     motion_multiview: bool = False,
+    max_workers: int | None = None,
 ) -> dict[str, Any]:
     """Extract real frames via melt and build a contact-sheet grid."""
     project = Path(kdenlive_path).expanduser().resolve()
@@ -717,7 +718,10 @@ def generate_qa_contact_sheet(
             prefix="vf_core_qa_frames_"
         ) as raw:
             frames_dir = Path(raw)
-            workers = max(1, min(3, len(labelled)))
+            if max_workers is None:
+                workers = max(1, min(3, len(labelled)))
+            else:
+                workers = max(1, min(int(max_workers), len(labelled)))
             results: dict[int, tuple[int, Path, str, str, Any]] = {}
             if workers == 1:
                 for position, (frame, label) in enumerate(labelled):
@@ -834,6 +838,7 @@ def generate_qa_contact_sheet(
         "labels": [label for _frame, _path, label in extracted],
         "budget_sec": budget_sec,
         "per_frame_timeout_sec": per_frame_timeout,
+        "max_workers": workers,
     }
 
 

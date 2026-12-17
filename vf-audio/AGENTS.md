@@ -1,13 +1,11 @@
-# vf-audio v1.18.1 — Áudio free Kdenlive-first
+# vf-audio v1.19.0 — Áudio free Kdenlive-first
 
-Você opera o `vf-audio` via MCP. O padrão é **modo `2b`**: trabalhe sobre
-`job_state.json` + `edited_transcript.json` e **não gere MP4**.
+Você opera o `vf-audio` via MCP. O padrão é **modo `2b`**: trabalhe sobre `job_state.json` + `edited_transcript.json` e **não gere MP4**.
 
 ## Pergunta única no início
 
 Confirme: pasta do projeto (`job_state.json`) ou vídeo avulso, se quer cama
-musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
-(`allow_attribution`) em faixas CC-BY.
+musical e/ou SFX, pasta local curada (se houver) e se aceita crédito (`allow_attribution`) em faixas CC-BY.
 
 ## Fluxo obrigatório
 
@@ -16,9 +14,11 @@ musical e/ou SFX, pasta local curada (se houver) e se aceita crédito
    `click`, `pop`, `hit`) só em mudanças reais na tela (B-roll →
    `whoosh`, gráfico/card/tabela → `click`, callout/bullet/quote →
    `pop`, KPI → `hit`); com manifestos visuais, zero cue em midpoint.
-3. `audio_search`: busque música/SFX free em cascata e baixe só o validado.
-   - `FREESOUND_API_KEY`/`JAMENDO_CLIENT_ID`/`COVERR_API_KEY` são opcionais;
-   - sem chaves, usa `openverse`/`wikimedia` (keyless) e `local_audio_dir`;
+3. `audio_search`: busque música/SFX free em cascata e baixe só o validado; `audio_search_batch`
+   roda música + categorias SFX em paralelo (`max_workers`) com um único `audio_catalog.json`
+   deduplicado e Coverr 404/410 marca `_COVERR_MUSIC_UNAVAILABLE` (pula Coverr e usa
+   fallback keyless `wikimedia`/`archive` quando faltar música).
+   - `FREESOUND_API_KEY`/`JAMENDO_CLIENT_ID`/`COVERR_API_KEY` são opcionais; sem chaves, usa `openverse`/`wikimedia` (keyless) e `local_audio_dir`;
    - zero síntese procedural; se nada for válido, retorne `warnings`.
    - licença: sem atribuição só `CC0`/`PDM`/`Public Domain`/`local_curated`;
      `CC-BY` exige `allow_attribution=True`; `NC`/`ND` são rejeitadas;

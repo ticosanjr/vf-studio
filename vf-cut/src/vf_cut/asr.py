@@ -1996,6 +1996,54 @@ _GLOSSARY_NOISE_FOLDED = frozenset(
         "comeca",
         "termina",
         "continua",
+        "esse",
+        "essa",
+        "esses",
+        "essas",
+        "este",
+        "esta",
+        "estes",
+        "estas",
+        "isso",
+        "isto",
+        "aquele",
+        "aquela",
+        "modelo",
+        "modelos",
+        "codigo",
+        "sistema",
+        "projeto",
+        "video",
+        "canal",
+        "forma",
+        "coisa",
+        "coisas",
+        "pessoa",
+        "pessoas",
+        "tempo",
+        "mundo",
+        "hoje",
+        "gente",
+        "neve",
+        "teste",
+        "testes",
+        "dados",
+        "parte",
+        "exemplo",
+        "jeito",
+        "passo",
+        "passos",
+        "ponto",
+        "pontos",
+        "trabalho",
+        "empresa",
+        "empresas",
+        "ferramenta",
+        "ferramentas",
+        "problema",
+        "problemas",
+        "resultado",
+        "resultados",
     }
 )
 
@@ -2154,6 +2202,44 @@ _GLOSSARY_BLOCKED_FOLDED = frozenset(
 _TRAILING_CONNECTOR_FOLDED = frozenset(
     {"e", "ou", "de", "da", "do"}
 )
+_TECH_GLOSSARY_ACRONYMS = frozenset(
+    {
+        "ia",
+        "ai",
+        "mcp",
+        "api",
+        "llm",
+        "gpu",
+        "cpu",
+        "cli",
+        "sdk",
+        "sql",
+        "csv",
+        "pdf",
+        "json",
+        "html",
+        "css",
+        "obs",
+        "fps",
+        "sfx",
+        "lufs",
+    }
+)
+
+
+def _is_unknown_single_token_acronym(surface: str, count: int) -> bool:
+    text = str(surface or "").strip()
+    if count >= 2 or not text or len(text) < 2:
+        return False
+    if any(character.isspace() for character in text):
+        return False
+    if not text.isupper() or not any(
+        character.isalpha() for character in text
+    ):
+        return False
+    key = "".join(_normalize_tokens(text))
+    return key not in _TECH_GLOSSARY_ACRONYMS
+
 
 def extract_post_transcript_glossary_candidates(
     clips: Sequence[AtomicClip],
@@ -2327,8 +2413,12 @@ def extract_post_transcript_glossary_candidates(
         proper,
         key=lambda item: (-proper[item]["count"], proper[item]["first"]),
     ):
+        count = int(proper[key]["count"])
+        surface = str(proper[key]["surface"] or "")
+        if _is_unknown_single_token_acronym(surface, count):
+            continue
         seen_keys.add(key)
-        candidates.append(proper[key]["surface"])
+        candidates.append(surface)
     for key in sorted(
         content,
         key=lambda item: (-content[item]["count"], content[item]["first"]),
@@ -2354,6 +2444,11 @@ def extract_post_transcript_glossary_candidates(
         seen_keys.add(key)
         candidates.append(surface)
     return candidates[:max_candidates]
+
+
+suggest_post_glossary_candidates = (
+    extract_post_transcript_glossary_candidates
+)
 
 
 def transcribe_clips(

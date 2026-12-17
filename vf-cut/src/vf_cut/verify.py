@@ -914,6 +914,13 @@ def _heard_repetitions(
             and token != "que"
             and token not in asr._EMPHATIC_ECHO_STOPLIST
         ):
+            if token.isdigit():
+                raw_prev = str(heard[index - 1].get("word", ""))
+                raw_curr = str(heard[index].get("word", ""))
+                if raw_curr.lstrip().startswith(
+                    (".", ",")
+                ) or raw_prev.rstrip().endswith((".", ",")):
+                    continue
             if token == "ia" and _is_ia_acronym_verb_pair(
                 str(heard[index - 1].get("word", "")),
                 str(heard[index].get("word", "")),

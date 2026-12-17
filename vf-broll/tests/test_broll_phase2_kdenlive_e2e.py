@@ -1474,7 +1474,7 @@ def test_video_clip_exact_duration_no_crop_and_duplicate_warning(
     assert abs(float(prepared.duration_sec) - 4.0) < 0.25
     assert (prepared.width, prepared.height) == (WIDTH, HEIGHT)
     assert any(
-        warning.startswith("broll_duplicate_source:")
+        warning.startswith("broll_duplicate_source_detected:")
         for warning in result.warnings
     )
 
@@ -2927,3 +2927,186 @@ def test_apply_anchor_word_inside_placement_window(
         windowed.edited_start_sec < 4.0
         and windowed.edited_end_sec > 2.0
     )
+
+
+def test_apply_manual_anchor_lead_and_applied_video_paths(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=8.0, color="blue"
+    )
+    job_path = _anchor_job(tmp_path, video)
+    image = _make_small_png(tmp_path / "manual.png", (10, 200, 10))
+    result = apply_broll_project(
+        output_dir=tmp_path / "manual_out",
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="manual_speech",
+                local_path=str(image),
+                kind="image",
+                start_sec=1.0,
+                end_sec=3.0,
+            )
+        ],
+    )
+    manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    speech_asset = manifest.assets[0]
+    assert speech_asset.meta["anchor_word"]
+    assert float(speech_asset.meta["anchor_lead_sec"]) <= 1.0
+
+    silent_result = apply_broll_project(
+        output_dir=tmp_path / "silent_out",
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="manual_silent",
+                local_path=str(image),
+                kind="image",
+                start_sec=4.15,
+                end_sec=4.85,
+            )
+        ],
+    )
+    silent_manifest = read_json_model(
+        Path(silent_result.manifest_path), StageManifest
+    )
+    silent_asset = silent_manifest.assets[0]
+    assert silent_asset.meta["anchor_word"] == ""
+    assert float(silent_asset.meta["anchor_lead_sec"]) == 0.0
+
+    clip = _make_video(
+        tmp_path / "clip.mp4", seconds=2.0, color="green"
+    )
+    video_result = apply_broll_project(
+        output_dir=tmp_path / "video_out",
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="manual_video",
+                local_path=str(clip),
+                kind="video",
+                start_sec=0.5,
+                end_sec=2.0,
+                motion="static",
+            )
+        ],
+    )
+    video_manifest = read_json_model(
+        Path(video_result.manifest_path), StageManifest
+    )
+    applied = video_manifest.meta["applied_video_paths"]
+    assert applied
+    assert video_result.applied_video_paths == applied
+    for raw in applied:
+        path = Path(raw)
+        assert path.is_absolute()
+        assert path.is_file()
+    main_video = [
+        asset
+        for asset in video_manifest.assets
+        if asset.kind == "video"
+    ]
+    assert str(Path(main_video[0].path).resolve()) in applied
+
+
+def test_apply_duplicate_source_warning_and_reject(
+    tmp_path: Path,
+) -> None:
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=8.0, color="blue"
+    )
+    job_path = _anchor_job(tmp_path, video)
+    image = _make_small_png(tmp_path / "dup.png", (200, 20, 20))
+    placements = [
+        BrollPlacement(
+            asset_id="dup_a",
+            local_path=str(image),
+            kind="image",
+            start_sec=0.5,
+            end_sec=1.5,
+        ),
+        BrollPlacement(
+            asset_id="dup_b",
+            local_path=str(image),
+            kind="image",
+            start_sec=2.0,
+            end_sec=3.0,
+        ),
+    ]
+    result = apply_broll_project(
+        output_dir=tmp_path / "dup_out",
+        job_state_path=job_path,
+        placements=placements,
+    )
+    assert any(
+        warning.startswith("broll_duplicate_source_detected:")
+        for warning in result.warnings
+    )
+    assert result.duplicate_sources
+    with pytest.raises(
+        ValueError, match="broll_duplicate_source_detected"
+    ):
+        apply_broll_project(
+            output_dir=tmp_path / "dup_reject",
+            job_state_path=job_path,
+            placements=placements,
+            reject_duplicates=True,
+        )
+
+
+def test_apply_repositions_placement_out_of_screen_recording(
+    tmp_path: Path,
+) -> None:
+    from vf_core.scene_map import SceneMap, SceneSegment
+
+    video = _make_video(
+        tmp_path / "base.mp4", seconds=8.0, color="blue"
+    )
+    job_path = _anchor_job(tmp_path, video)
+    scene_map = SceneMap(
+        source_video=str(video.resolve()),
+        segments=[
+            SceneSegment(
+                start_sec=0.0,
+                end_sec=4.0,
+                is_screen_recording=True,
+            ),
+            SceneSegment(
+                start_sec=4.0,
+                end_sec=8.0,
+                is_screen_recording=False,
+            ),
+        ],
+    )
+    scene_path = job_path.parent / "scene_map.json"
+    write_json_atomic(scene_path, scene_map)
+    job = read_json_model(job_path, JobState).model_copy(
+        update={"scene_map_path": str(scene_path.resolve())}
+    )
+    write_json_atomic(job_path, job)
+    image = _make_small_png(tmp_path / "move.png", (20, 20, 200))
+    result = apply_broll_project(
+        output_dir=tmp_path / "reposition_out",
+        job_state_path=job_path,
+        placements=[
+            BrollPlacement(
+                asset_id="moved",
+                local_path=str(image),
+                kind="image",
+                start_sec=0.5,
+                end_sec=1.5,
+            )
+        ],
+        avoid_screen_recording=True,
+    )
+    manifest = read_json_model(
+        Path(result.manifest_path), StageManifest
+    )
+    moved = manifest.assets[0]
+    assert moved.start_sec >= 4.0 - 1e-6
+    assert moved.end_sec <= 8.0 + 1e-6
+    assert "broll_over_screen_recording" not in result.warnings
+    assert "broll_repositioned_screen_recording" in result.warnings

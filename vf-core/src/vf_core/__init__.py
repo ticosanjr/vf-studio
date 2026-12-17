@@ -1,6 +1,6 @@
 """vf-core: shared media, transcript and review primitives."""
 
-__version__ = "1.19.0"
+__version__ = "1.20.0"
 
 from .approved_media import (
     ApprovedKind,
@@ -82,7 +82,11 @@ from .transcript import (
     resolve_transcript,
     sanitize_transcript_text,
 )
-from .validator import validate_final_project
+from .validator import (
+    FinalValidationReport,
+    build_validation_summary,
+    validate_final_project,
+)
 from .video_cache import (
     audio_cache_path,
     clone_cached_base_job,
@@ -200,6 +204,8 @@ __all__ = [
     "strip_final_suffix",
     "TaskProgress",
     "upsert_stage_manifest",
+    "FinalValidationReport",
+    "build_validation_summary",
     "validate_final_project",
     "validate_kdenlive_file",
     "PhraseMatch",

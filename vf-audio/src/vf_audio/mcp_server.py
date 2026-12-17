@@ -37,7 +37,12 @@ from . import __version__
 from .cues import suggest_audio_cues
 from .models import MusicPlacement, SfxPlacement
 from .pipeline import apply_audio_project, render_audio_kdenlive
-from .providers import cleanup_unused_audio_pool, providers_status, search_audio
+from .providers import (
+    cleanup_unused_audio_pool,
+    providers_status,
+    search_audio,
+    search_audio_batch,
+)
 
 mcp = FastMCP("vf-audio", version=__version__)
 
@@ -514,6 +519,129 @@ def audio_search(
         source_mode=source_mode,
         approved_dir=approved_dir,
         job_state_path=job_state_path,
+    )
+
+
+@tool_guard
+def audio_search_batch_impl(
+    queries: list[dict[str, Any]] | list[str],
+    output_dir: str,
+    kind: Literal["music", "sfx"] = "music",
+    limit: int = 2,
+    local_audio_dir: str = "",
+    prefer_local: bool = True,
+    allow_attribution: bool = False,
+    providers: list[str] | None = None,
+    allow_vocals: bool = False,
+    use_cache: bool = True,
+    min_duration_sec: float | None = None,
+    max_duration_sec: float | None = None,
+    shared_cache_dir: str = "",
+    source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
+    approved_dir: str = "",
+    job_state_path: str = "",
+    max_workers: int = 4,
+) -> dict[str, Any]:
+    """Search several music/SFX queries in parallel sharing one catalog."""
+    effective_min = min_duration_sec
+    effective_local = local_audio_dir
+    if job_state_path:
+        _profile = resolve_job_profile(job_state_path)
+        if effective_min is None and kind == "music":
+            effective_min = _profile.music_min_duration_sec
+        if not effective_local:
+            effective_local = (
+                _profile.local_music_dir
+                if kind == "music"
+                else _profile.local_sfx_dir
+            )
+    results, warnings = search_audio_batch(
+        queries,
+        Path(output_dir),
+        kind=kind,
+        limit=limit,
+        local_audio_dir=effective_local or None,
+        prefer_local=prefer_local,
+        allow_attribution=allow_attribution,
+        providers=providers,
+        allow_vocals=allow_vocals,
+        use_cache=use_cache,
+        min_duration_sec=effective_min,
+        max_duration_sec=max_duration_sec,
+        shared_cache_dir=shared_cache_dir or None,
+        source_mode=source_mode,
+        approved_dir=approved_dir or None,
+        max_workers=max_workers,
+    )
+    catalog_path = Path(output_dir) / "audio_catalog.json"
+    serialized_results: list[dict[str, Any]] = []
+    for entry in results:
+        serialized_candidates = [
+            candidate.model_dump(mode="json")
+            for candidate in entry["items"]
+        ]
+        serialized_results.append(
+            {
+                "query": entry["query"],
+                "kind": entry["kind"],
+                "candidates": serialized_candidates,
+                "items": serialized_candidates,
+                "count": len(serialized_candidates),
+                "warnings": entry["warnings"],
+            }
+        )
+    return {
+        "ok": True,
+        "results": serialized_results,
+        "query_count": len(results),
+        "warnings": warnings,
+        "catalog_path": (
+            str(catalog_path.resolve())
+            if catalog_path.is_file()
+            else None
+        ),
+    }
+
+
+@mcp.tool
+def audio_search_batch(
+    queries: list[dict[str, Any]] | list[str],
+    output_dir: str,
+    kind: Literal["music", "sfx"] = "music",
+    limit: int = 2,
+    local_audio_dir: str = "",
+    prefer_local: bool = True,
+    allow_attribution: bool = False,
+    providers: list[str] | None = None,
+    allow_vocals: bool = False,
+    use_cache: bool = True,
+    min_duration_sec: float | None = None,
+    max_duration_sec: float | None = None,
+    shared_cache_dir: str = "",
+    source_mode: Literal["auto", "approved_only", "online_only"] = "auto",
+    approved_dir: str = "",
+    job_state_path: str = "",
+    max_workers: int = 4,
+) -> dict[str, Any]:
+    """Search several music/SFX queries in parallel sharing one catalog."""
+    return audio_search_batch_impl(
+        queries=queries,
+        output_dir=output_dir,
+        kind=kind,
+        limit=limit,
+        local_audio_dir=local_audio_dir,
+        prefer_local=prefer_local,
+        allow_attribution=allow_attribution,
+        providers=providers,
+        allow_vocals=allow_vocals,
+        use_cache=use_cache,
+        min_duration_sec=min_duration_sec,
+        max_duration_sec=max_duration_sec,
+        shared_cache_dir=shared_cache_dir,
+        source_mode=source_mode,
+        approved_dir=approved_dir,
+        job_state_path=job_state_path,
+        max_workers=max_workers,
     )
 
 

@@ -86,4 +86,6 @@ class ShortCreateResult(BaseModel):
     recommended_caption_size: str = "grande"
     recommended_caption_position: str = "lower_third"
     bottom_media_repeat_factor: float = Field(default=0.0, ge=0.0)
+    adapted_non_screen_segments_count: int = Field(default=0, ge=0)
+    pip_segments_count: int = Field(default=0, ge=0)
     warnings: list[str] = Field(default_factory=list)

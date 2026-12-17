@@ -113,6 +113,89 @@ def _load_base_timeline(job: JobState, job_path: Path) -> BaseTimeline:
     return base_timeline_from_video(source)
 
 
+def _discover_job_broll_media(
+    job_path: Path,
+    job: JobState,
+    *,
+    max_items: int = 8,
+) -> list[str]:
+    """Discover applied B-roll media from the job's ``broll.json``.
+
+    Reads only ``StageManifest`` (never imports ``vf_broll``). Priority:
+    ``manifest.meta["applied_video_paths"]`` first, then approved assets
+    (video before image), keeping only paths that exist on disk.
+    """
+    if max_items <= 0:
+        return []
+    raw_manifest = (job.manifests or {}).get("broll")
+    if not raw_manifest:
+        return []
+    job_file = Path(job_path).expanduser()
+    project_dir = Path(job.project_dir).expanduser()
+    manifest_candidates = [
+        _resolve_path(job_file.resolve().parent, str(raw_manifest)),
+        _resolve_path(project_dir, str(raw_manifest))
+        if project_dir.is_absolute()
+        else project_dir / str(raw_manifest),
+        _resolve_path(job_file.parent, str(raw_manifest)),
+    ]
+    manifest_path = next(
+        (item for item in manifest_candidates if item.is_file()),
+        manifest_candidates[0],
+    )
+    if not manifest_path.is_file():
+        return []
+    try:
+        manifest = read_json_model(manifest_path, StageManifest)
+    except (OSError, ValueError):
+        return []
+    if manifest.stage != "broll":
+        return []
+    discovered: list[str] = []
+
+    def _add(raw_path: object) -> None:
+        if len(discovered) >= max_items:
+            return
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return
+        candidate = Path(raw_path).expanduser()
+        if not candidate.is_absolute():
+            options = [
+                manifest_path.parent / candidate,
+                project_dir / candidate,
+                job_file.parent / candidate,
+            ]
+            existing = next(
+                (item for item in options if item.is_file()),
+                None,
+            )
+            if existing is None:
+                return
+            candidate = existing
+        if not candidate.is_file():
+            return
+        resolved = str(candidate.resolve())
+        if resolved not in discovered:
+            discovered.append(resolved)
+
+    meta = manifest.meta or {}
+    applied = meta.get("applied_video_paths")
+    if isinstance(applied, list):
+        for raw_path in applied:
+            _add(raw_path)
+    approved = [
+        asset for asset in manifest.assets if asset.approved
+    ]
+    for kind in ("video", "image"):
+        for asset in approved:
+            if asset.kind != kind:
+                continue
+            if asset.asset_id.endswith("_bg"):
+                continue
+            _add(asset.path)
+    return discovered[:max_items]
+
+
 def _frame_at(seconds: float, profile: KdenliveProfile) -> int:
     return max(
         0,
@@ -1911,17 +1994,6 @@ def create_short_project(
     _raw_bottoms = list(bottom_media_paths or [])
     if not _raw_bottoms and bottom_media_path:
         _raw_bottoms = [bottom_media_path]
-    bottom_paths: list[Path] = []
-    for _raw in _raw_bottoms:
-        _candidate = Path(str(_raw)).expanduser()
-        if not _candidate.is_absolute():
-            _candidate = Path.cwd() / _candidate
-        if not _candidate.is_file():
-            raise FileNotFoundError("short_bottom_media_missing")
-        bottom_paths.append(_candidate.resolve())
-    bottom_path: Path | None = bottom_paths[0] if bottom_paths else None
-    if layout == "faceless_broll" and not bottom_paths:
-        raise ValueError("faceless_broll_requires_media")
     subtitle_path: Path | None = None
     if subtitle_ass_path:
         subtitle_path = Path(subtitle_ass_path).expanduser()
@@ -1956,6 +2028,7 @@ def create_short_project(
     source_video: Path
     original_job: JobState | None = None
     original_job_dir: Path | None = None
+    original_job_path: Path | None = None
     if job_state_path is not None:
         original_job_path = Path(job_state_path).expanduser()
         original_job_dir = original_job_path.resolve().parent
@@ -1981,6 +2054,27 @@ def create_short_project(
             work_dir=output / "work",
         )
         source_video = video
+
+    if (
+        not _raw_bottoms
+        and layout in {"split_screen", "faceless_broll"}
+        and original_job is not None
+        and original_job_path is not None
+    ):
+        _raw_bottoms = _discover_job_broll_media(
+            original_job_path, original_job
+        )
+    bottom_paths: list[Path] = []
+    for _raw in _raw_bottoms:
+        _candidate = Path(str(_raw)).expanduser()
+        if not _candidate.is_absolute():
+            _candidate = Path.cwd() / _candidate
+        if not _candidate.is_file():
+            raise FileNotFoundError("short_bottom_media_missing")
+        bottom_paths.append(_candidate.resolve())
+    bottom_path: Path | None = bottom_paths[0] if bottom_paths else None
+    if layout == "faceless_broll" and not bottom_paths:
+        raise ValueError("faceless_broll_requires_media")
 
     scene_map_obj: SceneMap | None = None
     if original_job is not None:
@@ -2039,6 +2133,8 @@ def create_short_project(
     segment_tracking: list[dict[str, Any]] = []
     short_warnings: list[str] = []
     bottom_media_repeat_factor = 0.0
+    adapted_non_screen_segments_count = 0
+    pip_segments_count = 0
     if layout in {"split_screen", "faceless_broll"} and bottom_paths:
         _unique_bottom_duration = 0.0
         for _bottom in bottom_paths:
@@ -2358,6 +2454,9 @@ def create_short_project(
                         and not _clip_corner
                     ):
                         _seg_full_face.add(_key)
+            adapted_non_screen_segments_count = len(
+                _seg_full_face
+            )
         for track in sliced_base.tracks:
             if track.kind != "video":
                 new_tracks.append(track)
@@ -2654,6 +2753,7 @@ def create_short_project(
                             "screen_speaker_split_adapted_non_screen_"
                             "segments"
                         )
+                pip_segments_count = len(_mirror_clips)
                 _screen_rect = KdenliveTransformKeyframe.model_validate(
                     dict(
                         _static_rect(
@@ -2958,6 +3058,10 @@ def create_short_project(
         recommended_caption_size="grande",
         recommended_caption_position="lower_third",
         bottom_media_repeat_factor=bottom_media_repeat_factor,
+        adapted_non_screen_segments_count=(
+            adapted_non_screen_segments_count
+        ),
+        pip_segments_count=pip_segments_count,
         warnings=short_warnings,
     )
 

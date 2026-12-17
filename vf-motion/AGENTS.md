@@ -1,4 +1,4 @@
-# vf-motion v1.17.0 — Web Animation Kdenlive-first
+# vf-motion v1.18.0 — Web Animation Kdenlive-first
 
 Você opera o `vf-motion` via MCP. Trabalhe sobre `job_state.json` +
 `edited_transcript.json` (modo `2b`) e **não gere MP4** no fluxo normal.
@@ -27,20 +27,20 @@ local para perspectiva.
    fechamento), desviando de B-roll, WebMs, gráficos V3/V4 e tela (ocupação total);
    `spoken_text` sempre traz a fala real da janela e `allow_cadence_fill=False`
    suprime preenchimentos periódicos.
-4. `motion_apply` (`background=True` + polling `motion_status`/`motion_cancel` para lotes longos; snapshot `motion_apply_result.json` ao vivo com `current_item`/`eta_sec` desde o início de cada item/matte `tb01`): aplique itens ao envelope cumulativo:
-   - `kind="graphic"`: Web Animation transparente (`z_hint=20`, sobre V1;
+4. `motion_apply` (`background=True` + polling `motion_status`/`motion_cancel` para lotes longos; snapshot `motion_apply_result.json` ao vivo com `current_item`/`eta_sec`/`matte_progress` separado): `camera_fx` e `perspective_25d` rodam primeiro; matte `text_behind` roda em thread (1 worker) em paralelo com `render_html_alpha_batch`; aplique itens ao envelope cumulativo:
+   - `kind="graphic"` (ou `kind=<template>` normalizado para `kind="graphic", template=<valor>`; conflito explícito com `template` falha): Web Animation transparente (`z_hint=20`, sobre V1;
      `screen_zone` + anticolisão com legendas via `--vf-bottom-safe`; renders idênticos reusam cache por hash SHA-256 (`assets/motion/.<id>.hash`, `meta["cached"]`) sem re-renderizar;
      `asset_id` é opcional (auto `g01`/`persp01`/`tb01`), `anchor_text`
      sincroniza o início à palavra falada, `enforce_reading_time=True`
-     garante o tempo mínimo de leitura e `local_path` de `.webm` com alfa
+     garante o tempo mínimo de leitura sem invadir B-roll em `V2` (`motion_reading_time_extended:<id>:<orig>-><new>` quando estende) e `local_path` de `.webm` com alfa
      é reusado sem re-renderizar; `allow_broll_overlap` vai para a meta);
    - `kind="perspective_25d"`: mídia com `corners` 2.5D (`z_hint=15`),
      polida por padrão (`polish=True`: PNG emoldurado + `qtblend` suave);
    - `kind="web_scroll"`: captura rolando (`url`, `z_hint=20`);
-   - `kind="text_behind"`: letreiro (`z_hint=20`) + apresentador recortado
+   - `kind="text_behind"`: letreiro (`z_hint=20`, texto >14 chars em até 2 linhas balanceadas com `<br>`, `max-width: 78vw`, `line-height: 0.94`) + apresentador recortado
      com alfa (`z_hint=30`) — janela ≤ 8 s, exige `[matte]`; matte padrão
-     ≤ 15 fps preservando duração; `matte_timeout_sec` (> 0) configura o
-     timeout separado de `per_item_timeout_sec`; `fallback_on_matte_error=True`
+     ≤ 15 fps preservando duração em thread paralela ao lote HTML com `matte_progress`; `matte_timeout_sec` (> 0) configura o timeout
+     separado de `per_item_timeout_sec`; `fallback_on_matte_error=True`
      mantém só o letreiro com alfa real e warning explícito em
      `ValueError`/`CoreMediaError`/`OSError` sem abortar o lote;
    - `kind="camera_fx"`: movimento de câmera na V1 (`effect` = `zoom_in`,

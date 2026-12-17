@@ -2947,3 +2947,116 @@ def test_glossary_candidates_block_portuguese_stopwords() -> None:
         "pior",
     ):
         assert stopword not in folded
+
+
+def test_annotate_destructive_trim_replaces_inverting_trim_start() -> None:
+    from vf_cut.planner_gates import _annotate_destructive_trim
+
+    left = _word_clip(
+        10, "primeira parte alfa beta gama", 0.0, 2.0
+    )
+    right = _word_clip(
+        11, "beta gama nova conclusao", 2.5, 4.5
+    )
+    action = {
+        "clip_id": 11,
+        "trim_start_at_word_index": 2,
+        "expected_start_word": "nova",
+    }
+
+    annotated = _annotate_destructive_trim(
+        action,
+        {10: left, 11: right},
+        [left, right],
+    )
+
+    assert "trim_start_at_word_index" not in annotated
+    assert annotated["clip_id"] == 10
+    assert annotated["trim_end_before_word_index"] == 3
+    assert annotated["expected_end_before_word"] == "beta"
+
+
+def test_plan_impl_warns_auto_apply_replaced_saved_plan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    previous = _synthetic_plan(tmp_path).model_copy(
+        update={
+            "applied_trims": [
+                models.ClipTrim(
+                    clip_id=1,
+                    trim_end_before_word_index=1,
+                    expected_end_before_word="assunto",
+                )
+            ]
+        }
+    )
+    (tmp_path / "cut_plan.json").write_text(
+        previous.model_dump_json(), encoding="utf-8"
+    )
+    current = _synthetic_plan(tmp_path).model_copy(update={"applied_trims": []})
+    monkeypatch.setattr(
+        mcp_server.planner,
+        "build_cut_plan",
+        lambda *args, **kwargs: current,
+    )
+
+    payload = mcp_server._plan_impl(
+        str(tmp_path),
+        "balanced",
+        "hard",
+        120,
+        True,
+        None,
+        None,
+        None,
+        None,
+        True,
+        False,
+        True,
+        update_mode="replace",
+        auto_apply_safe_actions=True,
+        trim_clips=[
+            {
+                "clip_id": 1,
+                "trim_end_before_word_index": 1,
+                "expected_end_before_word": "assunto",
+            }
+        ],
+    )
+
+    assert payload["ok"] is True
+    assert payload["auto_apply_replaced_saved_plan"] is True
+    assert "auto_apply_replaced_saved_plan" in payload[  # type: ignore[operator]
+        "advisory_warnings"
+    ]
+    assert payload["fix_hint"] == (
+        "Rode auto_apply_safe_actions=True primeiro sem listas manuais "
+        "e depois refine com update_mode='merge' + "
+        "add_discard_clip_ids/add_trim_clips"
+    )
+
+
+def test_glossary_filters_common_words_and_single_uppercase_noise() -> None:
+    clips = [
+        _word_clip(
+            1, "Esse modelo neve aparece aqui com SWI isolado", 0.0, 2.0
+        ),
+        _word_clip(2, "BENT aparece uma vez somente", 2.0, 4.0),
+        _word_clip(
+            3, "marca DeepSWE aqui e DeepSWE ali", 4.0, 6.0
+        ),
+        _word_clip(
+            4, "usamos AgentTab aqui e AgentTab ali", 6.0, 8.0
+        ),
+    ]
+
+    candidates = asr.extract_post_transcript_glossary_candidates(clips, [])
+    folded = {
+        " ".join(asr._normalize_tokens(item)) for item in candidates
+    }
+
+    assert "deepswe" in folded
+    assert "agenttab" in folded
+    for noise in ("esse", "modelo", "neve", "swi", "bent"):
+        assert noise not in folded

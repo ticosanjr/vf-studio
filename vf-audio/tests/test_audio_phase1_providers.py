@@ -2157,3 +2157,193 @@ def test_load_audio_catalogs_finds_dados_state(
     )
     merged = _load_audio_catalogs([out])
     assert merged["cand-1"]["creator"] == "Ada"
+
+
+def test_search_audio_batch_runs_music_and_sfx_in_parallel(
+    tmp_path: Path,
+) -> None:
+    from vf_audio.providers import search_audio_batch
+
+    music_bytes = _tone_bytes(
+        tmp_path, "batch_music.mp3", seconds=12.0, freq=220
+    )
+    whoosh_bytes = _tone_bytes(
+        tmp_path, "batch_whoosh.mp3", seconds=0.8, freq=440
+    )
+    click_bytes = _tone_bytes(
+        tmp_path, "batch_click.mp3", seconds=0.6, freq=660
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            query = request.url.params.get("q", "").casefold()
+            if "ambient" in query:
+                item = {
+                    "id": "batch-music",
+                    "title": "Ambient instrumental bed",
+                    "duration": 120,
+                    "license": "cc0",
+                    "url": "https://cdn.test/batch_music.mp3",
+                    "foreign_landing_url": "https://ov.test/music",
+                }
+            elif "whoosh" in query:
+                item = {
+                    "id": "batch-whoosh",
+                    "title": "whoosh soft transition",
+                    "duration": 1,
+                    "license": "cc0",
+                    "url": "https://cdn.test/batch_whoosh.mp3",
+                    "foreign_landing_url": "https://ov.test/whoosh",
+                }
+            else:
+                item = {
+                    "id": "batch-click",
+                    "title": "click interface",
+                    "duration": 1,
+                    "license": "cc0",
+                    "url": "https://cdn.test/batch_click.mp3",
+                    "foreign_landing_url": "https://ov.test/click",
+                }
+            return httpx.Response(200, json={"results": [item]})
+        if url.endswith("batch_music.mp3"):
+            return httpx.Response(200, content=music_bytes)
+        if url.endswith("batch_whoosh.mp3"):
+            return httpx.Response(200, content=whoosh_bytes)
+        if url.endswith("batch_click.mp3"):
+            return httpx.Response(200, content=click_bytes)
+        return httpx.Response(404)
+
+    output = tmp_path / "batch out"
+    results, _warnings = search_audio_batch(
+        [
+            {"query": "ambient", "kind": "music", "limit": 1},
+            {"query": "whoosh", "kind": "sfx", "limit": 1},
+            {"query": "click", "kind": "sfx", "limit": 1},
+        ],
+        output,
+        providers=["openverse"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        source_mode="online_only",
+        min_duration_sec=10.0,
+        max_workers=3,
+    )
+    assert len(results) == 3
+    assert [entry["kind"] for entry in results] == [
+        "music",
+        "sfx",
+        "sfx",
+    ]
+    assert [entry["items"][0].title for entry in results] == [
+        "Ambient instrumental bed",
+        "whoosh soft transition",
+        "click interface",
+    ]
+    assert [entry["candidates"][0] for entry in results] == [
+        entry["items"][0] for entry in results
+    ]
+    catalog = json.loads(
+        (output / "audio_catalog.json").read_text(encoding="utf-8")
+    )
+    expected_ids = {
+        entry["items"][0].candidate_id for entry in results
+    }
+    assert set(catalog) == expected_ids
+    for entry in results:
+        assert Path(entry["items"][0].local_path).is_file()
+
+
+def test_coverr_404_falls_back_to_keyless_wikimedia(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import vf_audio.providers as providers_module
+
+    monkeypatch.setattr(
+        providers_module, "_COVERR_MUSIC_UNAVAILABLE", False
+    )
+    monkeypatch.setenv("COVERR_API_KEY", "test-key")
+    monkeypatch.delenv("FREESOUND_API_KEY", raising=False)
+    monkeypatch.delenv("JAMENDO_CLIENT_ID", raising=False)
+    keyless_bytes = _tone_bytes(
+        tmp_path, "keyless_music.mp3", seconds=12.0, freq=220
+    )
+    hits = {"coverr": 0, "wikimedia": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "coverr.co/api/music" in url:
+            hits["coverr"] += 1
+            return httpx.Response(404)
+        if "commons.wikimedia.org" in url:
+            hits["wikimedia"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "pages": {
+                            "71": {
+                                "pageid": 71,
+                                "title": (
+                                    "File:Ambient instrumental bed.ogg"
+                                ),
+                                "imageinfo": [
+                                    {
+                                        "url": (
+                                            "https://cdn.test/keyless.mp3"
+                                        ),
+                                        "mime": "audio/mpeg",
+                                        "duration": 30.0,
+                                        "descriptionurl": (
+                                            "https://commons.test/71"
+                                        ),
+                                        "extmetadata": {
+                                            "LicenseShortName": {
+                                                "value": "CC0"
+                                            }
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    }
+                },
+            )
+        if url.endswith("keyless.mp3"):
+            return httpx.Response(200, content=keyless_bytes)
+        return httpx.Response(404)
+
+    output = tmp_path / "coverr fallback out"
+    first, first_warnings = search_audio(
+        "ambient",
+        output,
+        kind="music",
+        limit=1,
+        providers=["freesound", "jamendo", "coverr"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        source_mode="online_only",
+        min_duration_sec=10.0,
+    )
+    assert first
+    assert first[0].provider == "wikimedia"
+    assert "coverr_music_endpoint_unavailable" in first_warnings
+    assert hits["coverr"] == 1
+    assert hits["wikimedia"] >= 1
+
+    second, _second_warnings = search_audio(
+        "ambient",
+        tmp_path / "coverr fallback out 2",
+        kind="music",
+        limit=1,
+        providers=["freesound", "jamendo", "coverr"],
+        transport=httpx.MockTransport(handler),
+        use_cache=False,
+        source_mode="online_only",
+        min_duration_sec=10.0,
+    )
+    assert second
+    assert second[0].provider == "wikimedia"
+    assert hits["coverr"] == 1
+    assert providers_module._COVERR_MUSIC_UNAVAILABLE is True

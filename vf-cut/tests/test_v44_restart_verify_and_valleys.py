@@ -345,3 +345,25 @@ def test_aligned_tail_uses_shallow_valley_and_stops_before_peak() -> None:
     assert result >= lower + models.seconds_to_samples(0.02)
     assert result < models.seconds_to_samples(0.86)
     assert result <= upper
+
+
+def test_internal_restart_chain_tail_uses_single_trim_end() -> None:
+    from vf_cut import planner_gates
+
+    text = (
+        "abertura longa com contexto suficiente, "
+        "repeticao final clara, "
+        "repeticao final clara, "
+        "repeticao final clara"
+    )
+    clip = _clip(114, text).model_copy(
+        update={"flags": ["INTERNAL_RESTART"]}
+    )
+
+    residuals = planner_gates._internal_restart_residuals([clip], set())
+
+    assert len(residuals) == 1
+    action = residuals[0].suggested_action or {}
+    assert "excise_ranges" not in action
+    assert action["trim_end_before_word_index"] == 5
+    assert action["expected_end_before_word"] == "repeticao"

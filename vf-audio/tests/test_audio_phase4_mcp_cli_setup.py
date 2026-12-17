@@ -175,6 +175,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
                 "audio_health",
                 "audio_suggest_cues",
                 "audio_search",
+                "audio_search_batch",
                 "audio_apply",
                 "audio_render",
                 "audio_cleanup_unused",
@@ -235,7 +236,7 @@ def test_mcp_tools_registered_and_full_flow(tmp_path: Path) -> None:
 
     health, suggestions, search, applied = asyncio.run(_run())
     assert health["ok"] is True
-    assert health["version"] == "1.18.2"
+    assert health["version"] == "1.19.0"
     assert health["providers"]["openverse"]["configured"] is True
     assert health["providers"]["freesound"]["requires_key"] is True
     assert suggestions["ok"] is True
@@ -326,7 +327,7 @@ def test_cli_health_and_suggest_subprocess(tmp_path: Path) -> None:
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.18.2"
+    assert health_payload["version"] == "1.19.0"
     assert "providers" in health_payload
     assert "melt_ok" in health_payload
 
@@ -430,7 +431,7 @@ def test_wrappers_agents_and_readme_contract() -> None:
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for wrapper in (install_wrapper, prepare_wrapper):
-        assert "v1.18.2" in wrapper
+        assert "v1.19.0" in wrapper
         assert "call" in wrapper.lower()
     assert "instalar_vf_studio.bat" in install_wrapper.lower()
     assert "preparar_pasta_vf_studio.bat" in prepare_wrapper.lower()
@@ -574,3 +575,81 @@ def test_find_captions_plan_dados_legendas(tmp_path: Path) -> None:
     assert _find_captions_plan(job, job_path) == (
         legendas / "caption_plan.json"
     )
+
+
+def test_audio_search_batch_mcp_and_cli(tmp_path: Path) -> None:
+    media = tmp_path / "media"
+    music_file = _tone_wav(
+        media / "music" / "bed.wav", seconds=11.0, freq=220
+    )
+    whoosh_file = _tone_wav(
+        media / "sfx" / "whoosh.wav", seconds=1.0, freq=880
+    )
+    queries = [
+        {"query": "bed", "kind": "music", "limit": 1},
+        {"query": "whoosh", "kind": "sfx", "limit": 1},
+    ]
+    output = tmp_path / "mcp batch out"
+    payload = mcp_server.audio_search_batch_impl(
+        queries=queries,
+        output_dir=str(output),
+        local_audio_dir=str(media),
+        providers=["local"],
+        min_duration_sec=10.0,
+        use_cache=False,
+        max_workers=2,
+    )
+    assert payload["ok"] is True
+    assert payload["query_count"] == 2
+    assert [entry["kind"] for entry in payload["results"]] == [
+        "music",
+        "sfx",
+    ]
+    assert payload["results"][0]["candidates"][0]["local_path"] == str(
+        music_file.resolve()
+    )
+    assert payload["results"][1]["candidates"][0]["local_path"] == str(
+        whoosh_file.resolve()
+    )
+    catalog_path = output / "audio_catalog.json"
+    assert catalog_path.is_file()
+    assert payload["catalog_path"] == str(catalog_path.resolve())
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    assert len(catalog) == 2
+
+    queries_file = tmp_path / "queries.json"
+    queries_file.write_text(
+        json.dumps(queries), encoding="utf-8"
+    )
+    cli_output = tmp_path / "cli batch out"
+    completed = subprocess.run(
+        [
+            "uv",
+            "run",
+            "vf-audio",
+            "search-batch",
+            "--queries-file",
+            str(queries_file),
+            "--output-dir",
+            str(cli_output),
+            "--local-audio-dir",
+            str(media),
+            "--providers",
+            "local",
+            "--min-duration",
+            "10",
+            "--no-cache",
+            "--max-workers",
+            "2",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    cli_payload = json.loads(completed.stdout)
+    assert cli_payload["ok"] is True
+    assert cli_payload["query_count"] == 2
+    assert (cli_output / "audio_catalog.json").is_file()

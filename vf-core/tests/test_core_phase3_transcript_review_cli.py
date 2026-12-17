@@ -412,7 +412,7 @@ def test_cli_health_and_check_transcript(
     assert health.returncode == 0, health.stderr
     health_payload = json.loads(health.stdout)
     assert health_payload["ok"] is True
-    assert health_payload["version"] == "1.19.0"
+    assert health_payload["version"] == "1.20.0"
     assert health_payload["ffmpeg"]
     assert "melt_path" in health_payload
     assert "melt_ok" in health_payload
@@ -823,6 +823,93 @@ def test_sanitize_transcript_text_multi_word_replacements(
         for left, right in zip(span, span[1:], strict=False)
     )
     assert cleaned.sentences[1].text == "Muse da Meta AgentTab"
+
+
+def test_sanitize_transcript_text_decimal_safe_replacements(
+    tmp_path: Path,
+) -> None:
+    from vf_core.transcript import _match_tokens, sanitize_transcript_text
+
+    assert _match_tokens("BENT 4 .1") == ["bent", "4.1"]
+    assert _match_tokens("BENT 4.1") == ["bent", "4.1"]
+
+    def make_transcript(
+        *,
+        suffix: str,
+        text: str,
+        words: list[EditedWord],
+        extra_sentence: EditedSentence | None = None,
+    ) -> EditedTranscript:
+        sentences = [
+            EditedSentence(
+                id=0,
+                edited_start_sec=0.0,
+                edited_end_sec=1.0,
+                source_start_sec=10.0,
+                source_end_sec=11.0,
+                text=text,
+                words=words,
+            )
+        ]
+        if extra_sentence is not None:
+            sentences.append(extra_sentence)
+        return EditedTranscript(
+            source_video=str(tmp_path / f"source_{suffix}.mp4"),
+            fps_num=30,
+            fps_den=1,
+            width=320,
+            height=180,
+            edited_duration_sec=2.0,
+            sentences=sentences,
+        )
+
+    split_words = [
+        _word_at("BENT", 0.0, 0.3),
+        _word_at("4", 0.3, 0.5),
+        _word_at(".1", 0.5, 0.8),
+    ]
+    split_original = make_transcript(
+        suffix="split",
+        text="BENT 4 .1",
+        words=split_words,
+        extra_sentence=EditedSentence(
+            id=1,
+            edited_start_sec=1.0,
+            edited_end_sec=2.0,
+            source_start_sec=11.0,
+            source_end_sec=12.0,
+            text="BENT 4 .1",
+            words=[],
+        ),
+    )
+    split_cleaned = sanitize_transcript_text(
+        split_original,
+        replacements={"BENT 4 .1": "Bento 4.1"},
+    )
+    first = split_cleaned.sentences[0]
+    assert first.text == "Bento 4.1"
+    assert [word.word for word in first.words] == ["Bento", "4.1"]
+    assert first.words[0].edited_start_sec == pytest.approx(0.0)
+    assert first.words[1].edited_end_sec == pytest.approx(0.8)
+    assert split_cleaned.sentences[1].text == "Bento 4.1"
+
+    glued_words = [
+        _word_at("BENT", 0.0, 0.3),
+        _word_at("4.1", 0.3, 0.8),
+    ]
+    glued_original = make_transcript(
+        suffix="glued",
+        text="BENT 4.1",
+        words=glued_words,
+    )
+    glued_cleaned = sanitize_transcript_text(
+        glued_original,
+        replacements={"BENT 4.1": "Bento 4.1"},
+    )
+    assert glued_cleaned.sentences[0].text == "Bento 4.1"
+    assert [
+        word.word for word in glued_cleaned.sentences[0].words
+    ] == ["Bento", "4.1"]
 
 
 def test_cli_locate_phrase(tmp_path: Path) -> None:

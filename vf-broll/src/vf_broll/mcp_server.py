@@ -59,6 +59,10 @@ _FIX_HINTS = {
     "broll_video_too_short": (
         "Use um vídeo B-roll com pelo menos 0,2 s."
     ),
+    "broll_duplicate_source_detected": (
+        "Reutilize a mesma mídia só com allow_duplicates ou remova "
+        "o placement duplicado; com reject_duplicates=True o apply falha."
+    ),
     "broll_manifest_missing": (
         "Rode broll_apply antes de limpar o pool: falta "
         "manifests/broll.json no output_dir."
@@ -109,6 +113,7 @@ def _error_code(exc: Exception) -> str:
         "empty_broll_placements",
         "broll_asset_missing",
         "broll_video_too_short",
+        "broll_duplicate_source_detected",
         "broll_manifest_missing",
         "missing_broll_query",
         "broll_anchor_phrase_not_found",
@@ -708,6 +713,7 @@ def broll_apply_impl(
     default_fit_mode: str = "auto",
     avoid_screen_recording: bool = True,
     full_cover: bool = False,
+    reject_duplicates: bool = False,
 ) -> dict[str, Any]:
     """Apply approved B-roll placements to a cumulative Kdenlive project."""
     result = apply_broll_project(
@@ -729,6 +735,7 @@ def broll_apply_impl(
         default_fit_mode=default_fit_mode,
         avoid_screen_recording=avoid_screen_recording,
         full_cover=full_cover,
+        reject_duplicates=reject_duplicates,
     )
     return {"ok": True, **result.model_dump()}
 
@@ -747,6 +754,7 @@ def broll_apply(
     default_fit_mode: str = "auto",
     avoid_screen_recording: bool = True,
     full_cover: bool = False,
+    reject_duplicates: bool = False,
 ) -> dict[str, Any]:
     """Apply approved B-roll placements to a cumulative Kdenlive project."""
     return broll_apply_impl(
@@ -762,6 +770,7 @@ def broll_apply(
         default_fit_mode=default_fit_mode,
         avoid_screen_recording=avoid_screen_recording,
         full_cover=full_cover,
+        reject_duplicates=reject_duplicates,
     )
 
 

@@ -1224,6 +1224,33 @@ def _coverr_music_candidates(
     return candidates
 
 
+def _search_coverr_music(
+    client: httpx.Client,
+    query: str,
+    limit: int,
+    *,
+    allow_attribution: bool,
+    allow_vocals: bool = False,
+) -> list[AudioCandidate]:
+    try:
+        return _coverr_music_candidates(
+            client,
+            query,
+            limit,
+            allow_attribution=allow_attribution,
+            allow_vocals=allow_vocals,
+        )
+    except httpx.HTTPStatusError as exc:
+        status = (
+            exc.response.status_code
+            if exc.response is not None
+            else 0
+        )
+        if status in {404, 410}:
+            _set_coverr_music_unavailable()
+        raise
+
+
 def _provider_order(
     kind: AudioKind,
     providers: Sequence[str] | None,
@@ -1495,6 +1522,8 @@ def search_audio(
     shared_cache_dir: str | Path | None = None,
     source_mode: ApprovedSourceMode = "auto",
     approved_dir: str | Path | None = None,
+    persist_catalog: bool = True,
+    client: httpx.Client | None = None,
 ) -> tuple[list[AudioCandidate], list[str]]:
     """Cascade free providers, download valid audio and return warnings."""
     load_workspace_env()
@@ -1520,6 +1549,16 @@ def search_audio(
         providers,
         prefer_local=prefer_local,
     )
+    if (
+        kind == "music"
+        and providers is not None
+        and any(
+            name in order for name in ("freesound", "jamendo", "coverr")
+        )
+    ):
+        for _keyless in ("wikimedia", "archive"):
+            if _keyless not in order:
+                order.append(_keyless)
     output = Path(output_dir)
     results: list[AudioCandidate] = []
     warnings: list[str] = []
@@ -1533,7 +1572,8 @@ def search_audio(
         )
         if _approved:
             results = _approved[:limit]
-            _persist_audio_catalog(output, results)
+            if persist_catalog:
+                _persist_audio_catalog(output, results)
             return results, warnings
         if source_mode == "approved_only":
             warnings.append("approved_audio_dir_empty")
@@ -1585,7 +1625,8 @@ def search_audio(
                     break
                 restored.append(restored_candidate)
             if cache_valid and restored:
-                _persist_audio_catalog(output, restored[:limit])
+                if persist_catalog:
+                    _persist_audio_catalog(output, restored[:limit])
                 return restored[:limit], []
 
     def collect(effective_query: str, client: httpx.Client) -> None:
@@ -1621,7 +1662,7 @@ def search_audio(
                         candidates = []
                     else:
                         try:
-                            candidates = _coverr_music_candidates(
+                            candidates = _search_coverr_music(
                                 client,
                                 provider_query,
                                 remaining,
@@ -1772,8 +1813,15 @@ def search_audio(
                     )
                 results.append(validated)
 
-    with _build_client(transport) as client:
-        collect(query, client)
+    from contextlib import nullcontext
+
+    client_ctx = (
+        nullcontext(client)
+        if client is not None
+        else _build_client(transport)
+    )
+    with client_ctx as active_client:
+        collect(query, active_client)
         if kind == "sfx" and not results:
             tokens = [
                 token
@@ -1807,7 +1855,7 @@ def search_audio(
                 if token.casefold() == query.casefold():
                     continue
                 before = len(results)
-                collect(token, client)
+                collect(token, active_client)
                 for index in range(before, len(results)):
                     results[index] = results[index].model_copy(
                         update={"query": query}
@@ -1828,7 +1876,7 @@ def search_audio(
                     if short_query.casefold() == folded_query:
                         continue
                     before = len(results)
-                    collect(short_query, client)
+                    collect(short_query, active_client)
                     for index in range(before, len(results)):
                         results[index] = results[index].model_copy(
                             update={"query": query}
@@ -1906,5 +1954,178 @@ def search_audio(
         warnings.append("sfx_candidates_exceeded_max_duration")
     if not results:
         warnings.append(f"audio_search_no_results: {query}")
-    _persist_audio_catalog(output, results)
+    if persist_catalog:
+        _persist_audio_catalog(output, results)
     return results, warnings
+
+def search_audio_batch(
+    queries: Sequence[dict[str, Any] | str],
+    output_dir: Path,
+    *,
+    kind: AudioKind = "music",
+    limit: int = 2,
+    local_audio_dir: Path | str | None = None,
+    prefer_local: bool = True,
+    allow_attribution: bool = False,
+    providers: Sequence[str] | None = None,
+    transport: httpx.BaseTransport | None = None,
+    allow_vocals: bool = False,
+    use_cache: bool = True,
+    min_duration_sec: float | None = None,
+    max_duration_sec: float | None = None,
+    shared_cache_dir: str | Path | None = None,
+    source_mode: ApprovedSourceMode = "auto",
+    approved_dir: str | Path | None = None,
+    max_workers: int = 4,
+    client: httpx.Client | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Run music/SFX searches in parallel and persist one catalog.
+
+    ``queries`` accepts strings or dicts with ``query`` (or ``category``)
+    and optional ``kind``, ``limit``, ``providers``, ``local_audio_dir``,
+    ``allow_attribution``, ``allow_vocals``, ``min_duration_sec`` and
+    ``max_duration_sec``.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import nullcontext
+
+    output = Path(output_dir)
+    parsed: list[dict[str, Any]] = []
+    for entry in queries:
+        if isinstance(entry, dict):
+            raw_query = (
+                entry.get("query")
+                or entry.get("category")
+                or ""
+            )
+            entry_kind = entry.get("kind") or kind
+            if (
+                "kind" not in entry
+                and "category" in entry
+                and entry.get("category")
+            ):
+                entry_kind = "sfx"
+            parsed.append(
+                {
+                    "query": str(raw_query),
+                    "kind": entry_kind,
+                    "limit": int(entry.get("limit") or limit),
+                    "local_audio_dir": entry.get(
+                        "local_audio_dir", local_audio_dir
+                    ),
+                    "prefer_local": bool(
+                        entry.get("prefer_local", prefer_local)
+                    ),
+                    "allow_attribution": bool(
+                        entry.get("allow_attribution", allow_attribution)
+                    ),
+                    "providers": entry.get("providers", providers),
+                    "allow_vocals": bool(
+                        entry.get("allow_vocals", allow_vocals)
+                    ),
+                    "use_cache": bool(
+                        entry.get("use_cache", use_cache)
+                    ),
+                    "min_duration_sec": entry.get(
+                        "min_duration_sec", min_duration_sec
+                    ),
+                    "max_duration_sec": entry.get(
+                        "max_duration_sec", max_duration_sec
+                    ),
+                }
+            )
+        else:
+            parsed.append(
+                {
+                    "query": str(entry),
+                    "kind": kind,
+                    "limit": int(limit),
+                    "local_audio_dir": local_audio_dir,
+                    "prefer_local": bool(prefer_local),
+                    "allow_attribution": bool(allow_attribution),
+                    "providers": providers,
+                    "allow_vocals": bool(allow_vocals),
+                    "use_cache": bool(use_cache),
+                    "min_duration_sec": min_duration_sec,
+                    "max_duration_sec": max_duration_sec,
+                }
+            )
+    if not parsed:
+        return [], []
+
+    def _run_one(
+        item: dict[str, Any],
+        shared_client: httpx.Client | None,
+    ) -> tuple[list[AudioCandidate], list[str]]:
+        query = str(item["query"])
+        if not query.strip():
+            return [], ["missing_audio_query"]
+        try:
+            return search_audio(
+                query,
+                output,
+                kind=item["kind"],
+                limit=int(item["limit"]),
+                local_audio_dir=item["local_audio_dir"],
+                prefer_local=bool(item["prefer_local"]),
+                allow_attribution=bool(item["allow_attribution"]),
+                providers=item["providers"],
+                transport=transport,
+                allow_vocals=bool(item["allow_vocals"]),
+                use_cache=bool(item["use_cache"]),
+                min_duration_sec=item["min_duration_sec"],
+                max_duration_sec=item["max_duration_sec"],
+                shared_cache_dir=shared_cache_dir,
+                source_mode=source_mode,
+                approved_dir=approved_dir,
+                persist_catalog=False,
+                client=shared_client,
+            )
+        except ValueError as exc:
+            return [], [str(exc)]
+
+    workers = max(1, min(int(max_workers), len(parsed)))
+    results_models: list[tuple[list[AudioCandidate], list[str]]] = [
+        ([], []) for _ in parsed
+    ]
+    client_ctx = (
+        nullcontext(client)
+        if client is not None
+        else _build_client(transport)
+    )
+    with client_ctx as shared_client:
+        if workers <= 1:
+            for index, item in enumerate(parsed):
+                results_models[index] = _run_one(item, shared_client)
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = {
+                    executor.submit(
+                        _run_one, item, shared_client
+                    ): index
+                    for index, item in enumerate(parsed)
+                }
+                for future, index in futures.items():
+                    results_models[index] = future.result()
+    all_candidates: list[AudioCandidate] = []
+    for items, _warnings in results_models:
+        all_candidates.extend(items)
+    if all_candidates:
+        _persist_audio_catalog(output, all_candidates)
+    results_by_query: list[dict[str, Any]] = []
+    all_warnings: list[str] = []
+    for item, (items, item_warnings) in zip(
+        parsed, results_models, strict=True
+    ):
+        results_by_query.append(
+            {
+                "query": item["query"],
+                "kind": item["kind"],
+                "items": items,
+                "candidates": items,
+                "warnings": item_warnings,
+            }
+        )
+        all_warnings.extend(item_warnings)
+    return results_by_query, all_warnings
+

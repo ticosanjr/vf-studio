@@ -25,9 +25,10 @@ Digite `/decupar` ou peça *"decupa o vídeo na pasta raiz"*.
    **no máximo 2 passadas de ASR**) → `cut_transcript` (ler 100%) →
    `cut_plan(..., auto_apply_safe_actions=True)` (resolver gates +
    `verify_audio=True` até
-   `verify_passed == true`; com `align_scope="all_kept"` no plano
-   final; `update_mode="replace"` para lista
-   completa, `"merge"` apenas com `add_*` / `verify_audio=True`) →
+   `verify_passed == true`; rode `auto_apply_safe_actions=True` primeiro
+   sem lista manual e depois refine com `update_mode="merge"` + `add_*`;
+   com `align_scope="all_kept"` no plano final; `update_mode="replace"`
+   para lista completa, `"merge"` apenas com `add_*` / `verify_audio=True`) →
    `cut_export(targets=["kdenlive"], output_dir="decupar_out")`.
    Passe `channel_profile` 1 vez no analyze/export (herdado via
    `JobState`) e use `cut_locate_phrase` para trims cirúrgicos. Para
@@ -50,7 +51,10 @@ continuam a partir deste job.
 
 ## Organização final
 
-Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+Antes de organizar, rode `vf-core organize-output <pasta-de-saida> --dry-run`
+para conferir `would_move`/`kept_root`/`protected_skipped`; **nunca** rode
+`organize-output` na pasta raiz do workspace. Depois rode
+`vf-core organize-output <pasta-de-saida>`: a raiz mantém
 apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
 `.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
 (nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png`

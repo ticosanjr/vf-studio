@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -31,6 +31,9 @@ MotionTemplateKind = Literal[
     "prompt_card",
 ]
 TemplateKind = MotionTemplateKind
+_TEMPLATE_KIND_NAMES: frozenset[str] = frozenset(
+    get_args(MotionTemplateKind)
+)
 MotionDockKind = Literal[
     "auto",
     "right",
@@ -327,6 +330,27 @@ class MotionPlacement(BaseModel):
     license_version: str = ""
     source_url: str = ""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_template_kind(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        raw_kind = data.get("kind")
+        if (
+            not isinstance(raw_kind, str)
+            or raw_kind not in _TEMPLATE_KIND_NAMES
+        ):
+            return data
+        template = data.get("template")
+        if template not in (None, ""):
+            # Explicit template conflict: keep both fields untouched so
+            # the strict kind literal rejects the payload fail-closed.
+            return data
+        coerced = dict(data)
+        coerced["kind"] = "graphic"
+        coerced["template"] = raw_kind
+        return coerced
+
     @model_validator(mode="after")
     def _check_placement(self) -> MotionPlacement:
         if self.duration_sec is not None and not self.end_sec:
@@ -393,3 +417,4 @@ class MotionApplyResult(BaseModel):
     items_completed: int = Field(default=0, ge=0)
     eta_sec: float | None = None
     caption_collisions_avoided: int = 0
+    matte_progress: dict[str, Any] = Field(default_factory=dict)

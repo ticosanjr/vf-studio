@@ -235,6 +235,11 @@ _FIX_HINTS = {
         'Use update_mode="merge" com add_trim_clips para preservar os '
         "trims salvos em cut_plan.json em vez de substituí-los."
     ),
+    "auto_apply_replaced_saved_plan": (
+        "Rode auto_apply_safe_actions=True primeiro sem listas manuais "
+        "e depois refine com update_mode='merge' + "
+        "add_discard_clip_ids/add_trim_clips"
+    ),
     "file_not_found": "Confira o caminho do video/work_dir e rode cut_analyze.",
     "executable_not_found": (
         "Instale o FFmpeg/ffprobe e garanta que estao no PATH."
@@ -1717,6 +1722,7 @@ def _plan_impl_core(
         )
     work = Path(work_dir).resolve()
     _previous_trim_ids: set[int] = set()
+    _previous_plan_for_guard: CutPlan | None = None
     if update_mode == "replace":
         _previous_plan_path = work / "cut_plan.json"
         if _previous_plan_path.is_file():
@@ -1726,12 +1732,14 @@ def _plan_impl_core(
                         encoding="utf-8-sig"
                     )
                 )
+                _previous_plan_for_guard = _previous_plan
                 _previous_trim_ids = {
                     trim.clip_id
                     for trim in _previous_plan.applied_trims
                 }
             except (OSError, ValueError):
                 _previous_trim_ids = set()
+                _previous_plan_for_guard = None
     verify_progress: TaskProgress | None = (
         TaskProgress(work, "verify", 2) if verify_audio else None
     )
@@ -1798,6 +1806,34 @@ def _plan_impl_core(
     )
     if verify_progress is not None and not dry_run:
         verify_progress.done("ok")
+    auto_apply_replaced_saved_plan = False
+    auto_apply_replaced_fix_hint = ""
+    if (
+        auto_apply_safe_actions
+        and update_mode == "replace"
+        and (bool(discard_clip_ids) or bool(trim_clips))
+        and _previous_plan_for_guard is not None
+        and (
+            _previous_plan_for_guard.applied_trims
+            or _previous_plan_for_guard.dropped_clip_ids
+        )
+    ):
+        previous_trims = [
+            trim.model_dump(mode="json")
+            for trim in _previous_plan_for_guard.applied_trims
+        ]
+        current_trims = [
+            trim.model_dump(mode="json") for trim in plan.applied_trims
+        ]
+        previous_drops = sorted(
+            _previous_plan_for_guard.dropped_clip_ids
+        )
+        current_drops = sorted(plan.dropped_clip_ids)
+        if previous_trims != current_trims or previous_drops != current_drops:
+            auto_apply_replaced_saved_plan = True
+            auto_apply_replaced_fix_hint = _FIX_HINTS[
+                "auto_apply_replaced_saved_plan"
+            ]
     next_steps: list[str] = []
     if not plan.repetition_gate_passed:
         next_steps.append(
@@ -1837,6 +1873,9 @@ def _plan_impl_core(
     if plan.verify_summary is not None and not _verify_passed(plan):
         blocking_reasons.append("verify_not_passed")
     advisory_warnings: list[str] = []
+    if auto_apply_replaced_saved_plan:
+        advisory_warnings.append("auto_apply_replaced_saved_plan")
+        next_steps.append(auto_apply_replaced_fix_hint)
     if plan.broken_continuity_warnings:
         advisory_warnings.append("broken_continuity_warnings")
     if plan.review_flags:
@@ -1947,6 +1986,9 @@ def _plan_impl_core(
         "replace_dropped_previous_trims": (
             replace_dropped_previous_trims
         ),
+        "auto_apply_replaced_saved_plan": (
+            auto_apply_replaced_saved_plan
+        ),
         "reverted_trims": plan.reverted_trims,
         "long_silent_gaps": [
             item.model_dump(mode="json")
@@ -1964,11 +2006,17 @@ def _plan_impl_core(
         "unchecked_gaps_count": unchecked_gaps_count,
         "report_paths": report_paths,
     }
+    if auto_apply_replaced_fix_hint:
+        payload["fix_hint"] = auto_apply_replaced_fix_hint
+        payload[
+            "auto_apply_replaced_saved_plan_fix_hint"
+        ] = auto_apply_replaced_fix_hint
     if replace_dropped_previous_trims_fix_hint:
-        payload["fix_hint"] = replace_dropped_previous_trims_fix_hint
         payload[
             "replace_dropped_previous_trims_fix_hint"
         ] = replace_dropped_previous_trims_fix_hint
+        if not auto_apply_replaced_fix_hint:
+            payload["fix_hint"] = replace_dropped_previous_trims_fix_hint
     return payload
 
 

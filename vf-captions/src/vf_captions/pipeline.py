@@ -35,7 +35,10 @@ from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.profiles import load_channel_profile
 from vf_core.themes import load_brand_theme
 from vf_core.timeline_occupancy import load_timeline_occupancy
-from vf_core.transcript import resolve_transcript
+from vf_core.transcript import (
+    resolve_transcript,
+    sanitize_transcript_text,
+)
 from vf_core.workspace import (
     copy_kdenlive_with_sidecar,
     ensure_project_layout,
@@ -574,10 +577,36 @@ def generate_captions_project(
             resolved_transcript,
         )
 
+    _job_glossary = tuple(
+        str(term)
+        for term in (getattr(job, "glossary", []) or [])
+        if str(term).strip()
+    )
+    _job_corrections = dict(
+        getattr(job, "text_corrections", {}) or {}
+    )
     effective_text_corrections: dict[str, str] = {
-        **dict(getattr(job, "text_corrections", {}) or {}),
+        **_job_corrections,
         **dict(text_corrections or {}),
     }
+    _effective_glossary = tuple(
+        dict.fromkeys(
+            [
+                *_job_glossary,
+                *(
+                    str(term)
+                    for term in glossary
+                    if str(term).strip()
+                ),
+            ]
+        )
+    )
+    if _job_glossary or _job_corrections:
+        transcript = sanitize_transcript_text(
+            transcript,
+            glossary=_effective_glossary,
+            replacements=effective_text_corrections or None,
+        )
     explicit_ranges = [
         raw_range
         if isinstance(raw_range, CaptionRange)

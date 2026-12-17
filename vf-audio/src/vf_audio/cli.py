@@ -16,6 +16,7 @@ from .mcp_server import (  # noqa: E402
     audio_cleanup_unused_impl,
     audio_health_impl,
     audio_render_impl,
+    audio_search_batch_impl,
     audio_search_impl,
     audio_suggest_cues_impl,
 )
@@ -108,6 +109,55 @@ def main(argv: list[str] | None = None) -> int:
     search_parser.add_argument(
         "--no-cache", action="store_true"
     )
+
+    batch_parser = subparsers.add_parser("search-batch")
+    batch_parser.add_argument("--queries-file", default="")
+    batch_parser.add_argument("--queries", default="")
+    batch_parser.add_argument("--output-dir", required=True)
+    batch_parser.add_argument(
+        "--kind",
+        choices=("music", "sfx"),
+        default="music",
+    )
+    batch_parser.add_argument("--limit", type=int, default=2)
+    batch_parser.add_argument("--local-audio-dir", default="")
+    batch_parser.add_argument(
+        "--prefer-local",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+    batch_parser.add_argument(
+        "--allow-attribution",
+        action="store_true",
+    )
+    batch_parser.add_argument("--providers", default="")
+    batch_parser.add_argument(
+        "--allow-vocals",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+    )
+    batch_parser.add_argument("--no-cache", action="store_true")
+    batch_parser.add_argument(
+        "--min-duration",
+        type=float,
+        default=None,
+        dest="min_duration_sec",
+    )
+    batch_parser.add_argument(
+        "--max-duration",
+        type=float,
+        default=None,
+        dest="max_duration_sec",
+    )
+    batch_parser.add_argument("--shared-cache-dir", default="")
+    batch_parser.add_argument(
+        "--source-mode",
+        choices=("auto", "approved_only", "online_only"),
+        default="auto",
+    )
+    batch_parser.add_argument("--approved-dir", default="")
+    batch_parser.add_argument("--job-state", default="")
+    batch_parser.add_argument("--max-workers", type=int, default=4)
 
     apply_parser = subparsers.add_parser("apply")
     apply_parser.add_argument("--output-dir", required=True)
@@ -219,6 +269,68 @@ def main(argv: list[str] | None = None) -> int:
                 shared_cache_dir=args.shared_cache_dir,
                 source_mode=args.source_mode,
                 approved_dir=args.approved_dir,
+            )
+        )
+    if args.command == "search-batch":
+        raw_queries = args.queries
+        if args.queries_file:
+            queries_path = Path(args.queries_file).expanduser()
+            if not queries_path.is_file():
+                return _print(
+                    {
+                        "ok": False,
+                        "error_code": "validation_error",
+                        "message": "queries_file_not_found",
+                        "fix_hint": "Informe um JSON com a lista de queries.",
+                    }
+                )
+            raw_queries = queries_path.read_text(encoding="utf-8-sig")
+        try:
+            parsed_queries = (
+                json.loads(raw_queries) if raw_queries else []
+            )
+            if (
+                isinstance(parsed_queries, dict)
+                and isinstance(parsed_queries.get("queries"), list)
+            ):
+                queries = parsed_queries["queries"]
+            else:
+                queries = parsed_queries
+            if not isinstance(queries, list):
+                raise ValueError("queries must be a JSON list")
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            return _print(
+                {
+                    "ok": False,
+                    "error_code": "validation_error",
+                    "message": str(exc),
+                    "fix_hint": "Use um arquivo JSON com uma lista de queries.",
+                }
+            )
+        providers = [
+            item.strip()
+            for item in args.providers.split(",")
+            if item.strip()
+        ]
+        return _print(
+            audio_search_batch_impl(
+                queries=queries,
+                output_dir=args.output_dir,
+                kind=args.kind,
+                limit=args.limit,
+                local_audio_dir=args.local_audio_dir,
+                prefer_local=args.prefer_local,
+                allow_attribution=args.allow_attribution,
+                providers=providers or None,
+                allow_vocals=args.allow_vocals,
+                use_cache=not args.no_cache,
+                min_duration_sec=args.min_duration_sec,
+                max_duration_sec=args.max_duration_sec,
+                shared_cache_dir=args.shared_cache_dir,
+                source_mode=args.source_mode,
+                approved_dir=args.approved_dir,
+                job_state_path=args.job_state,
+                max_workers=args.max_workers,
             )
         )
     if args.command == "apply":

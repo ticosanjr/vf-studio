@@ -276,9 +276,20 @@ class PhraseMatch(BaseModel):
     score: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
+_DECIMAL_SPACE_RE = re.compile(r"(\d)\s*\.\s*(\d)")
+_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?|[^\W_]+", flags=re.UNICODE)
+_TEXT_TOKEN_RE = re.compile(
+    r"\d+(?:\s*\.\s*\d+)?|[^\W_]+", flags=re.UNICODE
+)
+
+
+def _normalize_decimal_spaces(text: str) -> str:
+    return _DECIMAL_SPACE_RE.sub(r"\1.\2", text)
+
+
 def _match_tokens(text: str) -> list[str]:
-    folded = fold_text(str(text or ""))
-    return re.findall(r"[^\W_]+", folded, flags=re.UNICODE)
+    folded = _normalize_decimal_spaces(fold_text(str(text or "")))
+    return _TOKEN_RE.findall(folded)
 
 
 def _load_transcript_source(
@@ -582,7 +593,13 @@ def _apply_multi_word_replacements(
         index = 0
         while index <= len(result) - width:
             folded_span = tuple(
-                " ".join(_match_tokens(result[index + offset].word))
+                " ".join(
+                    _match_tokens(
+                        _normalize_decimal_spaces(
+                            str(result[index + offset].word)
+                        )
+                    )
+                )
                 for offset in range(width)
             )
             if folded_span != key_tokens:
@@ -612,9 +629,7 @@ def _replace_folded_phrases(
     """Accent/case-insensitive phrase replacement preserving separators."""
     if not text or not replacements:
         return text
-    matches = list(
-        re.finditer(r"[^\W_]+", text, flags=re.UNICODE)
-    )
+    matches = list(_TEXT_TOKEN_RE.finditer(text))
     if not matches:
         return text
     folded = [

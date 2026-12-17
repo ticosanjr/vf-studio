@@ -52,7 +52,9 @@ paginado: repita com `offset=next_offset` até
 `export_blocked == false` (1ª passada ~45–60 s; repetições
 instantâneas via cache por `plan_signature` — `force_verify=True`
 invalida; `auto_apply_safe_actions=True` aplica ações seguras
-com rollback); com `align_scope="all_kept"` no
+com rollback — rode `auto_apply_safe_actions=True` primeiro sem lista manual e
+depois refine com `update_mode="merge"` + `add_*` (`add_trim_clips`/
+`add_discard_clip_ids`)); com `align_scope="all_kept"` no
 plano final, alinhando todos os clipes mantidos e populando o
 `aligned_words.json` completo para `vf-captions` e `vf-shorts`; semântica unificada:
 `update_mode="replace"` para a lista completa e
@@ -103,7 +105,8 @@ em cascata pelo menos o suficiente para aplicar
 full-frame; mídia que
 não preenche 16:9 usa `fit_mode="blur_bg"` no item — ou
 `default_fit_mode` no apply — em vez de distorcer) → `broll_apply` com o
-`job_state_path` atualizado e `generate_review_html=True`, enviando cada
+`job_state_path` atualizado, `avoid_screen_recording=True` e
+`generate_review_html=True`, enviando cada
 item por `candidate_id` puro (só `candidate_id` + `start_sec` +
 `end_sec` são obrigatórios — ou posicione por frase com
 `anchor_phrase` + `duration_sec`, resolvido via `locate_phrase`:
@@ -194,7 +197,9 @@ decupagem (`V1`/`A1`), B-rolls vídeo+imagem (`V2`), motion (`V3`/`V4`),
 `audio_health` → `audio_suggest_cues(max_sfx=4)` (lê os manifestos
 `broll` + `motion` do job; SFX **básicos** — `whoosh`, `click`,
 `pop`, `hit` — só em mudanças reais na tela, com `gain_db` sutil
-de `-20` a `-14 dB`; com manifestos visuais, zero cue em midpoint) → `audio_search` com `source_mode="auto"` buscando `1` trilha
+de `-20` a `-14 dB`; com manifestos visuais, zero cue em midpoint) →
+`audio_search_batch` em **1 chamada paralela** (`max_workers=4`, música +
+categorias SFX no mesmo lote) com `source_mode="auto"` buscando `1` trilha
 `kind="music"` com `allow_vocals=False` e `allow_attribution=True`
 (aprovados exclusivos se `~/.vf-studio/approved/{sfx,music}` tiver
 arquivos — zero HTTP; senão online, com trim de pico para `whoosh`
@@ -269,9 +274,12 @@ seu `qa_contact_sheet.png` vertical 9:16 para conferência visual):
 
 - `short_01/short_01.kdenlive` com `layout="full_face"`
   (legendas `caption_size="grande"`, `caption_position="lower_third"`);
-- `short_02/short_02.kdenlive` com `layout="split_screen"` usando
-  vários B-rolls distintos da Etapa 2 em `bottom_media_paths`
-  (evitando `short_bottom_media_excessive_loop`; legendas
+- `short_02/short_02.kdenlive` com `layout="split_screen"` **sem**
+  `bottom_media_paths`: o `shorts_create(layout="split_screen")`
+  reaproveita automaticamente os B-rolls aprovados do `broll.json` do
+  `job_state` pai (sem montar caminhos manuais; `bottom_media_paths`
+  explícito continua respeitado) e usa vários B-rolls distintos da
+  Etapa 2 (evitando `short_bottom_media_excessive_loop`; legendas
   `caption_size="grande"`, `caption_position="lower_third"`) (`.mp4` ou
   `.mkv` pré-cortado são aceitos; `bottom_fit_mode="cover"`, metade
   inferior 100% preenchida com `avfilter.crop`);
@@ -382,7 +390,10 @@ afetadas e siga com o restante.
 
 ## Organização final
 
-Rode `vf-core organize-output <pasta-do-projeto>`: a raiz mantém
+Antes de organizar, rode `vf-core organize-output <pasta-de-saida> --dry-run`
+para conferir `would_move`/`kept_root`/`protected_skipped`; **nunca** rode
+`organize-output` na pasta raiz do workspace. Depois rode
+`vf-core organize-output <pasta-de-saida>`: a raiz mantém
 apenas `.kdenlive` (e `.mp4` opt-in) finais e, ao lado de cada
 `.kdenlive`, o sidecar `<projeto>.kdenlive.ass` de legendas
 (nunca movê-lo para `_dados/`); todo o restante vive em `_dados/`. Inspecione visualmente o `_dados/relatorios/qa_contact_sheet.png` (apresentador

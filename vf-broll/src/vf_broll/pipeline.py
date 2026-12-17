@@ -42,7 +42,7 @@ from vf_core.mcp_common import resolve_job_profile
 from vf_core.melt import MeltRenderResult, render_kdenlive_mp4
 from vf_core.progress import TaskProgress
 from vf_core.review import build_review_html
-from vf_core.scene_map import load_scene_map
+from vf_core.scene_map import SceneMap, load_scene_map
 from vf_core.transcript import locate_phrase, resolve_transcript
 from vf_core.validator import validate_final_project
 from vf_core.workspace import (
@@ -1171,6 +1171,139 @@ def cleanup_unused_broll_pool(output_dir: Path) -> dict[str, Any]:
     }
 
 
+def _merged_ranges(
+    ranges: Sequence[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    ordered = sorted(
+        (float(start), float(end))
+        for start, end in ranges
+        if float(end) > float(start)
+    )
+    merged: list[tuple[float, float]] = []
+    for start, end in ordered:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _free_ranges(
+    start: float,
+    end: float,
+    blockers: Sequence[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    gaps: list[tuple[float, float]] = []
+    cursor = float(start)
+    limit = float(end)
+    for block_start, block_end in _merged_ranges(blockers):
+        if block_end <= start or block_start >= limit:
+            continue
+        clipped_start = max(block_start, start)
+        clipped_end = min(block_end, limit)
+        if clipped_start > cursor:
+            gaps.append((cursor, clipped_start))
+        cursor = max(cursor, clipped_end)
+        if cursor >= limit:
+            break
+    if cursor < limit:
+        gaps.append((cursor, limit))
+    return gaps
+
+
+def _reposition_placements_out_of_screen(
+    placements: list[BrollPlacement],
+    *,
+    scene_map: SceneMap | None,
+    duration_sec: float,
+) -> tuple[list[BrollPlacement], list[str]]:
+    warnings: list[str] = []
+    if scene_map is None:
+        return placements, warnings
+    screen_windows = [
+        (float(segment.start_sec), float(segment.end_sec))
+        for segment in scene_map.segments
+        if segment.is_screen_recording
+        and float(segment.end_sec) > float(segment.start_sec)
+    ]
+    if not screen_windows:
+        return placements, warnings
+    duration = max(
+        float(duration_sec),
+        max((float(item.end_sec) for item in placements), default=0.0),
+    )
+    if duration <= 0:
+        return placements, warnings
+    result = list(placements)
+    for index, placement in enumerate(placements):
+        start = float(placement.start_sec)
+        end = float(placement.end_sec)
+        overlap = any(
+            start < screen_end and end > screen_start
+            for screen_start, screen_end in screen_windows
+        )
+        if not overlap:
+            continue
+        span = end - start
+        if span <= 0:
+            continue
+        blockers = list(screen_windows)
+        for other_index, other in enumerate(result):
+            if other_index == index:
+                continue
+            if float(other.end_sec) > float(other.start_sec):
+                blockers.append(
+                    (float(other.start_sec), float(other.end_sec))
+                )
+        best_start: float | None = None
+        best_distance: float | None = None
+        for gap_start, gap_end in _free_ranges(0.0, duration, blockers):
+            if gap_end - gap_start < span - 1e-9:
+                continue
+            candidate_start = max(
+                gap_start,
+                min(
+                    min(max(start, gap_start), gap_end - span),
+                    gap_end - span,
+                ),
+            )
+            distance = abs(candidate_start - start)
+            if (
+                best_distance is None
+                or distance < best_distance - 1e-9
+                or (
+                    abs(distance - best_distance) <= 1e-9
+                    and best_start is not None
+                    and candidate_start < best_start
+                )
+            ):
+                best_start = candidate_start
+                best_distance = distance
+        if best_start is None:
+            if "broll_over_screen_recording" not in warnings:
+                warnings.append("broll_over_screen_recording")
+            continue
+        new_start = round(best_start, 6)
+        new_end = round(best_start + span, 6)
+        delta = new_start - start
+        update: dict[str, Any] = {
+            "start_sec": new_start,
+            "end_sec": new_end,
+        }
+        if placement.anchor_word_sec is not None:
+            update["anchor_word_sec"] = round(
+                min(
+                    max(float(placement.anchor_word_sec) + delta, new_start),
+                    new_end,
+                ),
+                6,
+            )
+        result[index] = placement.model_copy(update=update)
+        if "broll_repositioned_screen_recording" not in warnings:
+            warnings.append("broll_repositioned_screen_recording")
+    return result, warnings
+
+
 def _resolve_v2_overlaps(
     placements: list[BrollPlacement],
     *,
@@ -1383,6 +1516,7 @@ def apply_broll_project(
     avoid_screen_recording: bool = True,
     full_cover: bool = False,
     allow_ai_generated: bool = False,
+    reject_duplicates: bool = False,
 ) -> BrollApplyResult:
     """Compile B-roll placements into a cumulative Kdenlive project."""
     _apply_started = time.perf_counter()
@@ -1444,22 +1578,22 @@ def apply_broll_project(
             if transcript is not None
             else 0.0,
         )
+    base = _load_base_timeline(job, job_path)
+    profile = base.profile
     if avoid_screen_recording:
         scene_map = load_scene_map(job)
         if scene_map is not None:
-            for segment in scene_map.segments:
-                if not segment.is_screen_recording:
-                    continue
-                for placement in parsed:
-                    if (
-                        placement.start_sec < segment.end_sec
-                        and placement.end_sec > segment.start_sec
-                    ):
-                        _overlap_warnings.append(
-                            "broll_over_screen_recording"
-                        )
-    base = _load_base_timeline(job, job_path)
-    profile = base.profile
+            screen_duration = (
+                float(transcript.edited_duration_sec)
+                if transcript is not None
+                else float(base.edited_duration_sec)
+            )
+            parsed, _screen_warnings = _reposition_placements_out_of_screen(
+                parsed,
+                scene_map=scene_map,
+                duration_sec=screen_duration,
+            )
+            _overlap_warnings.extend(_screen_warnings)
     catalog = _load_broll_catalogs(output, job_path)
     resolved: list[tuple[BrollPlacement, Path]] = []
     for placement_index, placement in enumerate(parsed):
@@ -1519,26 +1653,34 @@ def apply_broll_project(
     _seen_sources: set[str] = set()
     duplicate_sources: list[str] = []
     for _placement, _local in resolved:
-        for _key in {
-            f"candidate:{_placement.candidate_id}"
-            if _placement.candidate_id
-            else "",
-            f"url:{_placement.source_url}"
-            if _placement.source_url
-            else "",
-        }:
-            if not _key or _key == "candidate:" or _key == "url:":
-                continue
-            if _key in _seen_sources:
-                _dup = _key.split(":", 1)[1]
-                if _dup not in duplicate_sources:
-                    duplicate_sources.append(_dup)
-                if not allow_duplicates:
-                    warnings.append(
-                        f"broll_duplicate_source: {_dup}"
-                    )
-            else:
-                _seen_sources.add(_key)
+        _keys: list[str] = []
+        if _placement.candidate_id:
+            _keys.append(f"candidate:{_placement.candidate_id}")
+        if _placement.source_url:
+            _keys.append(f"url:{_placement.source_url}")
+        _keys.append(f"path:{_local.resolve()}")
+        _duplicate_hit = next(
+            (_key for _key in _keys if _key in _seen_sources),
+            None,
+        )
+        _seen_sources.update(_keys)
+        if _duplicate_hit is None:
+            continue
+        if _duplicate_hit.startswith("candidate:"):
+            _dup = _duplicate_hit.split(":", 1)[1]
+        elif _duplicate_hit.startswith("url:"):
+            _dup = _duplicate_hit.split(":", 1)[1]
+        else:
+            _dup = _local.name
+        if _dup not in duplicate_sources:
+            duplicate_sources.append(_dup)
+        if reject_duplicates:
+            raise ValueError(
+                f"broll_duplicate_source_detected: {_dup}"
+            )
+        _warning = f"broll_duplicate_source_detected: {_dup}"
+        if not allow_duplicates and _warning not in warnings:
+            warnings.append(_warning)
     used_ids: set[str] = set()
     tasks: list[tuple[BrollPlacement, Path, str]] = [
         (placement, local, _unique_id(placement.asset_id, used_ids))
@@ -1625,33 +1767,44 @@ def apply_broll_project(
             warnings.append(upscaled_warning)
         anchor_word = placement.anchor_word
         anchor_word_sec = placement.anchor_word_sec
-        if transcript is not None:
-            if not anchor_word:
-                for sentence in transcript.sentences:
-                    if (
-                        sentence.edited_start_sec <= placement.start_sec
+        auto_anchored = False
+        if (
+            transcript is not None
+            and not anchor_word
+            and not placement.anchor_phrase
+            and anchor_word_sec is None
+        ):
+            for sentence in transcript.sentences:
+                if not (
+                    (
+                        sentence.edited_start_sec
+                        <= placement.start_sec
                         < sentence.edited_end_sec
-                    ) or (
+                    )
+                    or (
                         sentence.edited_start_sec < placement.end_sec
                         and sentence.edited_end_sec > placement.start_sec
-                    ):
-                        picked = _pick_anchor_word(
-                            sentence,
-                            window=(
-                                float(placement.start_sec),
-                                float(placement.end_sec),
-                            ),
-                        )
-                        if picked is not None:
-                            anchor_word = picked.word
-                            anchor_word_sec = min(
-                                max(
-                                    float(picked.edited_start_sec),
-                                    float(placement.start_sec),
-                                ),
-                                float(placement.end_sec),
-                            )
-                        break
+                    )
+                ):
+                    continue
+                picked = _pick_anchor_word(
+                    sentence,
+                    window=(
+                        float(placement.start_sec),
+                        float(placement.end_sec),
+                    ),
+                )
+                if picked is not None:
+                    anchor_word = picked.word
+                    anchor_word_sec = min(
+                        max(
+                            float(picked.edited_start_sec),
+                            float(placement.start_sec),
+                        ),
+                        float(placement.end_sec),
+                    )
+                    auto_anchored = True
+                    break
         covered_text = placement.covered_text
         if not covered_text and transcript is not None:
             covered_text = " ".join(
@@ -1661,15 +1814,19 @@ def apply_broll_project(
                 if word.edited_start_sec < placement.end_sec
                 and word.edited_end_sec > placement.start_sec
             )
-        if anchor_word_sec is not None:
-            lead_actual = round(
-                max(
-                    0.0,
-                    float(anchor_word_sec)
-                    - float(placement.start_sec),
-                ),
-                3,
+        has_anchor = bool(
+            anchor_word or placement.anchor_phrase
+        ) or anchor_word_sec is not None
+        if not has_anchor:
+            lead_actual = 0.0
+        elif anchor_word_sec is not None:
+            raw_lead = max(
+                0.0,
+                float(anchor_word_sec) - float(placement.start_sec),
             )
+            if auto_anchored:
+                raw_lead = min(MAX_ANCHOR_LEAD_SEC, raw_lead)
+            lead_actual = round(raw_lead, 3)
         else:
             lead_actual = round(
                 max(
@@ -1748,12 +1905,25 @@ def apply_broll_project(
     )
     if project_name:
         stage_path = None
+    applied_video_paths: list[str] = []
+    for asset in assets:
+        if asset.kind != "video" or not asset.approved:
+            continue
+        raw_asset_path = Path(asset.path).expanduser()
+        if not raw_asset_path.is_absolute():
+            raw_asset_path = output / raw_asset_path
+        if not raw_asset_path.is_file():
+            continue
+        resolved_path = str(raw_asset_path.resolve())
+        if resolved_path not in applied_video_paths:
+            applied_video_paths.append(resolved_path)
     manifest = StageManifest(
         stage="broll",
         base_video=job.base_video or job.source_video,
         assets=assets,
         kdenlive_path=str(kdenlive_path.resolve()),
         created_at_utc=datetime.now(UTC).isoformat(),
+        meta={"applied_video_paths": applied_video_paths},
     )
     manifest_path = (
         _layout.manifests_dir / "broll.json"
@@ -1803,6 +1973,7 @@ def apply_broll_project(
         approved_count=sum(1 for asset in assets if asset.approved),
         warnings=warnings,
         duplicate_sources=duplicate_sources,
+        applied_video_paths=applied_video_paths,
     )
 
 

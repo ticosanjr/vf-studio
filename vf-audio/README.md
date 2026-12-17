@@ -1,4 +1,4 @@
-# vf-audio v1.18.1
+# vf-audio v1.19.0
 
 Música e SFX free, ganho de diálogo `-16 LUFS`, ducking e compilação
 Kdenlive-first (`2b`, sem MP4 intermediário) para o VF Studio.
@@ -43,6 +43,8 @@ vf-audio search --query "corporate ambient" --output-dir ./audio \
   --kind music --limit 3
 vf-audio search --query "whoosh" --output-dir ./audio \
   --kind sfx --local-audio-dir ./media
+vf-audio search-batch --queries-file ./queries.json --output-dir ./audio \
+  --local-audio-dir ./media --max-workers 4
 vf-audio apply --output-dir ./audio \
   --job-state ./work/job_state.json \
   --music ./music.json --sfx ./sfx.json
@@ -51,7 +53,7 @@ vf-audio render ./audio/projeto_audio.kdenlive ./audio/preview.mp4 --mode previe
 
 `apply` **não** gera MP4. `render` é sempre opt-in e usa `melt`.
 
-## MCP (6 tools)
+## MCP (7 tools)
 
 - `audio_health` — FFmpeg, melt, NVENC, provedores, versões e
   `capability_summary` (avisa sem chaves FREESOUND/JAMENDO/COVERR).
@@ -67,6 +69,11 @@ vf-audio render ./audio/projeto_audio.kdenlive ./audio/preview.mp4 --mode previe
   fonte > 3.5 s ou termos estranhos são rejeitados e
   `shared_cache_dir` compartilha o cache de buscas **e** de downloads
   (`<shared>/downloads/` reusado entre vídeos, sem re-baixar).
+- `audio_search_batch` — busca música + categorias SFX em paralelo
+  (`ThreadPoolExecutor`, `max_workers=4`) via `httpx` compartilhado e
+  consolida um único `audio_catalog.json` deduplicado; Coverr 404/410
+  fica indisponível na sessão e o fallback keyless (`wikimedia`/`archive`)
+  cobre `kind="music"` quando as fontes com chave retornam menos que `limit`.
 - Ducking `tight_adaptive` sem pumping: só volta à base após pausa
   ≥ 0,55 s e os breaths usam envelope suave (rampas de 0,35 s +
   platô de 0,40 s a `duck+4,5 dB`, longe de transições de pausa).

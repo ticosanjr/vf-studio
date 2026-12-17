@@ -28,7 +28,11 @@ from vf_core.transcript import locate_phrase, resolve_transcript
 
 from . import __version__
 from .hook_selector import suggest_short_hooks
-from .pipeline import create_short_project, render_short_kdenlive
+from .pipeline import (
+    _discover_job_broll_media,
+    create_short_project,
+    render_short_kdenlive,
+)
 
 mcp = FastMCP("vf-shorts", version=__version__)
 
@@ -326,6 +330,25 @@ def shorts_create_impl(
     short_name: str = "short_01",
 ) -> dict[str, Any]:
     """Create a 9:16 Short Kdenlive project without generating MP4."""
+    effective_bottom_media_path = bottom_media_path
+    effective_bottom_media_paths = bottom_media_paths
+    if (
+        layout in {"split_screen", "faceless_broll"}
+        and not effective_bottom_media_path
+        and not effective_bottom_media_paths
+        and job_state_path
+    ):
+        _job_path = Path(job_state_path).expanduser()
+        if (
+            _job_path.is_file()
+            and _job_path.suffix.lower() == ".json"
+        ):
+            _job = read_json_model(_job_path, JobState)
+            _discovered = _discover_job_broll_media(
+                _job_path, _job
+            )
+            if _discovered:
+                effective_bottom_media_paths = _discovered
     result = create_short_project(
         output_dir=Path(output_dir),
         start_sec=start_sec,
@@ -340,8 +363,8 @@ def shorts_create_impl(
             Path(transcript_path) if transcript_path else None
         ),
         layout=layout,
-        bottom_media_path=bottom_media_path,
-        bottom_media_paths=bottom_media_paths,
+        bottom_media_path=effective_bottom_media_path,
+        bottom_media_paths=effective_bottom_media_paths,
         bottom_media_start_sec=bottom_media_start_sec,
         bottom_fit_mode=bottom_fit_mode,
         subtitle_ass_path=subtitle_ass_path,

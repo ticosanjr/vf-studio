@@ -1846,3 +1846,110 @@ def test_generate_preserves_short_kdenlive_name(
     assert result.kdenlive_path == str(short_kdenlive.resolve())
     assert not (output / "job_state.json").exists()
     assert not (output / "short_01_job_state.json").exists()
+
+
+def test_generate_applies_job_text_corrections_decimal_to_ass(
+    tmp_path: Path,
+) -> None:
+    transcript = _transcript_from_texts(
+        ["BENT 4 .1 saiu hoje."],
+        sentence_sec=3.5,
+        duration_sec=20.0,
+    )
+    job_path = _pipeline_case(
+        tmp_path, transcript, name="decimal-corrections"
+    )
+    job = read_json_model(job_path, JobState).model_copy(
+        update={
+            "text_corrections": {"BENT 4 .1": "Bento 4.1"}
+        }
+    )
+    write_json_atomic(job_path, job)
+    result = generate_captions_project(
+        output_dir=tmp_path / "decimal out",
+        job_state_path=job_path,
+        caption_mode="full",
+    )
+    ass_text = Path(result.ass_path).read_text(encoding="utf-8")
+    cleaned = re.sub(r"\{[^}]*\}", "", ass_text)
+    assert "Bento 4.1" in cleaned
+    assert "BENT 4 .1" not in cleaned
+    assert "BENT" not in cleaned
+
+    short_job_path = _pipeline_case(
+        tmp_path, transcript, name="short_02"
+    )
+    short_job = read_json_model(short_job_path, JobState).model_copy(
+        update={
+            "job_id": "short_02",
+            "text_corrections": {"BENT 4 .1": "Bento 4.1"},
+        }
+    )
+    write_json_atomic(short_job_path, short_job)
+    short_result = generate_captions_project(
+        output_dir=tmp_path / "short decimal out",
+        job_state_path=short_job_path,
+        caption_mode="full",
+    )
+    short_ass = Path(short_result.ass_path).read_text(encoding="utf-8")
+    short_cleaned = re.sub(r"\{[^}]*\}", "", short_ass)
+    assert "Bento 4.1" in short_cleaned
+    assert "BENT 4 .1" not in short_cleaned
+
+
+def test_select_smart_moments_avoid_windows_keeps_coverage_band() -> None:
+    from vf_captions.smart_selector import select_smart_moments
+
+    transcript = _transcript_from_texts(
+        [
+            f"linha calma numero {index} importante."
+            for index in range(120)
+        ],
+        gap_sec=5.0,
+        sentence_sec=3.5,
+        duration_sec=600.0,
+    )
+    avoid_windows = [(0.0, 30.0), (100.0, 130.0), (300.0, 330.0)]
+    moments = select_smart_moments(
+        transcript,
+        max_moments=0,
+        avoid_windows=avoid_windows,
+    )
+    assert moments
+    assert moments == sorted(moments, key=lambda item: item.start_sec)
+    coverage = sum(
+        moment.end_sec - moment.start_sec for moment in moments
+    ) / transcript.edited_duration_sec
+    assert 0.12 <= coverage <= 0.22
+    assert all(
+        not any(
+            moment.start_sec < end and moment.end_sec > start
+            for start, end in avoid_windows
+        )
+        for moment in moments
+    )
+
+    extreme = select_smart_caption_ranges(
+        transcript,
+        max_moments=0,
+        avoid_windows=[(0.0, 540.0)],
+    )
+    assert all(
+        moment.start_sec >= 540.0 or moment.end_sec <= 0.0
+        for moment in extreme
+    )
+    extreme_coverage = sum(
+        moment.end_sec - moment.start_sec for moment in extreme
+    ) / transcript.edited_duration_sec
+    assert extreme_coverage <= 0.22
+
+    soft_only = select_smart_caption_ranges(
+        transcript,
+        max_moments=0,
+        soft_windows=[(0.0, 540.0)],
+    )
+    assert soft_only
+    assert all(
+        moment.start_sec >= 540.0 or moment.end_sec <= 0.0
+        for moment in soft_only
+    )
